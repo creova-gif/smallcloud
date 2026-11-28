@@ -111,6 +111,10 @@ docker compose up -d
 | `destroy` | Tear down an application, remove Caddy routes, and stop containers | `smallcloud destroy ./templates/fastapi-sqlite` |
 | `nodes` | Manage multi-node worker pool registration and edge routing status | `smallcloud nodes` |
 | `serve` | Start the HTTP control-plane daemon, API, `/metrics`, and Web UI | `smallcloud serve --addr 127.0.0.1:7420` |
+| `open` | Open the app's `https://<domain>` in a browser (`--print` outputs the URL only) | `smallcloud open ./templates/fastapi-sqlite` |
+| `costs` | Summarize metered spend per app and per org (estimate, not billing) | `smallcloud costs` |
+| `config` | `lint` validates `smallcloud.toml`; `schema` prints the JSON Schema for editor wiring | `smallcloud config lint .` |
+| `completion` | Print a shell completion script for bash, zsh, or fish | `smallcloud completion zsh` |
 | `eval` | Run the deterministic control-plane evaluation suite | `smallcloud eval` |
 | `version` | Print the `smallcloud` CLI version | `smallcloud version` |
 

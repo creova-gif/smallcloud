@@ -1,0 +1,118 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/creova-gif/smallcloud/main/cli/assets/smallcloud.schema.json",
+  "title": "smallcloud.toml",
+  "description": "SmallCloud application configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["app", "budget"],
+  "properties": {
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "org_id", "domain"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-_]{1,62}$",
+          "description": "Lowercase alphanumeric slug (2-63 chars)"
+        },
+        "org_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-_]{1,62}$",
+          "description": "Tenant/org slug (2-63 chars)"
+        },
+        "domain": {
+          "type": "string",
+          "maxLength": 253,
+          "description": "RFC-1123 hostname serving the app"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 8000
+        },
+        "healthcheck": {
+          "type": "string",
+          "pattern": "^/",
+          "default": "/healthz"
+        },
+        "runtime": {
+          "type": "string",
+          "default": "dockerfile"
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cpu_millicores": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 16000,
+          "default": 500
+        },
+        "memory_mb": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 65536,
+          "default": 256
+        }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_monthly_usd"],
+      "properties": {
+        "max_monthly_usd": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 10000,
+          "description": "Hard monthly spend cap in USD (metered estimate)"
+        },
+        "alert_at_pct": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 100,
+          "default": 80.0
+        },
+        "hard_stop": {
+          "type": "boolean",
+          "const": true,
+          "description": "Must be true — SmallCloud requires 100% hard-stop enforcement"
+        }
+      }
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sqlite_path": {
+          "type": "string",
+          "pattern": "^/",
+          "default": "/data/app.db",
+          "description": "Clean absolute path inside the container"
+        },
+        "replica_url": {
+          "type": "string",
+          "pattern": "^(s3|gs|file)://",
+          "description": "Litestream replica destination"
+        },
+        "sync_ms": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 60000,
+          "default": 1000
+        }
+      }
+    },
+    "env": {
+      "type": "object",
+      "description": "Environment variables injected at deploy; forbidden keys: LD_PRELOAD, LD_LIBRARY_PATH, DYLD_INSERT_LIBRARIES, DYLD_LIBRARY_PATH, LD_AUDIT",
+      "additionalProperties": { "type": "string" }
+    }
+  }
+}

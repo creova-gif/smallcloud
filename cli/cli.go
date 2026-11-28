@@ -503,7 +503,7 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 
 func Run(args []string, stateDir string, stdout io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: smallcloud <init|doctor|package|deploy|rollback|status|budget|org-quota|meter|rollover|list|destroy|events|logs|canary|canary-reconcile|prune|verify-snapshot|backup|restore-bundle|nodes|serve|version|eval> [args]")
+		return errors.New("usage: smallcloud <init|doctor|package|deploy|rollback|status|budget|org-quota|meter|rollover|list|destroy|events|logs|canary|canary-reconcile|prune|verify-snapshot|backup|restore-bundle|nodes|serve|open|costs|config|completion|version|eval> [args]")
 	}
 
 	cmd := args[0]
@@ -512,6 +512,15 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 	}
 	if cmd == "init" {
 		return runInit(args[1:], stdout)
+	}
+	if cmd == "open" {
+		return runOpen(args[1:], stdout)
+	}
+	if cmd == "config" {
+		return runConfig(args[1:], stdout)
+	}
+	if cmd == "completion" {
+		return runCompletion(args[1:], stdout)
 	}
 	if cmd == "doctor" {
 		dir := "."
@@ -576,7 +585,7 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 	var d *daemon.Daemon
 	var client *DaemonClient
 	statePath := filepath.Join(stateDir, "state.json")
-	if daemonURL := strings.TrimSpace(os.Getenv("SMALLCLOUD_DAEMON_URL")); daemonURL != "" && (cmd == "deploy" || cmd == "rollback" || cmd == "status" || cmd == "budget" || cmd == "org-quota" || cmd == "meter" || cmd == "rollover" || cmd == "list" || cmd == "ps" || cmd == "destroy" || cmd == "events" || cmd == "logs" || cmd == "canary" || cmd == "canary-reconcile" || cmd == "prune" || cmd == "backup" || cmd == "restore-bundle" || cmd == "nodes") {
+	if daemonURL := strings.TrimSpace(os.Getenv("SMALLCLOUD_DAEMON_URL")); daemonURL != "" && (cmd == "deploy" || cmd == "rollback" || cmd == "status" || cmd == "budget" || cmd == "org-quota" || cmd == "meter" || cmd == "rollover" || cmd == "list" || cmd == "ps" || cmd == "destroy" || cmd == "events" || cmd == "logs" || cmd == "canary" || cmd == "canary-reconcile" || cmd == "prune" || cmd == "backup" || cmd == "restore-bundle" || cmd == "nodes" || cmd == "costs") {
 		client = NewDaemonClient(daemonURL, os.Getenv("SMALLCLOUD_API_TOKEN"))
 	} else {
 		d = daemon.NewDaemon(filepath.Join(stateDir, "cgroups"), filepath.Join(stateDir, "replicas"))
@@ -608,24 +617,34 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 		if len(args) > 2 {
 			rel = args[2]
 		}
+		stage("package")
 		manifest, err := PackageApp(dir)
 		if err != nil {
 			return err
 		}
+		if envPath, err := writeEnvExample(dir, manifest.Config.Env); err != nil {
+			return err
+		} else if envPath != "" {
+			stage("env-example " + envPath)
+		}
+		stage(fmt.Sprintf("release %s", rel))
 		if client != nil {
 			res, err := client.Deploy(context.Background(), manifest.Config, rel)
 			if err != nil {
 				return err
 			}
+			stage("done")
 			return writeJSON(stdout, res)
 		}
 		res, err := d.Deploy(manifest.Config, rel)
 		if err != nil {
 			return err
 		}
+		stage("save-state")
 		if err := d.SaveState(statePath); err != nil {
 			return err
 		}
+		stage("done")
 		return writeJSON(stdout, res)
 
 	case "rollback":
@@ -746,6 +765,16 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 			return writeJSON(stdout, map[string]any{"apps": apps})
 		}
 		return writeJSON(stdout, map[string]any{"apps": d.ListApps()})
+
+	case "costs":
+		if client != nil {
+			apps, err := client.ListApps(context.Background())
+			if err != nil {
+				return err
+			}
+			return runCosts(apps, stdout)
+		}
+		return runCosts(d.ListApps(), stdout)
 
 	case "destroy":
 		dir := "."
