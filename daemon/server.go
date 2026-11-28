@@ -87,6 +87,9 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 		d.writeMetrics(w, metrics, startedAt)
 	})
 	mux.HandleFunc("POST /v1/deploy", d.handleDeploy)
+	mux.HandleFunc("POST /v1/preview", d.handlePreviewDeploy)
+	mux.HandleFunc("DELETE /v1/preview", d.handlePreviewDelete)
+	mux.HandleFunc("GET /v1/previews", d.handlePreviewList)
 	mux.HandleFunc("PUT /v1/apps/{org}/{app}/source", d.handleUploadSource)
 	mux.HandleFunc("POST /v1/rollback", d.handleRollback)
 	mux.HandleFunc("POST /v1/canary", d.handleCanary)
@@ -280,6 +283,67 @@ func (d *Daemon) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeHTTPJSON(w, http.StatusOK, res)
+}
+
+func (d *Daemon) handlePreviewDeploy(w http.ResponseWriter, r *http.Request) {
+	var req PreviewRequest
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	res, err := d.DeployPreview(req, time.Now().UTC())
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrPreviewLimit):
+			writeHTTPErrorCode(w, http.StatusTooManyRequests, "PREVIEW_LIMIT", err.Error())
+		case errors.Is(err, ErrNoRouteFound):
+			writeHTTPErrorCode(w, http.StatusNotFound, "NOT_FOUND", err.Error())
+		case errors.Is(err, ErrNestedPreview):
+			writeHTTPErrorCode(w, http.StatusBadRequest, "NESTED_PREVIEW", err.Error())
+		case errors.Is(err, ErrBudgetExceeded):
+			writeHTTPErrorCode(w, http.StatusPaymentRequired, "BUDGET_EXCEEDED", err.Error())
+		case errors.Is(err, ErrDomainConflict):
+			writeHTTPErrorCode(w, http.StatusConflict, "DOMAIN_CONFLICT", err.Error())
+		case errors.Is(err, ErrDockerfileMissing):
+			writeHTTPErrorCode(w, http.StatusUnprocessableEntity, "DOCKERFILE_MISSING", err.Error())
+		case errors.Is(err, detect.ErrRuntimeUnsupported):
+			writeHTTPErrorCode(w, http.StatusUnprocessableEntity, "RUNTIME_UNSUPPORTED", err.Error())
+		case isValidationError(err):
+			writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", err.Error())
+		default:
+			writeHTTPError(w, http.StatusBadGateway, err.Error())
+		}
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, res)
+}
+
+func (d *Daemon) handlePreviewDelete(w http.ResponseWriter, r *http.Request) {
+	orgID := r.URL.Query().Get("org_id")
+	appName := r.URL.Query().Get("app_name")
+	previewID := r.URL.Query().Get("preview_id")
+	if orgID == "" || appName == "" || previewID == "" {
+		writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", "org_id, app_name and preview_id are required")
+		return
+	}
+	if err := d.DeletePreview(orgID, appName, previewID); err != nil {
+		if errors.Is(err, ErrNoPreview) {
+			writeHTTPErrorCode(w, http.StatusNotFound, "NOT_FOUND", err.Error())
+			return
+		}
+		writeHTTPError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+func (d *Daemon) handlePreviewList(w http.ResponseWriter, r *http.Request) {
+	orgID := r.URL.Query().Get("org_id")
+	appName := r.URL.Query().Get("app_name")
+	if orgID == "" || appName == "" {
+		writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", "org_id and app_name are required")
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, map[string]any{"previews": d.ListPreviews(orgID, appName)})
 }
 
 func (d *Daemon) handleRollback(w http.ResponseWriter, r *http.Request) {

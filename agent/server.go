@@ -25,6 +25,9 @@ type Backend interface {
 	Logs(ctx context.Context, orgID, appName, releaseID string, tail int) (string, error)
 	DeleteApp(ctx context.Context, orgID, appName string) error
 	Events(ctx context.Context, orgID, appName string, limit int) ([]daemon.AuditEvent, error)
+	DeployPreview(ctx context.Context, req daemon.PreviewRequest) (*daemon.PreviewResult, error)
+	DeletePreview(ctx context.Context, orgID, appName, previewID string) error
+	ListPreviews(ctx context.Context, orgID, appName string) ([]daemon.PreviewResult, error)
 }
 
 // toolErr surfaces a stable wire code first — agents match on the prefix.
@@ -76,6 +79,54 @@ func NewServer(b Backend) *mcp.Server {
 		Name:    "smallcloud",
 		Version: SchemaVersion,
 	}, nil)
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "preview_deploy", Description: "create an ephemeral preview app at its own URL (TTL-bound)"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in PreviewInput) (*mcp.CallToolResult, any, error) {
+			if err := validatePair(in.OrgID, in.AppName); err != nil {
+				return nil, nil, err
+			}
+			res, err := b.DeployPreview(ctx, daemon.PreviewRequest{
+				OrgID:      in.OrgID,
+				AppName:    in.AppName,
+				PreviewID:  in.PreviewID,
+				TTLSeconds: in.TTLSeconds,
+				MaxUSD:     in.MaxUSD,
+				ReleaseID:  in.ReleaseID,
+				SourceRef:  in.SourceRef,
+			})
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			out := PreviewResult{Schema: SchemaVersion, PreviewID: res.PreviewID, Slug: res.Slug, URL: res.URL, ExpiresAt: res.ExpiresAt.Format("2006-01-02T15:04:05Z")}
+			return textResult(fmt.Sprintf("preview %s → %s (expires %s)", out.Slug, out.URL, out.ExpiresAt)), out, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "preview_list", Description: "list live previews of an app"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in GenericInput) (*mcp.CallToolResult, any, error) {
+			if err := validatePair(in.OrgID, in.AppName); err != nil {
+				return nil, nil, err
+			}
+			out, err := b.ListPreviews(ctx, in.OrgID, in.AppName)
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			return textResult(fmt.Sprintf("%d previews", len(out))), map[string]any{"previews": out, "schema": SchemaVersion}, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "preview_delete", Description: "delete a preview by id or slug"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in PreviewDeleteInput) (*mcp.CallToolResult, any, error) {
+			if err := validatePair(in.OrgID, in.AppName); err != nil {
+				return nil, nil, err
+			}
+			if strings.TrimSpace(in.PreviewID) == "" {
+				return nil, nil, errors.New(CodeValidation + ": preview_id is required")
+			}
+			if err := b.DeletePreview(ctx, in.OrgID, in.AppName, in.PreviewID); err != nil {
+				return nil, nil, toolErr(err)
+			}
+			out := map[string]any{"deleted": in.PreviewID, "schema": SchemaVersion}
+			return textResult("deleted preview " + in.PreviewID), out, nil
+		})
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "deploy", Description: "deploy or redeploy an app (idempotent by release_id)"},
 		func(ctx context.Context, req *mcp.CallToolRequest, in DeployInput) (*mcp.CallToolResult, any, error) {

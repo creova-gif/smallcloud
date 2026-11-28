@@ -519,6 +519,7 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 	// Daemon-owned metering: runtime-hours aggregation is the spend signal
 	// — caller-supplied delta_usd is only a manual adjustment (EXP-G).
 	go d.StartMetering(context.Background())
+	go d.StartPreviewReaper(context.Background(), 0)
 
 	token := strings.TrimSpace(os.Getenv("SMALLCLOUD_API_TOKEN"))
 	if token == "" {
@@ -615,7 +616,7 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 
 func Run(args []string, stateDir string, stdout io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: smallcloud <init|doctor|package|deploy|rollback|status|budget|org-quota|meter|rollover|list|destroy|events|logs|canary|canary-reconcile|prune|verify-snapshot|backup|restore-bundle|nodes|serve|open|costs|config|completion|version|eval> [args]")
+		return errors.New("usage: smallcloud <init|doctor|package|deploy|rollback|status|budget|org-quota|meter|rollover|list|destroy|events|logs|canary|canary-reconcile|previews|preview-delete|prune|verify-snapshot|backup|restore-bundle|nodes|serve|open|costs|config|completion|version|eval> [args]")
 	}
 
 	cmd := args[0]
@@ -738,12 +739,20 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 
 	case "deploy":
 		dir := "."
-		if len(args) > 1 {
-			dir = args[1]
-		}
 		rel := "v1.0.0"
-		if len(args) > 2 {
-			rel = args[2]
+		preview := false
+		positional := args[1:]
+		for i := 0; i < len(positional); i++ {
+			switch positional[i] {
+			case "--preview":
+				preview = true
+			default:
+				if dir == "." {
+					dir = positional[i]
+				} else {
+					rel = positional[i]
+				}
+			}
 		}
 		stage("package")
 		manifest, err := PackageApp(dir)
@@ -760,8 +769,48 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
+		uploaded := func() (string, error) {
+			if client != nil {
+				ref, _, err := client.UploadSource(context.Background(), manifest.Config.App.OrgID, manifest.Config.App.Name, "", srcTar)
+				return ref, err
+			}
+			d.SetStateDir(stateDir, 0)
+			ref, _, err := d.Sources().StageUpload(manifest.Config.App.OrgID, manifest.Config.App.Name, "", srcTar)
+			return ref, err
+		}
+		if preview {
+			ref, err := uploaded()
+			if err != nil {
+				return err
+			}
+			preq := daemon.PreviewRequest{
+				OrgID:     manifest.Config.App.OrgID,
+				AppName:   manifest.Config.App.Name,
+				ReleaseID: rel,
+				SourceRef: ref,
+				Config:    manifest.Config,
+			}
+			if client != nil {
+				res, err := client.DeployPreview(context.Background(), preq)
+				if err != nil {
+					return err
+				}
+				stage("done")
+				return writeJSON(stdout, res)
+			}
+			res, err := d.DeployPreview(preq, time.Now().UTC())
+			if err != nil {
+				return err
+			}
+			stage("save-state")
+			if err := d.SaveState(statePath); err != nil {
+				return err
+			}
+			stage("done")
+			return writeJSON(stdout, res)
+		}
 		if client != nil {
-			ref, _, err := client.UploadSource(context.Background(), manifest.Config.App.OrgID, manifest.Config.App.Name, "", srcTar)
+			ref, err := uploaded()
 			if err != nil {
 				return err
 			}
@@ -772,8 +821,7 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 			stage("done")
 			return writeJSON(stdout, res)
 		}
-		d.SetStateDir(stateDir, 0)
-		ref, _, err := d.Sources().StageUpload(manifest.Config.App.OrgID, manifest.Config.App.Name, "", srcTar)
+		ref, err := uploaded()
 		if err != nil {
 			return err
 		}
@@ -787,6 +835,50 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 		}
 		stage("done")
 		return writeJSON(stdout, res)
+
+	case "previews":
+		dir := "."
+		if len(args) > 1 {
+			dir = args[1]
+		}
+		cfg, err := config.LoadFile(filepath.Join(dir, "smallcloud.toml"))
+		if err != nil {
+			return err
+		}
+		if client != nil {
+			out, err := client.ListPreviews(context.Background(), cfg.App.OrgID, cfg.App.Name)
+			if err != nil {
+				return err
+			}
+			return writeJSON(stdout, map[string]any{"previews": out})
+		}
+		return writeJSON(stdout, map[string]any{"previews": d.ListPreviews(cfg.App.OrgID, cfg.App.Name)})
+
+	case "preview-delete":
+		if len(args) < 3 {
+			return errors.New("usage: smallcloud preview-delete <dir> <preview-id>")
+		}
+		cfg, err := config.LoadFile(filepath.Join(args[1], "smallcloud.toml"))
+		if err != nil {
+			return err
+		}
+		pid := args[2]
+		if client != nil {
+			if err := client.DeletePreview(context.Background(), cfg.App.OrgID, cfg.App.Name, pid); err != nil {
+				return err
+			}
+			stage("done")
+			return writeJSON(stdout, map[string]any{"deleted": pid})
+		}
+		if err := d.DeletePreview(cfg.App.OrgID, cfg.App.Name, pid); err != nil {
+			return err
+		}
+		stage("save-state")
+		if err := d.SaveState(statePath); err != nil {
+			return err
+		}
+		stage("done")
+		return writeJSON(stdout, map[string]any{"deleted": pid})
 
 	case "rollback":
 		dir := "."

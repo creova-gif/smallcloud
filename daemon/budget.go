@@ -316,6 +316,14 @@ func (b *BudgetTracker) rolloverLocked(st *AppBudgetState, targetMonth string, a
 	return wasHalted && !st.Halted && b.onUnhalt != nil
 }
 
+// DeleteAppState removes a tenant's ledger row — used by preview
+// teardown so expired previews don't inflate OrgSummary (EXP-D).
+func (b *BudgetTracker) DeleteAppState(orgID, appName string) {
+	b.mu.Lock()
+	delete(b.states, tenantKey(orgID, appName))
+	b.mu.Unlock()
+}
+
 func (b *BudgetTracker) CheckAllowed(orgID, appName string) error {
 	if err := validateTenantSlugs(orgID, appName); err != nil {
 		return err

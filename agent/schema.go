@@ -108,3 +108,31 @@ type BudgetSetInput struct {
 	AppName       string  `json:"app_name"`
 	MaxMonthlyUSD float64 `json:"max_monthly_usd" jsonschema:"new monthly cap in USD"`
 }
+
+// PreviewInput is the preview_deploy tool's argument contract.
+type PreviewInput struct {
+	OrgID      string  `json:"org_id"`
+	AppName    string  `json:"app_name"`
+	PreviewID  string  `json:"preview_id,omitempty"`
+	TTLSeconds int     `json:"ttl_seconds,omitempty"`
+	MaxUSD     float64 `json:"max_usd,omitempty"`
+	ReleaseID  string  `json:"release_id,omitempty"`
+	SourceRef  string  `json:"source_ref,omitempty"`
+}
+
+// PreviewResult is the versioned preview boundary type — never serializes
+// internal state wholesale (A2).
+type PreviewResult struct {
+	Schema    string `json:"schema"`
+	PreviewID string `json:"preview_id"`
+	Slug      string `json:"slug"`
+	URL       string `json:"url"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+// PreviewDeleteInput is the preview_delete tool's argument contract.
+type PreviewDeleteInput struct {
+	OrgID     string `json:"org_id"`
+	AppName   string `json:"app_name"`
+	PreviewID string `json:"preview_id"`
+}

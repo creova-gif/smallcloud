@@ -35,4 +35,10 @@ var Registry = []Capability{
 		Description: "recent daemon audit events for an app"},
 	{ID: "upload_source", MCPTool: "", CLI: "deploy --source", Route: "PUT /v1/apps/{org}/{app}/source",
 		Description: "tar upload staged to a sha256-addressed build dir (CLI-side in Phase 1)"},
+	{ID: "preview_deploy", MCPTool: "preview_deploy", CLI: "deploy --preview", Route: "POST /v1/preview",
+		Description: "ephemeral preview app at its own URL, TTL auto-teardown"},
+	{ID: "preview_list", MCPTool: "preview_list", CLI: "previews", Route: "GET /v1/previews",
+		Description: "list live previews of an app"},
+	{ID: "preview_delete", MCPTool: "preview_delete", CLI: "preview-delete", Route: "DELETE /v1/preview",
+		Description: "delete a preview by id or slug"},
 }

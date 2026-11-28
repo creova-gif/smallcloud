@@ -1,0 +1,354 @@
+package daemon
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/creova-gif/smallcloud/pkg/config"
+)
+
+// PreviewMeta marks an app entry as an ephemeral preview of a parent app
+// (EXP-D). Persisted in appMeta — the reaper rebuilds its schedule from
+// ExpiresAt across restarts.
+type PreviewMeta struct {
+	ParentApp string    `json:"parent_app"`
+	PreviewID string    `json:"preview_id"`
+	ExpiresAt time.Time `json:"expires_at"`
+	MaxUSD    float64   `json:"max_usd"`
+}
+
+var (
+	ErrPreviewLimit  = errors.New("preview limit reached for app")
+	ErrNoPreview     = errors.New("preview not found")
+	ErrNestedPreview = errors.New("previews cannot have previews")
+)
+
+const (
+	previewDefaultTTL    = 24 * time.Hour
+	previewMaxTTL        = 7 * 24 * time.Hour
+	previewDefaultMaxApp = 4
+	previewShareOfCap    = 0.10
+	previewDrainDefault  = 5 * time.Second
+	previewDrainMax      = 300 * time.Second
+)
+
+// PreviewRequest is the POST /v1/preview contract.
+type PreviewRequest struct {
+	OrgID      string         `json:"org_id"`
+	AppName    string         `json:"app_name"`
+	PreviewID  string         `json:"preview_id,omitempty"`
+	TTLSeconds int            `json:"ttl_seconds,omitempty"`
+	MaxUSD     float64        `json:"max_usd,omitempty"`
+	ReleaseID  string         `json:"release_id,omitempty"`
+	SourceRef  string         `json:"source_ref,omitempty"`
+	Config     *config.Config `json:"config,omitempty"`
+}
+
+type PreviewResult struct {
+	PreviewID string    `json:"preview_id"`
+	Slug      string    `json:"slug"`
+	URL       string    `json:"url"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// PreviewSlug derives the preview's app slug: <parent>-p<id>, bounded to
+// the 62-char slug ceiling (parent truncated to 45 + "-p" + 6-15 id).
+func PreviewSlug(parent, previewID string) string {
+	if len(parent) > 45 {
+		parent = parent[:45]
+	}
+	parent = strings.TrimRight(parent, "-_")
+	return parent + "-p" + previewID
+}
+
+func newPreviewID() string {
+	b := make([]byte, 3)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b) // 6 chars
+}
+
+// previewDomain derives <slug>.preview.<base> where base is the parent's
+// domain minus its first label (micro-crm.smallcloud.dev → slug.preview.smallcloud.dev).
+func previewDomain(parentDomain, slug string) string {
+	base := parentDomain
+	if i := strings.Index(base, "."); i > 0 {
+		base = base[i+1:]
+	}
+	return slug + ".preview." + base
+}
+
+// DeployPreview creates an ephemeral app entry under the parent's org.
+// It funnels through DeployWithSource so budgets, routes, metering, and
+// source resolution behave exactly like a normal deploy.
+func (d *Daemon) DeployPreview(req PreviewRequest, now time.Time) (*PreviewResult, error) {
+	if err := validateTenantSlugs(req.OrgID, req.AppName); err != nil {
+		return nil, err
+	}
+	parentKey := tenantKey(req.OrgID, req.AppName)
+
+	d.metaMu.RLock()
+	parentMeta, hasParent := d.appMeta[parentKey]
+	d.metaMu.RUnlock()
+	if !hasParent {
+		return nil, fmt.Errorf("%w for parent %s/%s", ErrNoRouteFound, req.OrgID, req.AppName)
+	}
+	if parentMeta.Preview != nil {
+		return nil, ErrNestedPreview
+	}
+
+	previewID := strings.TrimSpace(req.PreviewID)
+	if previewID == "" {
+		previewID = newPreviewID()
+	}
+	if !config.IsValidSlug(previewID) || len(previewID) > 15 {
+		return nil, fmt.Errorf("preview_id must be a slug of <=15 chars, got %q", previewID)
+	}
+	slug := PreviewSlug(req.AppName, previewID)
+
+	// Storm bound: count the parent's live previews.
+	d.metaMu.RLock()
+	live := 0
+	for _, m := range d.appMeta {
+		if m.OrgID == req.OrgID && m.Preview != nil && m.Preview.ParentApp == req.AppName {
+			live++
+		}
+	}
+	d.metaMu.RUnlock()
+	maxPreviews := previewDefaultMaxApp
+	if raw := strings.TrimSpace(os.Getenv("SMALLCLOUD_PREVIEW_MAX_PER_APP")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			maxPreviews = v
+		}
+	}
+	if live >= maxPreviews {
+		return nil, fmt.Errorf("%w: %s/%s already has %d previews", ErrPreviewLimit, req.OrgID, req.AppName, live)
+	}
+
+	ttl := time.Duration(req.TTLSeconds) * time.Second
+	if ttl <= 0 {
+		ttl = previewDefaultTTL
+	}
+	if ttl > previewMaxTTL {
+		ttl = previewMaxTTL
+	}
+
+	// Per-preview ceiling defaults to 10% of the parent's cap.
+	parentState, _ := d.budget.State(req.OrgID, req.AppName)
+	parentCap := parentState.MaxMonthlyUSD
+	maxUSD := req.MaxUSD
+	if maxUSD <= 0 {
+		maxUSD = parentCap * previewShareOfCap
+	}
+	if parentCap > 0 && maxUSD > parentCap {
+		maxUSD = parentCap
+	}
+
+	cfg := &config.Config{}
+	if req.Config != nil {
+		*cfg = *req.Config
+	} else {
+		cfg.App.OrgID = req.OrgID
+		cfg.App.Port = 8000
+		cfg.App.Healthcheck = parentMeta.Healthcheck
+		cfg.App.Runtime = "auto"
+		cfg.Resources.CPUMillicores = parentMeta.CPUMillicores
+		cfg.Resources.MemoryMB = parentMeta.MemoryMB
+		cfg.Storage.SQLitePath = parentMeta.SQLitePath
+		cfg.Storage.SyncMs = 1000
+		cfg.Env = parentMeta.Env
+		cfg.Budget.AlertAtPct = 80.0
+		cfg.Budget.HardStop = true
+	}
+	cfg.App.Name = slug
+	cfg.App.OrgID = req.OrgID
+	cfg.App.Domain = previewDomain(parentMeta.Domain, slug)
+	if cfg.App.Healthcheck == "" {
+		cfg.App.Healthcheck = "/healthz"
+	}
+	cfg.Budget.MaxMonthlyUSD = maxUSD
+	if cfg.Budget.MaxMonthlyUSD <= 0 {
+		cfg.Budget.MaxMonthlyUSD = 0.50 // floor when the parent has no cap
+	}
+	cfg.App.Port = 8000
+
+	releaseID := req.ReleaseID
+	if releaseID == "" {
+		releaseID = "preview-" + previewID
+	}
+	sourceRef := req.SourceRef
+	if sourceRef == "" {
+		sourceRef = parentMeta.SourceRef // preview the running code
+	}
+
+	if _, err := d.DeployWithSource(cfg, releaseID, sourceRef); err != nil {
+		return nil, err
+	}
+
+	d.metaMu.Lock()
+	if m, ok := d.appMeta[tenantKey(req.OrgID, slug)]; ok {
+		m.Preview = &PreviewMeta{
+			ParentApp: req.AppName,
+			PreviewID: previewID,
+			ExpiresAt: now.Add(ttl).UTC(),
+			MaxUSD:    maxUSD,
+		}
+		d.appMeta[tenantKey(req.OrgID, slug)] = m
+	}
+	d.metaMu.Unlock()
+	d.persistNow()
+
+	d.audit.Record(AuditEvent{
+		Type:    "preview_deploy",
+		OrgID:   req.OrgID,
+		AppName: req.AppName,
+		Detail:  fmt.Sprintf("preview %s → %s (ttl %s)", slug, cfg.App.Domain, ttl),
+	})
+
+	return &PreviewResult{
+		PreviewID: previewID,
+		Slug:      slug,
+		URL:       "https://" + cfg.App.Domain,
+		ExpiresAt: now.Add(ttl).UTC(),
+	}, nil
+}
+
+// ListPreviews returns the live previews of an app.
+func (d *Daemon) ListPreviews(orgID, appName string) []PreviewResult {
+	d.metaMu.RLock()
+	defer d.metaMu.RUnlock()
+	var out []PreviewResult
+	for _, m := range d.appMeta {
+		if m.OrgID != orgID || m.Preview == nil || m.Preview.ParentApp != appName {
+			continue
+		}
+		out = append(out, PreviewResult{
+			PreviewID: m.Preview.PreviewID,
+			Slug:      m.AppName,
+			URL:       "https://" + m.Domain,
+			ExpiresAt: m.Preview.ExpiresAt,
+		})
+	}
+	return out
+}
+
+// DeletePreview removes one preview by id or slug — drain-free manual path.
+func (d *Daemon) DeletePreview(orgID, appName, previewID string) error {
+	slug := ""
+	d.metaMu.RLock()
+	for _, m := range d.appMeta {
+		if m.OrgID == orgID && m.Preview != nil && m.Preview.ParentApp == appName &&
+			(m.Preview.PreviewID == previewID || m.AppName == previewID) {
+			slug = m.AppName
+			break
+		}
+	}
+	d.metaMu.RUnlock()
+	if slug == "" {
+		return fmt.Errorf("%w: %q under %s/%s", ErrNoPreview, previewID, orgID, appName)
+	}
+	if err := d.DeleteApp(orgID, slug); err != nil {
+		return err
+	}
+	d.budget.DeleteAppState(orgID, slug)
+	d.audit.Record(AuditEvent{
+		Type:    "preview_delete",
+		OrgID:   orgID,
+		AppName: appName,
+		Detail:  "preview " + slug,
+	})
+	return nil
+}
+
+// reapPreviews scans for expired previews every tick. Past-due entries
+// reap on first scan — a restart never orphans a preview.
+func (d *Daemon) reapPreviews(now time.Time, drain time.Duration) {
+	if drain < 0 {
+		drain = 0
+	}
+	if drain > previewDrainMax {
+		drain = previewDrainMax
+	}
+	type expired struct{ org, slug, parent string }
+	var due []expired
+	d.metaMu.RLock()
+	for _, m := range d.appMeta {
+		if m.Preview != nil && !m.Preview.ExpiresAt.After(now) {
+			due = append(due, expired{m.OrgID, m.AppName, m.Preview.ParentApp})
+		}
+	}
+	d.metaMu.RUnlock()
+	for _, e := range due {
+		// Drain-then-teardown: halt keeps the route but stops traffic,
+		// drain window lets in-flight requests settle, then delete.
+		d.router.HaltRoute(e.org, e.slug)
+		if drain > 0 {
+			time.Sleep(drain)
+		}
+		if err := d.DeleteApp(e.org, e.slug); err != nil {
+			continue
+		}
+		d.budget.DeleteAppState(e.org, e.slug)
+		d.audit.Record(AuditEvent{
+			Type:    "preview_expired",
+			OrgID:   e.org,
+			AppName: e.parent,
+			Detail:  "preview " + e.slug + " reaped",
+		})
+	}
+}
+
+// StartPreviewReaper runs the TTL loop until ctx cancels (serve mode).
+func (d *Daemon) StartPreviewReaper(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	drain := previewDrainDefault
+	if raw := strings.TrimSpace(os.Getenv("SMALLCLOUD_PREVIEW_DRAIN")); raw != "" {
+		if v, err := time.ParseDuration(raw); err == nil {
+			drain = v
+		}
+	}
+	d.reapPreviews(time.Now().UTC(), 0) // boot pass: reap past-due
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			d.reapPreviews(now.UTC(), drain)
+		}
+	}
+}
+
+// aggregateSpend = spend(key) + Σ spend(preview children of key).
+func (d *Daemon) aggregateSpend(orgID, appName string) float64 {
+	parent, _ := d.budget.State(orgID, appName)
+	total := parent.CurrentUSD
+	d.metaMu.RLock()
+	defer d.metaMu.RUnlock()
+	for _, m := range d.appMeta {
+		if m.OrgID == orgID && m.Preview != nil && m.Preview.ParentApp == appName {
+			st, _ := d.budget.State(orgID, m.AppName)
+			total += st.CurrentUSD
+		}
+	}
+	return total
+}
+
+// previewParentOf returns the parent key if key's meta is a preview.
+func (d *Daemon) previewParentOf(key string) (parentOrg, parentApp string, ok bool) {
+	d.metaMu.RLock()
+	defer d.metaMu.RUnlock()
+	if m, found := d.appMeta[key]; found && m.Preview != nil {
+		return m.OrgID, m.Preview.ParentApp, true
+	}
+	return "", "", false
+}

@@ -160,6 +160,35 @@ func (c *DaemonClient) DeployWithSource(ctx context.Context, cfg *config.Config,
 	return &out, nil
 }
 
+func (c *DaemonClient) DeployPreview(ctx context.Context, req daemon.PreviewRequest) (*daemon.PreviewResult, error) {
+	var out daemon.PreviewResult
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/preview", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *DaemonClient) DeletePreview(ctx context.Context, orgID, appName, previewID string) error {
+	q := url.Values{}
+	q.Set("org_id", orgID)
+	q.Set("app_name", appName)
+	q.Set("preview_id", previewID)
+	return c.doJSON(ctx, http.MethodDelete, "/v1/preview?"+q.Encode(), nil, nil)
+}
+
+func (c *DaemonClient) ListPreviews(ctx context.Context, orgID, appName string) ([]daemon.PreviewResult, error) {
+	q := url.Values{}
+	q.Set("org_id", orgID)
+	q.Set("app_name", appName)
+	var out struct {
+		Previews []daemon.PreviewResult `json:"previews"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/previews?"+q.Encode(), nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Previews, nil
+}
+
 func (c *DaemonClient) Rollback(ctx context.Context, orgID, appName string) (daemon.RouteEntry, error) {
 	req := struct {
 		OrgID   string `json:"org_id"`

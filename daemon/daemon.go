@@ -40,6 +40,7 @@ type AppMeta struct {
 	MemoryMB      int               `json:"memory_mb,omitempty"`
 	Env           map[string]string `json:"env,omitempty"`
 	SourceRef     string            `json:"source_ref,omitempty"`
+	Preview       *PreviewMeta      `json:"preview,omitempty"`
 }
 
 type AppStatus struct {
@@ -632,6 +633,14 @@ func (d *Daemon) DeployWithSource(cfg *config.Config, releaseID, sourceRef strin
 	if err := d.budget.CheckAllowed(cfg.App.OrgID, cfg.App.Name); err != nil {
 		return nil, err
 	}
+	// Parent aggregate (EXP-D): a deploy is blocked when the parent plus
+	// its live preview children would already exceed the parent cap.
+	if _, _, isPreview := d.previewParentOf(tenantKey(cfg.App.OrgID, cfg.App.Name)); !isPreview {
+		if st, _ := d.budget.State(cfg.App.OrgID, cfg.App.Name); st.MaxMonthlyUSD > 0 &&
+			d.aggregateSpend(cfg.App.OrgID, cfg.App.Name) >= st.MaxMonthlyUSD {
+			return nil, fmt.Errorf("%w: aggregate spend including previews exceeds cap %.2f", ErrBudgetExceeded, st.MaxMonthlyUSD)
+		}
+	}
 
 	cgLimits, err := d.cgroups.Apply(cfg.App.OrgID, cfg.App.Name, cfg.Resources.CPUMillicores, cfg.Resources.MemoryMB)
 	if err != nil {
@@ -807,6 +816,21 @@ func (d *Daemon) RecordSpend(orgID, appName string, deltaUSD float64) (AppBudget
 	d.mu.Unlock()
 	if err != nil {
 		return st, err
+	}
+	// Hierarchical cap (EXP-D): when a preview's spend pushes its parent's
+	// aggregate (parent + all children) over the parent's cap, the preview
+	// halts — never the production app.
+	if pOrg, pApp, ok := d.previewParentOf(tenantKey(orgID, appName)); ok {
+		if pState, _ := d.budget.State(pOrg, pApp); pState.MaxMonthlyUSD > 0 &&
+			d.aggregateSpend(pOrg, pApp) >= pState.MaxMonthlyUSD {
+			d.router.HaltRoute(orgID, appName)
+			d.audit.Record(AuditEvent{
+				Type:    "preview_cap_halt",
+				OrgID:   orgID,
+				AppName: appName,
+				Detail:  fmt.Sprintf("aggregate breached parent %s/%s cap %.2f", pOrg, pApp, pState.MaxMonthlyUSD),
+			})
+		}
 	}
 	d.persistNow()
 	return st, nil

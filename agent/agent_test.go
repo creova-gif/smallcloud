@@ -60,6 +60,18 @@ func (f *fakeBackend) Events(_ context.Context, _, _ string, _ int) ([]daemon.Au
 	f.calls = append(f.calls, "events")
 	return f.events, nil
 }
+func (f *fakeBackend) DeployPreview(_ context.Context, req daemon.PreviewRequest) (*daemon.PreviewResult, error) {
+	f.calls = append(f.calls, "preview_deploy")
+	return &daemon.PreviewResult{PreviewID: "p1", Slug: req.AppName + "-p" + req.PreviewID, URL: "https://x.preview.dev"}, nil
+}
+func (f *fakeBackend) DeletePreview(_ context.Context, _, _, _ string) error {
+	f.calls = append(f.calls, "preview_delete")
+	return nil
+}
+func (f *fakeBackend) ListPreviews(_ context.Context, _, _ string) ([]daemon.PreviewResult, error) {
+	f.calls = append(f.calls, "preview_list")
+	return nil, nil
+}
 
 func connect(t *testing.T, b Backend) *mcp.ClientSession {
 	t.Helper()
