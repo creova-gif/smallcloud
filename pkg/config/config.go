@@ -106,7 +106,7 @@ func Parse(r io.Reader) (*Config, error) {
 		App: AppConfig{
 			Port:        8000,
 			Healthcheck: "/healthz",
-			Runtime:     "dockerfile",
+			Runtime:     "auto",
 		},
 		Resources: ResourcesConfig{
 			CPUMillicores: 500,
@@ -294,6 +294,11 @@ func (c *Config) Validate() error {
 	}
 	if c.App.Port < 1 || c.App.Port > 65535 {
 		return fmt.Errorf("app.port must be between 1 and 65535, got %d", c.App.Port)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.App.Runtime)) {
+	case "auto", "dockerfile", "go", "node", "python":
+	default:
+		return fmt.Errorf("app.runtime must be one of auto|dockerfile|go|node|python, got %q", c.App.Runtime)
 	}
 	if !strings.HasPrefix(c.App.Healthcheck, "/") || hasUnsafeCaddyToken(c.App.Healthcheck) {
 		return errors.New("app.healthcheck must start with '/' and contain no whitespace or Caddyfile tokens")

@@ -291,6 +291,7 @@ func TestCLIDestroyAndEventsLocalAndRemote(t *testing.T) {
 
 	daemonDir := t.TempDir()
 	d := daemon.NewDaemon(filepath.Join(daemonDir, "cgroups"), filepath.Join(daemonDir, "replicas"))
+	d.SetStateDir(daemonDir, 0)
 	const token = "cli-remote-destroy-secret"
 	srv := httptest.NewServer(d.HandlerWithAuth(token))
 	defer srv.Close()
@@ -371,6 +372,7 @@ func TestCLIServeHealthProbeTimeoutValidation(t *testing.T) {
 func TestCLIRemoteDaemonEnvRouting(t *testing.T) {
 	daemonDir := t.TempDir()
 	d := daemon.NewDaemon(filepath.Join(daemonDir, "cgroups"), filepath.Join(daemonDir, "replicas"))
+	d.SetStateDir(daemonDir, 0)
 	const token = "cli-remote-secret"
 	srv := httptest.NewServer(d.HandlerWithAuth(token))
 	defer srv.Close()
@@ -1143,6 +1145,7 @@ func TestCLIRemoteBackup(t *testing.T) {
 	templateDir := filepath.Join("..", "templates", "fastapi-sqlite")
 	daemonDir := t.TempDir()
 	d := daemon.NewDaemon(filepath.Join(daemonDir, "cgroups"), filepath.Join(daemonDir, "replicas"))
+	d.SetStateDir(daemonDir, 0)
 
 	cfg, err := PackageApp(templateDir)
 	if err != nil {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/creova-gif/smallcloud/pkg/config"
+	"github.com/creova-gif/smallcloud/pkg/detect"
 )
 
 const maxRequestBodyBytes = 1 << 20
@@ -267,6 +268,10 @@ func (d *Daemon) handleDeploy(w http.ResponseWriter, r *http.Request) {
 			writeHTTPErrorCode(w, http.StatusConflict, "RELEASE_EXISTS", err.Error())
 		case errors.Is(err, ErrDomainConflict):
 			writeHTTPErrorCode(w, http.StatusConflict, "DOMAIN_CONFLICT", err.Error())
+		case errors.Is(err, ErrDockerfileMissing):
+			writeHTTPErrorCode(w, http.StatusUnprocessableEntity, "DOCKERFILE_MISSING", err.Error())
+		case errors.Is(err, detect.ErrRuntimeUnsupported):
+			writeHTTPErrorCode(w, http.StatusUnprocessableEntity, "RUNTIME_UNSUPPORTED", err.Error())
 		case isValidationError(err):
 			writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", err.Error())
 		default:

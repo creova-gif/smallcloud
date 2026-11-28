@@ -194,6 +194,12 @@ func (r DockerRuntime) Start(ctx context.Context, spec ContainerSpec) (string, e
 		runArgs = append(runArgs, "-e", "SMALLCLOUD_SQLITE_PATH="+sqlitePath)
 	}
 
+	// PORT is authoritative (spec's host:container mapping) — injected
+	// unless the user's env claims it explicitly.
+	if _, ok := spec.Env["PORT"]; !ok {
+		runArgs = append(runArgs, "-e", fmt.Sprintf("PORT=%d", spec.Port))
+	}
+
 	if len(spec.Env) > 0 {
 		keys := make([]string, 0, len(spec.Env))
 		for k := range spec.Env {

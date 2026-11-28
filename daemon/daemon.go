@@ -18,11 +18,16 @@ import (
 	"time"
 
 	"github.com/creova-gif/smallcloud/pkg/config"
+	"github.com/creova-gif/smallcloud/pkg/detect"
 )
 
 // ErrReleaseExists signals an idempotent-deploy conflict: the release_id is
 // already taken by a deployment with different inputs.
 var ErrReleaseExists = errors.New("release_id already deployed")
+
+// ErrDockerfileMissing: runtime=dockerfile was configured but the build
+// context has no Dockerfile (EXP-C — set runtime=auto or add one).
+var ErrDockerfileMissing = errors.New("runtime is dockerfile but no Dockerfile exists in the build context")
 
 type AppMeta struct {
 	OrgID         string            `json:"org_id"`
@@ -131,6 +136,37 @@ func (d *Daemon) persistNow() {
 func splitTenantKey(key string) (orgID, appName string) {
 	orgID, appName, _ = strings.Cut(key, "/")
 	return orgID, appName
+}
+
+// generateDockerfile resolves the configured runtime into a generated
+// Dockerfile for a Dockerfile-less promoted build dir (EXP-C). runtime=auto
+// runs marker detection; an explicit go|node|python forces the runtime.
+func generateDockerfile(cfg *config.Config, dir string, appPort int) error {
+	var res detect.Result
+	switch rt := strings.ToLower(strings.TrimSpace(cfg.App.Runtime)); rt {
+	case "dockerfile":
+		return ErrDockerfileMissing
+	case "auto", "":
+		r, err := detect.Detect(dir)
+		if err != nil {
+			return err
+		}
+		res = r
+	default:
+		forced, err := detect.ParseRuntime(rt)
+		if err != nil {
+			return err
+		}
+		res = detect.Result{Runtime: forced, Marker: "app.runtime"}
+	}
+	df, err := detect.Dockerfile(dir, res, appPort)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(df), 0o644); err != nil {
+		return fmt.Errorf("write generated Dockerfile: %w", err)
+	}
+	return nil
 }
 
 const (
@@ -658,6 +694,18 @@ func (d *Daemon) DeployWithSource(cfg *config.Config, releaseID, sourceRef strin
 		releaseID = fmt.Sprintf("rel-%d", seq)
 	}
 	upstreamPort := d.allocatePort(seq)
+
+	// EXP-C zero-config: a promoted build dir without a Dockerfile gets a
+	// generated one. Only daemon-owned dirs (sourceRef != "") are touched —
+	// writing into a caller's "." would mutate their tree. The generated
+	// EXPOSE documents spec.Port; the runtime injects the authoritative
+	// PORT env at container start.
+	if sourceRef != "" && !detect.HasDockerfile(buildDir) {
+		if err := generateDockerfile(cfg, buildDir, upstreamPort); err != nil {
+			restoreMeta()
+			return nil, err
+		}
+	}
 
 	coldStartBegin := time.Now()
 	rt := d.Runtime()

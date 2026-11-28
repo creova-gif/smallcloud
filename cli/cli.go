@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -73,7 +75,12 @@ func PackageApp(appDir string) (*BundleManifest, error) {
 	dockerfilePath := filepath.Join(appDir, "Dockerfile")
 	dfBytes, err := os.ReadFile(dockerfilePath)
 	if err != nil {
-		return nil, fmt.Errorf("read Dockerfile: %w", err)
+		// Zero-config (EXP-C): runtime != dockerfile means the daemon
+		// generates the build — a missing Dockerfile is legal.
+		if strings.EqualFold(strings.TrimSpace(cfg.App.Runtime), "dockerfile") {
+			return nil, fmt.Errorf("read Dockerfile: %w", err)
+		}
+		dfBytes = nil
 	}
 
 	route := daemon.RouteEntry{
@@ -99,6 +106,64 @@ func PackageApp(appDir string) (*BundleManifest, error) {
 		Caddyfile:     caddyfile,
 		LitestreamYML: litestreamYML,
 	}, nil
+}
+
+// tarAppDir streams an uncompressed tar of appDir for the source-upload
+// pipeline (EXP-0). Excludes VCS/dependency/vendored noise and local env
+// files — secrets travel via config.Env, never in the bundle.
+func tarAppDir(dir string) (io.Reader, error) {
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	skip := map[string]bool{".git": true, "node_modules": true, "__pycache__": true, ".smallcloud": true}
+	err = filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		name := e.Name()
+		if skip[name] || name == ".env" || strings.HasPrefix(name, ".env.") {
+			if e.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil || rel == "." {
+			return err
+		}
+		info, err := e.Info()
+		if err != nil {
+			return err
+		}
+		hdr, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			return err
+		}
+		hdr.Name = filepath.ToSlash(rel)
+		if err := tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		_, err = io.Copy(tw, f)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("tar %s: %w", root, err)
+	}
+	if err := tw.Close(); err != nil {
+		return nil, err
+	}
+	return &buf, nil
 }
 
 func RunEvalSuite(workDir string) (*EvalReport, error) {
@@ -253,7 +318,7 @@ org_id = "org-indie-default"
 domain = "%s.smallcloud.dev"
 port = %d
 healthcheck = "/healthz"
-runtime = "dockerfile"
+runtime = "auto"
 
 [resources]
 cpu_millicores = 500
@@ -641,6 +706,7 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 				return err
 			}
 		}
+		d.SetStateDir(stateDir, 0)
 	}
 
 	switch cmd {
@@ -690,15 +756,28 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 			stage("env-example " + envPath)
 		}
 		stage(fmt.Sprintf("release %s", rel))
+		srcTar, err := tarAppDir(dir)
+		if err != nil {
+			return err
+		}
 		if client != nil {
-			res, err := client.Deploy(context.Background(), manifest.Config, rel)
+			ref, _, err := client.UploadSource(context.Background(), manifest.Config.App.OrgID, manifest.Config.App.Name, "", srcTar)
+			if err != nil {
+				return err
+			}
+			res, err := client.DeployWithSource(context.Background(), manifest.Config, rel, ref)
 			if err != nil {
 				return err
 			}
 			stage("done")
 			return writeJSON(stdout, res)
 		}
-		res, err := d.Deploy(manifest.Config, rel)
+		d.SetStateDir(stateDir, 0)
+		ref, _, err := d.Sources().StageUpload(manifest.Config.App.OrgID, manifest.Config.App.Name, "", srcTar)
+		if err != nil {
+			return err
+		}
+		res, err := d.DeployWithSource(manifest.Config, rel, ref)
 		if err != nil {
 			return err
 		}
