@@ -515,6 +515,7 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 	// down (--rm, no restart policy). Background — docker builds can take
 	// minutes on a large fleet and must not block the listener.
 	go d.ReconcileContainers(context.Background())
+	go d.ReconcileReplicas()
 
 	// Daemon-owned metering: runtime-hours aggregation is the spend signal
 	// — caller-supplied delta_usd is only a manual adjustment (EXP-G).
@@ -599,6 +600,7 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 		defer cancel()
 		_ = srv.Shutdown(shutCtx)
 		wg.Wait()
+		d.ShutdownLitestream()
 		_, _ = d.SyncAllWAL()
 		if err := d.SaveState(statePath); err != nil {
 			return err
@@ -616,7 +618,7 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 
 func Run(args []string, stateDir string, stdout io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: smallcloud <init|doctor|package|deploy|rollback|status|budget|org-quota|meter|rollover|list|destroy|events|logs|canary|canary-reconcile|previews|preview-delete|bind|unbind|bindings|prune|verify-snapshot|backup|restore-bundle|nodes|serve|open|costs|config|completion|version|eval> [args]")
+		return errors.New("usage: smallcloud <init|doctor|package|deploy|rollback|status|budget|org-quota|meter|rollover|list|destroy|events|logs|canary|canary-reconcile|previews|preview-delete|bind|unbind|bindings|drill|prune|verify-snapshot|backup|restore-bundle|nodes|serve|open|costs|config|completion|version|eval> [args]")
 	}
 
 	cmd := args[0]
@@ -879,6 +881,28 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 		}
 		stage("done")
 		return writeJSON(stdout, map[string]any{"deleted": pid})
+
+	case "drill":
+		dir := "."
+		if len(args) > 1 {
+			dir = args[1]
+		}
+		cfg, err := config.LoadFile(filepath.Join(dir, "smallcloud.toml"))
+		if err != nil {
+			return err
+		}
+		if client != nil {
+			out, err := client.Drill(context.Background(), cfg.App.OrgID, cfg.App.Name)
+			if err != nil {
+				return err
+			}
+			return writeJSON(stdout, out)
+		}
+		out, err := d.Drill(context.Background(), cfg.App.OrgID, cfg.App.Name)
+		if err != nil {
+			return err
+		}
+		return writeJSON(stdout, out)
 
 	case "bind":
 		// smallcloud bind <owner/repo> <dir> [branch]

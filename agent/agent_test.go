@@ -80,6 +80,10 @@ func (f *fakeBackend) DeleteBinding(_ context.Context, _ string) error {
 	f.calls = append(f.calls, "gitops_unbind")
 	return nil
 }
+func (f *fakeBackend) Drill(_ context.Context, _, _ string) (*daemon.DrillReceipt, error) {
+	f.calls = append(f.calls, "litestream_drill")
+	return &daemon.DrillReceipt{RPOBoundMs: 12, RestoredRunning: true}, nil
+}
 func (f *fakeBackend) ListBindings(_ context.Context) ([]daemon.RepoBinding, error) {
 	f.calls = append(f.calls, "gitops_bindings")
 	return nil, nil

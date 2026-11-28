@@ -262,7 +262,11 @@ func cfgFromAppMeta(orgID, appName, domain string, m AppMeta) *config.Config {
 	cfg.Resources.CPUMillicores = m.CPUMillicores
 	cfg.Resources.MemoryMB = m.MemoryMB
 	cfg.Storage.SQLitePath = m.SQLitePath
-	cfg.Storage.SyncMs = 1000
+	cfg.Storage.ReplicaURL = m.ReplicaURL
+	cfg.Storage.SyncMs = m.SyncMs
+	if cfg.Storage.SyncMs <= 0 {
+		cfg.Storage.SyncMs = 1000
+	}
 	cfg.Env = m.Env
 	cfg.Budget.AlertAtPct = 80.0
 	cfg.Budget.HardStop = true

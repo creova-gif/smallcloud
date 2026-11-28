@@ -107,6 +107,7 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 	mux.HandleFunc("PUT /v1/bindings", d.handlePutBinding)
 	mux.HandleFunc("GET /v1/bindings", d.handleListBindings)
 	mux.HandleFunc("DELETE /v1/bindings", d.handleDeleteBinding)
+	mux.HandleFunc("POST /v1/drill", d.handleDrill)
 	mux.HandleFunc("POST /v1/nodes/register", d.handleNodeRegister)
 	mux.HandleFunc("POST /v1/nodes/heartbeat", d.handleNodeHeartbeat)
 	mux.HandleFunc("GET /v1/nodes", d.handleListNodes)
@@ -975,6 +976,31 @@ func (d *Daemon) handlePutBinding(w http.ResponseWriter, r *http.Request) {
 
 func (d *Daemon) handleListBindings(w http.ResponseWriter, r *http.Request) {
 	writeHTTPJSON(w, http.StatusOK, map[string]any{"bindings": d.ListBindings()})
+}
+
+func (d *Daemon) handleDrill(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		OrgID   string `json:"org_id"`
+		AppName string `json:"app_name"`
+	}
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	receipt, err := d.Drill(r.Context(), req.OrgID, req.AppName)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrNoReplica):
+			writeHTTPErrorCode(w, http.StatusConflict, "NO_REPLICA", err.Error())
+		case errors.Is(err, ErrNoRouteFound):
+			writeHTTPErrorCode(w, http.StatusNotFound, "NOT_FOUND", err.Error())
+		case isValidationError(err):
+			writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", err.Error())
+		default:
+			writeHTTPError(w, http.StatusBadGateway, err.Error())
+		}
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, receipt)
 }
 
 func (d *Daemon) handleDeleteBinding(w http.ResponseWriter, r *http.Request) {

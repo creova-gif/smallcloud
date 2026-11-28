@@ -189,6 +189,15 @@ func (c *DaemonClient) ListPreviews(ctx context.Context, orgID, appName string) 
 	return out.Previews, nil
 }
 
+func (c *DaemonClient) Drill(ctx context.Context, orgID, appName string) (*daemon.DrillReceipt, error) {
+	var out daemon.DrillReceipt
+	body := map[string]string{"org_id": orgID, "app_name": appName}
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/drill", body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *DaemonClient) PutBinding(ctx context.Context, b daemon.RepoBinding) (*daemon.RepoBinding, error) {
 	var out daemon.RepoBinding
 	if err := c.doJSON(ctx, http.MethodPut, "/v1/bindings", b, &out); err != nil {

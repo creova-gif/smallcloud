@@ -31,6 +31,7 @@ type Backend interface {
 	PutBinding(ctx context.Context, b daemon.RepoBinding) (*daemon.RepoBinding, error)
 	DeleteBinding(ctx context.Context, repo string) error
 	ListBindings(ctx context.Context) ([]daemon.RepoBinding, error)
+	Drill(ctx context.Context, orgID, appName string) (*daemon.DrillReceipt, error)
 }
 
 // toolErr surfaces a stable wire code first — agents match on the prefix.
@@ -116,6 +117,19 @@ func NewServer(b Backend) *mcp.Server {
 				return nil, nil, toolErr(err)
 			}
 			return textResult(fmt.Sprintf("%d bindings", len(out))), map[string]any{"bindings": out, "schema": SchemaVersion}, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "litestream_drill", Description: "failover drill — emits a measured RPO receipt"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in GenericInput) (*mcp.CallToolResult, any, error) {
+			if err := validatePair(in.OrgID, in.AppName); err != nil {
+				return nil, nil, err
+			}
+			out, err := b.Drill(ctx, in.OrgID, in.AppName)
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			return textResult(fmt.Sprintf("drill %s/%s: rpo_bound=%dms restored=%v", out.OrgID, out.AppName, out.RPOBoundMs, out.RestoredRunning)),
+				map[string]any{"receipt": out, "schema": SchemaVersion}, nil
 		})
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "preview_deploy", Description: "create an ephemeral preview app at its own URL (TTL-bound)"},

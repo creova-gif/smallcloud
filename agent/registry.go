@@ -47,4 +47,6 @@ var Registry = []Capability{
 		Description: "remove a repo binding"},
 	{ID: "gitops_bindings", MCPTool: "gitops_bindings", CLI: "bindings", Route: "GET /v1/bindings",
 		Description: "list repo bindings"},
+	{ID: "litestream_drill", MCPTool: "litestream_drill", CLI: "drill", Route: "POST /v1/drill",
+		Description: "failover drill — stop app, measure replica lag, emit RPO receipt"},
 }

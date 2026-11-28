@@ -1,0 +1,293 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ReplicaSpec is everything the supervisor needs to run one app's
+// replication process (EXP-E). Paths are host-resolved — the container's
+// /data/... mount maps through resolveHostSQLitePath.
+type ReplicaSpec struct {
+	DBPath     string `json:"db_path"`
+	ReplicaURL string `json:"replica_url"`
+	SyncMs     int    `json:"sync_ms"`
+}
+
+// ReplicaStatus is the declared health state surfaced on AppStatus —
+// missing_binary and no_replica are honest states, not failures.
+type ReplicaStatus struct {
+	State      string `json:"state"` // running|stopped|missing_binary|no_replica|backoff
+	Restarts   int    `json:"restarts"`
+	ReplicaURL string `json:"replica_url,omitempty"`
+	LastError  string `json:"last_error,omitempty"`
+	StartedAt  string `json:"started_at,omitempty"`
+}
+
+// DrillReceipt is the measured RPO proof a failover drill emits (audited
+// litestream_drill). rpo_bound_ms is the worst-case data-loss window the
+// drill observed — the number the "<1s RPO" claim must stand behind.
+type DrillReceipt struct {
+	OrgID           string `json:"org_id"`
+	AppName         string `json:"app_name"`
+	DrillAt         string `json:"drill_at"`
+	StoppedAt       string `json:"stopped_at"`
+	RestoredRunning bool   `json:"restored_running"`
+	ReplicaLagMs    int64  `json:"replica_lag_ms"`
+	RPOBoundMs      int64  `json:"rpo_bound_ms"`
+	RestoreDir      string `json:"restore_dir,omitempty"`
+	Detail          string `json:"detail,omitempty"`
+}
+
+var ErrNoReplica = errors.New("app has no replica configured")
+
+// replicaProc tracks one supervised litestream child.
+type replicaProc struct {
+	spec       ReplicaSpec
+	ymlPath    string
+	cmd        *exec.Cmd
+	cancel     context.CancelFunc
+	state      string
+	restarts   int
+	lastErr    string
+	startedAt  time.Time
+	cleanSince time.Time
+	stop       bool
+}
+
+// LitestreamSupervisor owns per-app litestream replicate children:
+// spawn, bounded-backoff restart, stop, status (EXP-E).
+type LitestreamSupervisor struct {
+	mu       sync.Mutex
+	procs    map[string]*replicaProc
+	bin      string // resolved binary path; "" = not yet resolved
+	noBin    bool   // resolution attempted, binary absent
+	stateDir string
+	audit    func(AuditEvent)
+}
+
+func NewLitestreamSupervisor(stateDir string, audit func(AuditEvent)) *LitestreamSupervisor {
+	return &LitestreamSupervisor{procs: make(map[string]*replicaProc), stateDir: stateDir, audit: audit}
+}
+
+// SetBin forces the binary path (tests + SMALLCLOUD_LITESTREAM_BIN).
+func (s *LitestreamSupervisor) SetBin(path string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bin = path
+	s.noBin = false
+}
+
+func (s *LitestreamSupervisor) binary() string {
+	if s.bin != "" {
+		return s.bin
+	}
+	if env := strings.TrimSpace(os.Getenv("SMALLCLOUD_LITESTREAM_BIN")); env != "" {
+		s.bin = env
+		return s.bin
+	}
+	p, err := exec.LookPath("litestream")
+	if err != nil {
+		s.noBin = true
+		return ""
+	}
+	s.bin = p
+	return s.bin
+}
+
+// renderLitestreamYML emits the per-app replicate config. s3:// replica
+// URLs get the CAS lease stanza (upstream litestream#617); other schemes
+// get none — GCS leases need generation preconditions, out of scope.
+func renderLitestreamYML(dbPath, replicaURL string, syncMs int) string {
+	if syncMs <= 0 {
+		syncMs = 1000
+	}
+	yml := fmt.Sprintf("dbs:\n  - path: %s\n    replicas:\n      - url: %s\n        sync-interval: %dms\n",
+		dbPath, replicaURL, syncMs)
+	if strings.HasPrefix(replicaURL, "s3://") {
+		yml += "        lease:\n          type: s3\n"
+	}
+	return yml
+}
+
+// Start (re)launches replication for an app. Missing binary or empty
+// ReplicaURL are declared states — never errors that block a deploy.
+func (s *LitestreamSupervisor) Start(key string, spec ReplicaSpec) ReplicaStatus {
+	s.mu.Lock()
+	if p, ok := s.procs[key]; ok && p.state == "running" {
+		st := statusOf(p)
+		s.mu.Unlock()
+		return st
+	}
+	if spec.ReplicaURL == "" {
+		s.procs[key] = &replicaProc{spec: spec, state: "no_replica"}
+		s.mu.Unlock()
+		return ReplicaStatus{State: "no_replica"}
+	}
+	bin := s.binary()
+	if bin == "" {
+		s.procs[key] = &replicaProc{spec: spec, state: "missing_binary", lastErr: "litestream binary not found"}
+		s.mu.Unlock()
+		return ReplicaStatus{State: "missing_binary", LastError: "litestream binary not found"}
+	}
+	if spec.DBPath == "" {
+		s.procs[key] = &replicaProc{spec: spec, state: "stopped", lastErr: "no sqlite path"}
+		s.mu.Unlock()
+		return ReplicaStatus{State: "stopped", LastError: "no sqlite path"}
+	}
+
+	ymlPath := filepath.Join(s.stateDir, "litestream", key+".yml")
+	if err := os.MkdirAll(filepath.Dir(ymlPath), 0o755); err != nil {
+		s.mu.Unlock()
+		return ReplicaStatus{State: "stopped", LastError: err.Error()}
+	}
+	if err := os.WriteFile(ymlPath, []byte(renderLitestreamYML(spec.DBPath, spec.ReplicaURL, spec.SyncMs)), 0o600); err != nil {
+		s.mu.Unlock()
+		return ReplicaStatus{State: "stopped", LastError: err.Error()}
+	}
+
+	p := &replicaProc{spec: spec, ymlPath: ymlPath}
+	s.procs[key] = p
+	s.mu.Unlock()
+	s.spawn(key, p, bin)
+	s.mu.Lock()
+	st := statusOf(p)
+	s.mu.Unlock()
+	return st
+}
+
+// spawn launches the child and installs the exit watcher with bounded
+// backoff: 250ms doubling to 30s, reset after a 60s clean run.
+func (s *LitestreamSupervisor) spawn(key string, p *replicaProc, bin string) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, bin, "replicate", "-config", p.ymlPath)
+	p.cmd = cmd
+	p.cancel = cancel
+	p.startedAt = time.Now().UTC()
+	p.cleanSince = p.startedAt
+	p.state = "running"
+	_ = cmd.Start()
+
+	go func() {
+		backoff := 250 * time.Millisecond
+		for {
+			err := cmd.Wait()
+			s.mu.Lock()
+			if p.stop {
+				p.state = "stopped"
+				if err != nil {
+					p.lastErr = err.Error()
+				}
+				s.mu.Unlock()
+				return
+			}
+			p.restarts++
+			p.state = "backoff"
+			p.lastErr = fmt.Sprintf("exited: %v", err)
+			if time.Since(p.cleanSince) > 60*time.Second {
+				backoff = 250 * time.Millisecond
+			}
+			wait := backoff
+			s.mu.Unlock()
+
+			if p.restarts == 1 && s.audit != nil {
+				orgID, appName := splitTenantKey(key)
+				s.audit(AuditEvent{Type: "litestream_restart", OrgID: orgID, AppName: appName,
+					Detail: fmt.Sprintf("restart=%d err=%v", p.restarts, err)})
+			}
+
+			time.Sleep(wait)
+			if backoff < 30*time.Second {
+				backoff *= 2
+			}
+
+			s.mu.Lock()
+			if p.stop {
+				p.state = "stopped"
+				s.mu.Unlock()
+				return
+			}
+			s.mu.Unlock()
+			ctx, cancel := context.WithCancel(context.Background())
+			cmd = exec.CommandContext(ctx, bin, "replicate", "-config", p.ymlPath)
+			s.mu.Lock()
+			p.cmd = cmd
+			p.cancel = cancel
+			p.startedAt = time.Now().UTC()
+			p.cleanSince = p.startedAt
+			p.state = "running"
+			s.mu.Unlock()
+			_ = cmd.Start()
+		}
+	}()
+}
+
+// Stop halts the app's replication child without removing status.
+func (s *LitestreamSupervisor) Stop(key string) {
+	s.mu.Lock()
+	p, ok := s.procs[key]
+	if !ok {
+		s.mu.Unlock()
+		return
+	}
+	p.stop = true
+	s.mu.Unlock()
+	if p.cancel != nil {
+		p.cancel()
+	}
+}
+
+// Remove stops and forgets the app entirely (DeleteApp).
+func (s *LitestreamSupervisor) Remove(key string) {
+	s.Stop(key)
+	s.mu.Lock()
+	delete(s.procs, key)
+	s.mu.Unlock()
+}
+
+// Status reports the declared state; absent = never configured.
+func (s *LitestreamSupervisor) Status(key string) *ReplicaStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.procs[key]
+	if !ok {
+		return nil
+	}
+	st := statusOf(p)
+	return &st
+}
+
+func statusOf(p *replicaProc) ReplicaStatus {
+	st := ReplicaStatus{State: p.state, Restarts: p.restarts, ReplicaURL: p.spec.ReplicaURL,
+		LastError: p.lastErr}
+	if !p.startedAt.IsZero() {
+		st.StartedAt = p.startedAt.Format(time.RFC3339)
+	}
+	return st
+}
+
+// Shutdown stops all children (daemon stop path).
+func (s *LitestreamSupervisor) Shutdown() {
+	s.mu.Lock()
+	keys := make([]string, 0, len(s.procs))
+	for k, p := range s.procs {
+		p.stop = true
+		keys = append(keys, k)
+	}
+	s.mu.Unlock()
+	for _, k := range keys {
+		s.mu.Lock()
+		p := s.procs[k]
+		s.mu.Unlock()
+		if p != nil && p.cancel != nil {
+			p.cancel()
+		}
+	}
+}

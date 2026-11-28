@@ -41,6 +41,8 @@ type AppMeta struct {
 	Env           map[string]string `json:"env,omitempty"`
 	SourceRef     string            `json:"source_ref,omitempty"`
 	Preview       *PreviewMeta      `json:"preview,omitempty"`
+	ReplicaURL    string            `json:"replica_url,omitempty"`
+	SyncMs        int               `json:"sync_ms,omitempty"`
 }
 
 type AppStatus struct {
@@ -50,6 +52,7 @@ type AppStatus struct {
 	Budget        AppBudgetState    `json:"budget"`
 	LastSnapshot  *SnapshotMetadata `json:"last_snapshot,omitempty"`
 	MeteringStale bool              `json:"metering_stale,omitempty"`
+	Litestream    *ReplicaStatus    `json:"litestream,omitempty"`
 }
 
 type DaemonState struct {
@@ -106,6 +109,7 @@ type Daemon struct {
 	bindings      map[string]RepoBinding
 	deliveriesMu  sync.Mutex
 	deliveries    map[string]time.Time
+	litestream    atomic.Pointer[LitestreamSupervisor]
 }
 
 // SetStateDir binds the daemon's state dir: where state.json, the builds
@@ -116,6 +120,7 @@ func (d *Daemon) SetStateDir(dir string, maxUploadBytes int64) {
 	defer d.mu.Unlock()
 	d.stateDir.Store(&dir)
 	d.sources = NewSourceStore(filepath.Join(dir, "builds"), maxUploadBytes)
+	d.litestream.Store(NewLitestreamSupervisor(dir, func(e AuditEvent) { d.audit.Record(e) }))
 }
 
 // Sources returns the content-addressed source store, or nil until
@@ -138,6 +143,138 @@ func (d *Daemon) persistNow() {
 	if err := d.SaveState(filepath.Join(*dir, "state.json")); err != nil {
 		d.audit.Record(AuditEvent{Type: "state_persist_failed", Detail: err.Error()})
 	}
+}
+
+// replicas returns the litestream supervisor, or nil until SetStateDir runs.
+func (d *Daemon) replicas() *LitestreamSupervisor {
+	return d.litestream.Load()
+}
+
+func (d *Daemon) replicaStatus(key string) *ReplicaStatus {
+	if r := d.replicas(); r != nil {
+		return r.Status(key)
+	}
+	return nil
+}
+
+// startReplica (re)launches litestream for the app after a deploy. Missing
+// binary or empty replica_url are declared states — never deploy failures.
+func (d *Daemon) startReplica(cfg *config.Config) {
+	r := d.replicas()
+	if r == nil {
+		return
+	}
+	key := tenantKey(cfg.App.OrgID, cfg.App.Name)
+	dbPath := d.resolveHostSQLitePath(cfg.App.OrgID, cfg.App.Name, cfg.Storage.SQLitePath)
+	st := r.Start(key, ReplicaSpec{
+		DBPath:     dbPath,
+		ReplicaURL: cfg.Storage.ReplicaURL,
+		SyncMs:     cfg.Storage.SyncMs,
+	})
+	if st.State == "missing_binary" || st.State == "backoff" {
+		d.audit.Record(AuditEvent{Type: "litestream_degraded", OrgID: cfg.App.OrgID,
+			AppName: cfg.App.Name, Detail: st.State + ": " + st.LastError})
+	}
+}
+
+// stopReplica halts replication on app delete.
+func (d *Daemon) stopReplica(orgID, appName string) {
+	if r := d.replicas(); r != nil {
+		r.Remove(tenantKey(orgID, appName))
+	}
+}
+
+// ReconcileReplicas restarts replication for persisted metas after LoadState
+// (boot path, next to ReconcileContainers).
+func (d *Daemon) ReconcileReplicas() {
+	r := d.replicas()
+	if r == nil {
+		return
+	}
+	d.metaMu.RLock()
+	metas := make([]AppMeta, 0, len(d.appMeta))
+	for _, m := range d.appMeta {
+		metas = append(metas, m)
+	}
+	d.metaMu.RUnlock()
+	for _, m := range metas {
+		if m.ReplicaURL == "" {
+			continue
+		}
+		r.Start(tenantKey(m.OrgID, m.AppName), ReplicaSpec{
+			DBPath:     d.resolveHostSQLitePath(m.OrgID, m.AppName, m.SQLitePath),
+			ReplicaURL: m.ReplicaURL,
+			SyncMs:     m.SyncMs,
+		})
+	}
+}
+
+// ShutdownLitestream stops all replica children (daemon stop path).
+func (d *Daemon) ShutdownLitestream() {
+	if r := d.replicas(); r != nil {
+		r.Shutdown()
+	}
+}
+
+// Drill performs a failover drill (EXP-E): stop the live container, measure
+// the newest replica's lag vs. the stop time, restart, and emit a receipt —
+// the measured proof behind the "<1s RPO" claim. No replica → ErrNoReplica,
+// not a fabricated receipt.
+func (d *Daemon) Drill(ctx context.Context, orgID, appName string) (*DrillReceipt, error) {
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		return nil, err
+	}
+	d.metaMu.RLock()
+	meta, ok := d.appMeta[tenantKey(orgID, appName)]
+	d.metaMu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("%w for %s/%s", ErrNoRouteFound, orgID, appName)
+	}
+	if meta.ReplicaURL == "" {
+		return nil, ErrNoReplica
+	}
+	route, ok := d.router.GetRoute(orgID, appName)
+	if !ok {
+		return nil, fmt.Errorf("%w for %s/%s", ErrNoRouteFound, orgID, appName)
+	}
+
+	stoppedAt := time.Now().UTC()
+	rt := d.Runtime()
+	if route.ActiveReleaseID != "" {
+		if err := rt.Stop(ctx, orgID, appName, route.ActiveReleaseID); err != nil {
+			return nil, fmt.Errorf("stop active release: %w", err)
+		}
+	}
+
+	receipt := &DrillReceipt{
+		OrgID: orgID, AppName: appName, DrillAt: stoppedAt.Format(time.RFC3339),
+		StoppedAt: stoppedAt.Format(time.RFC3339),
+	}
+
+	snaps, err := d.storage.ListSnapshots(orgID, appName)
+	if err == nil && len(snaps) > 0 {
+		lag := stoppedAt.Sub(snaps[0].SyncedAt)
+		receipt.ReplicaLagMs = lag.Milliseconds()
+		receipt.RPOBoundMs = receipt.ReplicaLagMs
+		receipt.RestoreDir = d.storage.ReplicaDir()
+	} else {
+		receipt.Detail = "no local snapshots found; lag unmeasurable"
+		receipt.RPOBoundMs = -1
+	}
+
+	if _, err := d.ensureReleaseRunning(ctx, route, route.ActiveReleaseID, route.ActiveUpstream); err != nil {
+		receipt.RestoredRunning = false
+		receipt.Detail += " restart failed: " + err.Error()
+	} else {
+		receipt.RestoredRunning = true
+	}
+
+	d.audit.Record(AuditEvent{
+		Type: "litestream_drill", OrgID: orgID, AppName: appName,
+		Detail: fmt.Sprintf("rpo_bound_ms=%d lag_ms=%d restored=%v",
+			receipt.RPOBoundMs, receipt.ReplicaLagMs, receipt.RestoredRunning),
+	})
+	return receipt, nil
 }
 
 func splitTenantKey(key string) (orgID, appName string) {
@@ -684,6 +821,8 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 		Domain:      cfg.App.Domain,
 		Healthcheck: cfg.App.Healthcheck,
 		SQLitePath:  cfg.Storage.SQLitePath,
+		ReplicaURL:  cfg.Storage.ReplicaURL,
+		SyncMs:      cfg.Storage.SyncMs,
 		AppDir: func() string {
 			p, err := filepath.Abs(buildDir)
 			if err != nil {
@@ -778,6 +917,7 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 		Detail:    fmt.Sprintf("color=%s upstream=%s", route.ActiveColor, upstream),
 	})
 	d.persistNow()
+	d.startReplica(cfg)
 
 	return &DeploymentResult{
 		OrgID:        cfg.App.OrgID,
@@ -1000,6 +1140,7 @@ func (d *Daemon) DeleteApp(orgID, appName string) error {
 		AppName:   appName,
 		ReleaseID: route.ActiveReleaseID,
 	})
+	d.stopReplica(orgID, appName)
 	d.persistNow()
 
 	return nil
@@ -1038,6 +1179,7 @@ func (d *Daemon) Status(orgID, appName string) (AppStatus, error) {
 		Budget:        budgetState,
 		MeteringStale: d.MeteringStale(),
 		LastSnapshot:  snapCopy,
+		Litestream:    d.replicaStatus(tenantKey(orgID, appName)),
 	}, nil
 }
 
