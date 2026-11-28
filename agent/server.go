@@ -1,0 +1,265 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/creova-gif/smallcloud/daemon"
+	"github.com/creova-gif/smallcloud/pkg/config"
+)
+
+// Backend is the narrow surface the tool layer needs — *cli.DaemonClient
+// implements it; tests substitute a fake. Tools validate inputs before
+// calling through; they are not pass-throughs (finding A2).
+type Backend interface {
+	DeployWithSource(ctx context.Context, cfg *config.Config, releaseID, sourceRef string) (*daemon.DeploymentResult, error)
+	Status(ctx context.Context, orgID, appName string) (daemon.AppStatus, error)
+	ListApps(ctx context.Context) ([]daemon.AppStatus, error)
+	Rollback(ctx context.Context, orgID, appName string) (daemon.RouteEntry, error)
+	SetMaxBudget(ctx context.Context, orgID, appName string, maxMonthlyUSD float64) (daemon.AppBudgetState, error)
+	Logs(ctx context.Context, orgID, appName, releaseID string, tail int) (string, error)
+	DeleteApp(ctx context.Context, orgID, appName string) error
+	Events(ctx context.Context, orgID, appName string, limit int) ([]daemon.AuditEvent, error)
+}
+
+// toolErr surfaces a stable wire code first — agents match on the prefix.
+func toolErr(err error) error {
+	return fmt.Errorf("%s: %s", CodeForError(err), err.Error())
+}
+
+func textResult(v string) *mcp.CallToolResult {
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: v}}}
+}
+
+var slugRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62})$`)
+
+func requireSlug(name, v string) error {
+	if !slugRE.MatchString(v) {
+		return fmt.Errorf("%s: %s must be a lowercase slug (a-z0-9-)", CodeValidation, name)
+	}
+	return nil
+}
+
+func validatePair(orgID, appName string) error {
+	if err := requireSlug("org_id", orgID); err != nil {
+		return err
+	}
+	return requireSlug("app_name", appName)
+}
+
+func statusOut(st daemon.AppStatus) StatusResult {
+	return StatusResult{
+		Schema: SchemaVersion,
+		App: AppSummary{
+			OrgID:           st.OrgID,
+			AppName:         st.AppName,
+			Domain:          st.Route.Domain,
+			ActiveReleaseID: st.Route.ActiveReleaseID,
+			Halted:          st.Budget.Halted,
+			CurrentUSD:      st.Budget.CurrentUSD,
+			MaxMonthlyUSD:   st.Budget.MaxMonthlyUSD,
+		},
+		StandbyID: st.Route.StandbyReleaseID,
+		CanaryPct: st.Route.CanaryWeight,
+	}
+}
+
+// NewServer builds the MCP server over a backend. Stdio-only in Phase 1 —
+// streamable HTTP waits for TLS termination (F8, delegated to EXP-B).
+func NewServer(b Backend) *mcp.Server {
+	srv := mcp.NewServer(&mcp.Implementation{
+		Name:    "smallcloud",
+		Version: SchemaVersion,
+	}, nil)
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "deploy", Description: "deploy or redeploy an app (idempotent by release_id)"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in DeployInput) (*mcp.CallToolResult, any, error) {
+			if err := validatePair(in.OrgID, in.AppName); err != nil {
+				return nil, nil, err
+			}
+			if strings.TrimSpace(in.Domain) == "" {
+				return nil, nil, errors.New(CodeValidation + ": domain is required")
+			}
+			if in.Port < 1 || in.Port > 65535 {
+				return nil, nil, errors.New(CodeValidation + ": port must be 1-65535")
+			}
+			cfg := &config.Config{}
+			cfg.App.OrgID = in.OrgID
+			cfg.App.Name = in.AppName
+			cfg.App.Domain = in.Domain
+			cfg.App.Port = in.Port
+			cfg.App.Healthcheck = in.Healthcheck
+			cfg.App.Runtime = in.Runtime
+			cfg.Resources.CPUMillicores = in.CPUMillicores
+			cfg.Resources.MemoryMB = in.MemoryMB
+			cfg.Budget.MaxMonthlyUSD = in.MaxMonthlyUSD
+			cfg.Env = in.Env
+			res, err := b.DeployWithSource(ctx, cfg, in.ReleaseID, in.SourceRef)
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			out := DeployResult{
+				Schema:    SchemaVersion,
+				ReleaseID: res.ReleaseID,
+				Upstream:  res.Upstream,
+				Color:     string(res.ActiveColor),
+				DeployMS:  res.DeployTimeMs,
+			}
+			return textResult(fmt.Sprintf("deployed %s/%s release=%s", in.OrgID, in.AppName, out.ReleaseID)), out, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "status", Description: "app status: active release, route, budget"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in GenericInput) (*mcp.CallToolResult, any, error) {
+			if err := validatePair(in.OrgID, in.AppName); err != nil {
+				return nil, nil, err
+			}
+			st, err := b.Status(ctx, in.OrgID, in.AppName)
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			out := statusOut(st)
+			return textResult(fmt.Sprintf("%s/%s active=%s halted=%v", st.OrgID, st.AppName, out.App.ActiveReleaseID, out.App.Halted)), out, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "list_apps", Description: "list all deployed apps"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, any, error) {
+			apps, err := b.ListApps(ctx)
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			out := make([]AppSummary, 0, len(apps))
+			for _, st := range apps {
+				out = append(out, statusOut(st).App)
+			}
+			return textResult(fmt.Sprintf("%d apps", len(out))), map[string]any{"schema": SchemaVersion, "apps": out}, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "logs", Description: "container logs; errors_only filters to error lines"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in LogsInput) (*mcp.CallToolResult, any, error) {
+			if err := validatePair(in.OrgID, in.AppName); err != nil {
+				return nil, nil, err
+			}
+			releaseID := in.ReleaseID
+			if releaseID == "" {
+				st, err := b.Status(ctx, in.OrgID, in.AppName)
+				if err != nil {
+					return nil, nil, toolErr(err)
+				}
+				releaseID = st.Route.ActiveReleaseID
+			}
+			tail := in.Tail
+			if tail <= 0 {
+				tail = 100
+			}
+			raw, err := b.Logs(ctx, in.OrgID, in.AppName, releaseID, tail)
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			if in.ErrorsOnly {
+				raw = FilterErrorLines(raw)
+			}
+			out := LogsResult{Schema: SchemaVersion, ReleaseID: releaseID, Logs: raw, Lines: strings.Count(raw, "\n") + 1}
+			return textResult(raw), out, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "rollback", Description: "swap traffic back to the standby release"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in GenericInput) (*mcp.CallToolResult, any, error) {
+			if err := validatePair(in.OrgID, in.AppName); err != nil {
+				return nil, nil, err
+			}
+			rt, err := b.Rollback(ctx, in.OrgID, in.AppName)
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			out := RollbackResult{Schema: SchemaVersion, ActiveReleaseID: rt.ActiveReleaseID, Upstream: rt.ActiveUpstream}
+			return textResult("rolled back to " + out.ActiveReleaseID), out, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "budget_get", Description: "current spend vs monthly cap"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in GenericInput) (*mcp.CallToolResult, any, error) {
+			if err := validatePair(in.OrgID, in.AppName); err != nil {
+				return nil, nil, err
+			}
+			st, err := b.Status(ctx, in.OrgID, in.AppName)
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			out := BudgetResult{Schema: SchemaVersion, OrgID: st.OrgID, AppName: st.AppName,
+				CurrentUSD: st.Budget.CurrentUSD, MaxMonthlyUSD: st.Budget.MaxMonthlyUSD, Halted: st.Budget.Halted}
+			return textResult(fmt.Sprintf("spend=$%.2f cap=$%.2f halted=%v", out.CurrentUSD, out.MaxMonthlyUSD, out.Halted)), out, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "budget_set", Description: "raise or lower the monthly spend cap"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in BudgetSetInput) (*mcp.CallToolResult, any, error) {
+			if err := validatePair(in.OrgID, in.AppName); err != nil {
+				return nil, nil, err
+			}
+			if in.MaxMonthlyUSD <= 0 {
+				return nil, nil, errors.New(CodeValidation + ": max_monthly_usd must be > 0")
+			}
+			bs, err := b.SetMaxBudget(ctx, in.OrgID, in.AppName, in.MaxMonthlyUSD)
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			out := BudgetResult{Schema: SchemaVersion, OrgID: in.OrgID, AppName: in.AppName,
+				CurrentUSD: bs.CurrentUSD, MaxMonthlyUSD: bs.MaxMonthlyUSD, Halted: bs.Halted}
+			return textResult(fmt.Sprintf("cap=$%.2f halted=%v", out.MaxMonthlyUSD, out.Halted)), out, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "destroy", Description: "stop containers, remove route and app metadata"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in GenericInput) (*mcp.CallToolResult, any, error) {
+			if err := validatePair(in.OrgID, in.AppName); err != nil {
+				return nil, nil, err
+			}
+			if err := b.DeleteApp(ctx, in.OrgID, in.AppName); err != nil {
+				return nil, nil, toolErr(err)
+			}
+			return textResult("destroyed"), DestroyResult{Schema: SchemaVersion, Deleted: true}, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "events", Description: "recent daemon audit events for an app"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in GenericInput) (*mcp.CallToolResult, any, error) {
+			if err := validatePair(in.OrgID, in.AppName); err != nil {
+				return nil, nil, err
+			}
+			evs, err := b.Events(ctx, in.OrgID, in.AppName, 50)
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			out := EventResult{Schema: SchemaVersion}
+			for _, e := range evs {
+				out.Events = append(out.Events, EventSummary{
+					Type: e.Type, OrgID: e.OrgID, AppName: e.AppName,
+					ReleaseID: e.ReleaseID, Detail: e.Detail, At: e.Timestamp.Format("2006-01-02T15:04:05Z07:00"),
+				})
+			}
+			return textResult(fmt.Sprintf("%d events", len(out.Events))), out, nil
+		})
+
+	return srv
+}
+
+var errLineRE = regexp.MustCompile(`(?i)\b(error|panic|fatal|traceback|exception|failed|failure)\b|HTTP/1\.1" 5\d\d`)
+
+// FilterErrorLines keeps lines matching error patterns — shared by
+// `logs --errors` and the MCP logs tool.
+func FilterErrorLines(logs string) string {
+	lines := strings.Split(logs, "\n")
+	var kept []string
+	for _, l := range lines {
+		if errLineRE.MatchString(l) {
+			kept = append(kept, l)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
+// Serve runs the MCP server on stdio until ctx ends.
+func Serve(ctx context.Context, b Backend) error {
+	return NewServer(b).Run(ctx, &mcp.StdioTransport{})
+}

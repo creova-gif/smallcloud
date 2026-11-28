@@ -409,3 +409,44 @@ func TestUnhaltRestartsDeadContainer(t *testing.T) {
 		t.Fatal("unhalt did not restart the dead container")
 	}
 }
+
+func TestIdempotentDeploySameRelease(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	rt := &stubContainerRuntime{upstream: "127.0.0.1:18001"}
+	d.SetRuntime(rt)
+
+	first, err := d.Deploy(sampleConfig(), "v1")
+	if err != nil {
+		t.Fatalf("first deploy: %v", err)
+	}
+	starts := len(rt.started)
+
+	second, err := d.Deploy(sampleConfig(), "v1")
+	if err != nil {
+		t.Fatalf("idempotent redeploy should succeed, got %v", err)
+	}
+	if !second.Idempotent {
+		t.Fatal("expected Idempotent=true on duplicate release_id")
+	}
+	if len(rt.started) != starts {
+		t.Fatalf("idempotent redeploy started a new container: %d -> %d", starts, len(rt.started))
+	}
+	if second.Upstream != first.Upstream {
+		t.Fatalf("idempotent result upstream changed: %s vs %s", first.Upstream, second.Upstream)
+	}
+}
+
+func TestReleaseExistsConflictOnDifferentInputs(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	rt := &stubContainerRuntime{upstream: "127.0.0.1:18001"}
+	d.SetRuntime(rt)
+
+	if _, err := d.Deploy(sampleConfig(), "v1"); err != nil {
+		t.Fatalf("first deploy: %v", err)
+	}
+	other := sampleConfig()
+	other.App.Domain = "other.smallcloud.dev"
+	if _, err := d.Deploy(other, "v1"); !errors.Is(err, ErrReleaseExists) {
+		t.Fatalf("expected ErrReleaseExists for reused id with different inputs, got %v", err)
+	}
+}

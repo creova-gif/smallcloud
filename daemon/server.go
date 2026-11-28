@@ -259,11 +259,15 @@ func (d *Daemon) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrBudgetExceeded):
-			writeHTTPError(w, http.StatusPaymentRequired, err.Error())
+			writeHTTPErrorCode(w, http.StatusPaymentRequired, "BUDGET_EXCEEDED", err.Error())
 		case errors.Is(err, ErrSourceNotFound), errors.Is(err, ErrSourceInvalid):
 			writeHTTPErrorCode(w, http.StatusNotFound, "SOURCE_NOT_FOUND", err.Error())
+		case errors.Is(err, ErrReleaseExists):
+			writeHTTPErrorCode(w, http.StatusConflict, "RELEASE_EXISTS", err.Error())
+		case errors.Is(err, ErrDomainConflict):
+			writeHTTPErrorCode(w, http.StatusConflict, "DOMAIN_CONFLICT", err.Error())
 		case isValidationError(err):
-			writeHTTPError(w, http.StatusBadRequest, err.Error())
+			writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", err.Error())
 		default:
 			writeHTTPError(w, http.StatusBadGateway, err.Error())
 		}
@@ -282,11 +286,11 @@ func (d *Daemon) handleRollback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrBudgetExceeded):
-			writeHTTPError(w, http.StatusPaymentRequired, err.Error())
+			writeHTTPErrorCode(w, http.StatusPaymentRequired, "BUDGET_EXCEEDED", err.Error())
 		case errors.Is(err, ErrNoRouteFound):
-			writeHTTPError(w, http.StatusNotFound, err.Error())
+			writeHTTPErrorCode(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 		case errors.Is(err, ErrNoStandbyRelease):
-			writeHTTPError(w, http.StatusConflict, err.Error())
+			writeHTTPErrorCode(w, http.StatusConflict, "NO_STANDBY_RELEASE", err.Error())
 		default:
 			writeHTTPError(w, http.StatusBadRequest, err.Error())
 		}
@@ -306,7 +310,7 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 	st, err := d.Status(orgID, appName)
 	if err != nil {
 		if errors.Is(err, ErrNoRouteFound) {
-			writeHTTPError(w, http.StatusNotFound, err.Error())
+			writeHTTPErrorCode(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 			return
 		}
 		writeHTTPError(w, http.StatusBadRequest, err.Error())
@@ -334,7 +338,7 @@ func (d *Daemon) handleDeleteApp(w http.ResponseWriter, r *http.Request) {
 
 	if err := d.DeleteApp(orgID, appName); err != nil {
 		if errors.Is(err, ErrNoRouteFound) {
-			writeHTTPError(w, http.StatusNotFound, err.Error())
+			writeHTTPErrorCode(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 			return
 		}
 		writeHTTPError(w, http.StatusBadRequest, err.Error())
@@ -539,7 +543,7 @@ func (d *Daemon) handleCanary(w http.ResponseWriter, r *http.Request) {
 	route, err := d.SetCanaryWeight(req.OrgID, req.AppName, req.CanaryWeight)
 	if err != nil {
 		if errors.Is(err, ErrNoRouteFound) {
-			writeHTTPError(w, http.StatusNotFound, err.Error())
+			writeHTTPErrorCode(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 			return
 		}
 		writeHTTPError(w, http.StatusBadRequest, err.Error())
@@ -590,7 +594,7 @@ func (d *Daemon) handleCanaryReconcile(w http.ResponseWriter, r *http.Request) {
 	)
 	if err != nil {
 		if errors.Is(err, ErrNoRouteFound) {
-			writeHTTPError(w, http.StatusNotFound, err.Error())
+			writeHTTPErrorCode(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 			return
 		}
 		writeHTTPError(w, http.StatusInternalServerError, err.Error())
@@ -636,7 +640,7 @@ func (d *Daemon) handleLogs(w http.ResponseWriter, r *http.Request) {
 	logs, err := d.AppLogs(r.Context(), orgID, appName, releaseID, tail)
 	if err != nil {
 		if errors.Is(err, ErrNoRouteFound) {
-			writeHTTPError(w, http.StatusNotFound, err.Error())
+			writeHTTPErrorCode(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 			return
 		}
 		writeHTTPError(w, http.StatusBadGateway, err.Error())
@@ -836,7 +840,7 @@ func (d *Daemon) handleBackup(w http.ResponseWriter, r *http.Request) {
 
 	if _, err := ExportBackupBundle(d, orgID, appName, tmpPath); err != nil {
 		if errors.Is(err, ErrNoRouteFound) {
-			writeHTTPError(w, http.StatusNotFound, err.Error())
+			writeHTTPErrorCode(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 			return
 		}
 		writeHTTPError(w, http.StatusInternalServerError, err.Error())

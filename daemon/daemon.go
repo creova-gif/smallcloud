@@ -20,6 +20,10 @@ import (
 	"github.com/creova-gif/smallcloud/pkg/config"
 )
 
+// ErrReleaseExists signals an idempotent-deploy conflict: the release_id is
+// already taken by a deployment with different inputs.
+var ErrReleaseExists = errors.New("release_id already deployed")
+
 type AppMeta struct {
 	OrgID         string            `json:"org_id"`
 	AppName       string            `json:"app_name"`
@@ -30,6 +34,7 @@ type AppMeta struct {
 	CPUMillicores int               `json:"cpu_millicores,omitempty"`
 	MemoryMB      int               `json:"memory_mb,omitempty"`
 	Env           map[string]string `json:"env,omitempty"`
+	SourceRef     string            `json:"source_ref,omitempty"`
 }
 
 type AppStatus struct {
@@ -64,6 +69,7 @@ type DeploymentResult struct {
 	Cgroup       *CgroupLimits     `json:"cgroup"`
 	Budget       AppBudgetState    `json:"budget"`
 	LastSnapshot *SnapshotMetadata `json:"last_snapshot,omitempty"`
+	Idempotent   bool              `json:"idempotent,omitempty"`
 }
 
 type Daemon struct {
@@ -540,6 +546,40 @@ func (d *Daemon) DeployWithSource(cfg *config.Config, releaseID, sourceRef strin
 	unlock := d.lockTenant(cfg.App.OrgID, cfg.App.Name)
 	defer unlock()
 
+	// Idempotent deploy: release_id is the dedupe key (EXP-A). Same release
+	// already in history returns the recorded deployment without rebuilding;
+	// reusing an id with different inputs is RELEASE_EXISTS, not a no-op.
+	if releaseID != "" {
+		if route, ok := d.router.GetRoute(cfg.App.OrgID, cfg.App.Name); ok {
+			for _, rec := range route.History {
+				if rec.ReleaseID != releaseID {
+					continue
+				}
+				d.metaMu.RLock()
+				meta, hasMeta := d.appMeta[tenantKey(cfg.App.OrgID, cfg.App.Name)]
+				d.metaMu.RUnlock()
+				if hasMeta && (meta.Domain != cfg.App.Domain ||
+					meta.Healthcheck != cfg.App.Healthcheck ||
+					meta.CPUMillicores != cfg.Resources.CPUMillicores ||
+					meta.MemoryMB != cfg.Resources.MemoryMB ||
+					meta.SourceRef != sourceRef) {
+					return nil, fmt.Errorf("%w: %q was deployed with different inputs", ErrReleaseExists, releaseID)
+				}
+				res := &DeploymentResult{
+					OrgID:       cfg.App.OrgID,
+					AppName:     cfg.App.Name,
+					ReleaseID:   releaseID,
+					ActiveColor: rec.Color,
+					Upstream:    rec.Upstream,
+					Route:       route,
+					Idempotent:  true,
+				}
+				res.Budget, _ = d.budget.State(cfg.App.OrgID, cfg.App.Name)
+				return res, nil
+			}
+		}
+	}
+
 	if err := d.budget.RegisterApp(cfg.App.OrgID, cfg.App.Name, cfg.Budget.MaxMonthlyUSD, cfg.Budget.AlertAtPct); err != nil {
 		return nil, err
 	}
@@ -561,7 +601,7 @@ func (d *Daemon) DeployWithSource(cfg *config.Config, releaseID, sourceRef strin
 	for k, m := range d.appMeta {
 		if k != key && m.Domain == cfg.App.Domain {
 			d.metaMu.Unlock()
-			return nil, fmt.Errorf("domain %q already claimed by %s/%s", cfg.App.Domain, m.OrgID, m.AppName)
+			return nil, fmt.Errorf("%w: %q held by %s/%s", ErrDomainConflict, cfg.App.Domain, m.OrgID, m.AppName)
 		}
 	}
 	prevMeta, hadMeta := d.appMeta[key]
@@ -581,6 +621,7 @@ func (d *Daemon) DeployWithSource(cfg *config.Config, releaseID, sourceRef strin
 		CPUMillicores: cfg.Resources.CPUMillicores,
 		MemoryMB:      cfg.Resources.MemoryMB,
 		Env:           cfg.Env,
+		SourceRef:     sourceRef,
 	}
 	d.metaMu.Unlock()
 	restoreMeta := func() {

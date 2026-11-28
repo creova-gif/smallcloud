@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/creova-gif/smallcloud/agent"
 	"github.com/creova-gif/smallcloud/daemon"
 	"github.com/creova-gif/smallcloud/pkg/config"
 )
@@ -639,6 +640,21 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 	}
 
 	switch cmd {
+	case "mcp":
+		// Stdio MCP adapter over the remote daemon API (EXP-A Phase 1).
+		// Streamable-HTTP transport is deferred until TLS termination lands.
+		daemonURL := strings.TrimSpace(os.Getenv("SMALLCLOUD_DAEMON_URL"))
+		if daemonURL == "" {
+			return errors.New("mcp requires SMALLCLOUD_DAEMON_URL — the agent surface adapts the remote daemon API")
+		}
+		return agent.Serve(context.Background(), NewDaemonClient(daemonURL, os.Getenv("SMALLCLOUD_API_TOKEN")))
+
+	case "manifest":
+		return writeJSON(stdout, map[string]any{
+			"schema":       agent.SchemaVersion,
+			"capabilities": agent.Registry,
+		})
+
 	case "package":
 		dir := "."
 		if len(args) > 1 {
@@ -865,6 +881,16 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 		return writeJSON(stdout, map[string]any{"events": d.Audit().List(orgID, appName, 50)})
 
 	case "logs":
+		errorsOnly := false
+		pos := args[:0]
+		for _, a := range args {
+			if a == "--errors" {
+				errorsOnly = true
+				continue
+			}
+			pos = append(pos, a)
+		}
+		args = pos
 		dir := "."
 		if len(args) > 1 {
 			dir = args[1]
@@ -903,6 +929,9 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 			if err != nil {
 				return err
 			}
+		}
+		if errorsOnly {
+			logs = agent.FilterErrorLines(logs)
 		}
 		return writeJSON(stdout, map[string]string{
 			"org_id":     cfg.App.OrgID,
