@@ -616,7 +616,7 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 
 func Run(args []string, stateDir string, stdout io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: smallcloud <init|doctor|package|deploy|rollback|status|budget|org-quota|meter|rollover|list|destroy|events|logs|canary|canary-reconcile|previews|preview-delete|prune|verify-snapshot|backup|restore-bundle|nodes|serve|open|costs|config|completion|version|eval> [args]")
+		return errors.New("usage: smallcloud <init|doctor|package|deploy|rollback|status|budget|org-quota|meter|rollover|list|destroy|events|logs|canary|canary-reconcile|previews|preview-delete|bind|unbind|bindings|prune|verify-snapshot|backup|restore-bundle|nodes|serve|open|costs|config|completion|version|eval> [args]")
 	}
 
 	cmd := args[0]
@@ -879,6 +879,58 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 		}
 		stage("done")
 		return writeJSON(stdout, map[string]any{"deleted": pid})
+
+	case "bind":
+		// smallcloud bind <owner/repo> <dir> [branch]
+		if len(args) < 3 {
+			return errors.New("usage: smallcloud bind <owner/repo> <dir> [branch]")
+		}
+		cfg, err := config.LoadFile(filepath.Join(args[2], "smallcloud.toml"))
+		if err != nil {
+			return err
+		}
+		branch := ""
+		if len(args) > 3 {
+			branch = args[3]
+		}
+		b := daemon.RepoBinding{Repo: args[1], OrgID: cfg.App.OrgID, AppName: cfg.App.Name, Branch: branch}
+		if client != nil {
+			out, err := client.PutBinding(context.Background(), b)
+			if err != nil {
+				return err
+			}
+			return writeJSON(stdout, out)
+		}
+		out, err := d.AddBinding(b.Repo, b.OrgID, b.AppName, b.Branch)
+		if err != nil {
+			return err
+		}
+		return writeJSON(stdout, out)
+
+	case "unbind":
+		if len(args) < 2 {
+			return errors.New("usage: smallcloud unbind <owner/repo>")
+		}
+		if client != nil {
+			if err := client.DeleteBinding(context.Background(), args[1]); err != nil {
+				return err
+			}
+			return writeJSON(stdout, map[string]any{"deleted": args[1]})
+		}
+		if err := d.RemoveBinding(args[1]); err != nil {
+			return err
+		}
+		return writeJSON(stdout, map[string]any{"deleted": args[1]})
+
+	case "bindings":
+		if client != nil {
+			out, err := client.ListBindings(context.Background())
+			if err != nil {
+				return err
+			}
+			return writeJSON(stdout, map[string]any{"bindings": out})
+		}
+		return writeJSON(stdout, map[string]any{"bindings": d.ListBindings()})
 
 	case "rollback":
 		dir := "."

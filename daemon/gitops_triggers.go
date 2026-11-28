@@ -1,0 +1,440 @@
+package daemon
+
+import (
+	"bufio"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/creova-gif/smallcloud/pkg/config"
+)
+
+// RepoBinding is the operator-registered repo→app mapping (EXP-F). Only a
+// bound repo may trigger deploys/previews — repository.full_name never
+// maps to a tenant by itself (the spoof fix).
+type RepoBinding struct {
+	Repo    string `json:"repo"` // "owner/name", stored lowercase
+	OrgID   string `json:"org_id"`
+	AppName string `json:"app_name"`
+	Branch  string `json:"branch"` // "" = repo default branch
+}
+
+var repoNameRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+
+var (
+	ErrInvalidRepo    = errors.New("repo must be owner/name")
+	ErrBindingExists  = errors.New("repo already bound")
+	ErrBindingMissing = errors.New("repo not bound")
+)
+
+func normalizeRepo(repo string) (string, error) {
+	repo = strings.ToLower(strings.TrimSpace(repo))
+	if !repoNameRE.MatchString(repo) {
+		return "", fmt.Errorf("%w: %q", ErrInvalidRepo, repo)
+	}
+	return repo, nil
+}
+
+// SourceFetcher pulls a source tarball for a repo+ref — injectable so
+// tests never touch GitHub. The default is codeload over HTTPS.
+type SourceFetcher interface {
+	FetchTarball(ctx context.Context, repo, ref string) (io.ReadCloser, error)
+}
+
+// codeloadFetcher constructs the fetch URL — never takes it from the
+// payload (SSRF allowlist: host is a constant, scheme pinned https,
+// repo/ref validated).
+type codeloadFetcher struct {
+	client *http.Client
+	token  string
+}
+
+var gitRefRE = regexp.MustCompile(`^[a-fA-F0-9]{7,64}$|^[a-zA-Z0-9][a-zA-Z0-9/_-]{0,254}$`)
+
+func (f *codeloadFetcher) FetchTarball(ctx context.Context, repo, ref string) (io.ReadCloser, error) {
+	repo, err := normalizeRepo(repo)
+	if err != nil {
+		return nil, err
+	}
+	if !gitRefRE.MatchString(ref) {
+		return nil, fmt.Errorf("invalid git ref %q", ref)
+	}
+	url := "https://codeload.github.com/" + repo + "/tar.gz/" + ref
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if f.token != "" {
+		req.Header.Set("Authorization", "Bearer "+f.token)
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	client := f.client
+	if client == nil {
+		client = &http.Client{Timeout: 60 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch %s: %w", url, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("fetch %s: status %d", url, resp.StatusCode)
+	}
+	return resp.Body, nil
+}
+
+// SetSourceFetcher overrides the webhook source transport (tests).
+func (d *Daemon) SetSourceFetcher(f SourceFetcher) { d.fetcher = f }
+
+func (d *Daemon) sourceFetcher() SourceFetcher {
+	if d.fetcher != nil {
+		return d.fetcher
+	}
+	return &codeloadFetcher{token: strings.TrimSpace(os.Getenv("SMALLCLOUD_GIT_TOKEN"))}
+}
+
+// --- bindings CRUD ---------------------------------------------------
+
+func (d *Daemon) AddBinding(repo, orgID, appName, branch string) (RepoBinding, error) {
+	key, err := normalizeRepo(repo)
+	if err != nil {
+		return RepoBinding{}, err
+	}
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		return RepoBinding{}, err
+	}
+	b := RepoBinding{Repo: key, OrgID: orgID, AppName: appName, Branch: strings.TrimSpace(branch)}
+	d.bindingsMu.Lock()
+	if d.bindings == nil {
+		d.bindings = make(map[string]RepoBinding)
+	}
+	if _, exists := d.bindings[key]; exists {
+		d.bindingsMu.Unlock()
+		return RepoBinding{}, fmt.Errorf("%w: %s", ErrBindingExists, key)
+	}
+	d.bindings[key] = b
+	d.bindingsMu.Unlock()
+	// persistNow must run after bindingsMu releases — SaveState reads
+	// bindings under the same lock.
+	d.persistNow()
+	return b, nil
+}
+
+func (d *Daemon) RemoveBinding(repo string) error {
+	key, err := normalizeRepo(repo)
+	if err != nil {
+		return err
+	}
+	d.bindingsMu.Lock()
+	if _, ok := d.bindings[key]; !ok {
+		d.bindingsMu.Unlock()
+		return fmt.Errorf("%w: %s", ErrBindingMissing, key)
+	}
+	delete(d.bindings, key)
+	d.bindingsMu.Unlock()
+	d.persistNow()
+	return nil
+}
+
+func (d *Daemon) ListBindings() []RepoBinding {
+	d.bindingsMu.RLock()
+	defer d.bindingsMu.RUnlock()
+	out := make([]RepoBinding, 0, len(d.bindings))
+	for _, b := range d.bindings {
+		out = append(out, b)
+	}
+	return out
+}
+
+func (d *Daemon) bindingFor(repo string) (RepoBinding, bool) {
+	d.bindingsMu.RLock()
+	defer d.bindingsMu.RUnlock()
+	b, ok := d.bindings[strings.ToLower(strings.TrimSpace(repo))]
+	return b, ok
+}
+
+// --- delivery dedupe --------------------------------------------------
+
+const deliveryDedupeCap = 1024
+
+func (d *Daemon) seenDelivery(id string) bool {
+	if id == "" {
+		return false
+	}
+	d.deliveriesMu.Lock()
+	defer d.deliveriesMu.Unlock()
+	if d.deliveries == nil {
+		d.deliveries = make(map[string]time.Time)
+	}
+	if _, dup := d.deliveries[id]; dup {
+		return true
+	}
+	// Bounded: at cap, drop the oldest quarter.
+	if len(d.deliveries) >= deliveryDedupeCap {
+		cutoff := time.Now().UTC().Add(-time.Hour)
+		for k, ts := range d.deliveries {
+			if ts.Before(cutoff) {
+				delete(d.deliveries, k)
+			}
+		}
+		if len(d.deliveries) >= deliveryDedupeCap {
+			d.deliveries = make(map[string]time.Time)
+		}
+	}
+	d.deliveries[id] = time.Now().UTC()
+	return false
+}
+
+// --- event parsing ----------------------------------------------------
+
+type githubPREvent struct {
+	Action  string `json:"action"`
+	Number  int    `json:"number"`
+	HeadSHA string `json:"head_sha"`
+	Repo    string `json:"repo"`
+}
+
+type githubPRPayload struct {
+	Action      string `json:"action"`
+	Number      int    `json:"number"`
+	PullRequest struct {
+		Head struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+	} `json:"pull_request"`
+	Repository struct {
+		FullName string `json:"full_name"`
+	} `json:"repository"`
+}
+
+func parseGitHubPREvent(body []byte) (githubPREvent, error) {
+	var p githubPRPayload
+	if err := json.Unmarshal(body, &p); err != nil {
+		return githubPREvent{}, err
+	}
+	return githubPREvent{
+		Action:  p.Action,
+		Number:  p.Number,
+		HeadSHA: p.PullRequest.Head.SHA,
+		Repo:    p.Repository.FullName,
+	}, nil
+}
+
+// defaultBranch extracts repository.default_branch from a push payload.
+func repoDefaultBranch(body []byte) string {
+	var p struct {
+		Repository struct {
+			DefaultBranch string `json:"default_branch"`
+		} `json:"repository"`
+	}
+	if json.Unmarshal(body, &p) == nil {
+		return p.Repository.DefaultBranch
+	}
+	return ""
+}
+
+// --- webhook dispatch --------------------------------------------------
+
+// webhookOutcome is what the handler reports back to GitHub.
+type webhookOutcome struct {
+	Deploy bool   `json:"deploy"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// cfgFromAppMeta rebuilds a deploy config from persisted app metadata —
+// the same inheritance shape DeployPreview uses, minus the Preview mark.
+func cfgFromAppMeta(orgID, appName, domain string, m AppMeta) *config.Config {
+	cfg := &config.Config{}
+	cfg.App.OrgID = orgID
+	cfg.App.Name = appName
+	cfg.App.Domain = domain
+	cfg.App.Port = 8000
+	cfg.App.Healthcheck = m.Healthcheck
+	cfg.App.Runtime = "auto"
+	cfg.Resources.CPUMillicores = m.CPUMillicores
+	cfg.Resources.MemoryMB = m.MemoryMB
+	cfg.Storage.SQLitePath = m.SQLitePath
+	cfg.Storage.SyncMs = 1000
+	cfg.Env = m.Env
+	cfg.Budget.AlertAtPct = 80.0
+	cfg.Budget.HardStop = true
+	return cfg
+}
+
+// handlePush processes a bound push: dedupe → branch check → app check →
+// async fetch+deploy. It returns the outcome for the 202 ack.
+func (d *Daemon) handlePush(ev GitPushEvent, deliveryID, defaultBranch string) webhookOutcome {
+	binding, bound := d.bindingFor(ev.Repository)
+	if !bound {
+		d.audit.Record(AuditEvent{Type: "gitops_unbound", Detail: "repo=" + ev.Repository})
+		return webhookOutcome{Deploy: false, Reason: "unbound_repo"}
+	}
+	wantBranch := binding.Branch
+	if wantBranch == "" {
+		wantBranch = defaultBranch
+	}
+	if wantBranch != "" && ev.Branch != wantBranch {
+		return webhookOutcome{Deploy: false, Reason: "branch_not_bound"}
+	}
+	if d.seenDelivery(deliveryID) {
+		return webhookOutcome{Deploy: false, Reason: "duplicate_delivery"}
+	}
+	key := tenantKey(binding.OrgID, binding.AppName)
+	d.metaMu.RLock()
+	meta, hasMeta := d.appMeta[key]
+	d.metaMu.RUnlock()
+	if !hasMeta {
+		d.audit.Record(AuditEvent{
+			Type: "gitops_app_missing", OrgID: binding.OrgID, AppName: binding.AppName,
+			Detail: "bound repo " + binding.Repo + " has no deployed app",
+		})
+		return webhookOutcome{Deploy: false, Reason: "app_not_deployed"}
+	}
+	go d.deployFromPush(ev, binding, meta)
+	return webhookOutcome{Deploy: true}
+}
+
+func (d *Daemon) deployFromPush(ev GitPushEvent, b RepoBinding, meta AppMeta) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	releaseID := "push-" + ev.CommitSHA[:7]
+	fail := func(stage string, err error) {
+		d.audit.Record(AuditEvent{
+			Type: "gitops_deploy_failed", OrgID: b.OrgID, AppName: b.AppName,
+			Detail: fmt.Sprintf("%s: %v", stage, err),
+		})
+	}
+
+	rc, err := d.sourceFetcher().FetchTarball(ctx, b.Repo, ev.CommitSHA)
+	if err != nil {
+		fail("fetch", err)
+		return
+	}
+	defer rc.Close()
+	sources := d.Sources()
+	if sources == nil {
+		fail("stage", errors.New("no state dir bound"))
+		return
+	}
+	ref, _, err := sources.StageUpload(b.OrgID, b.AppName, "", gunzipReader(rc))
+	if err != nil {
+		fail("stage", err)
+		return
+	}
+	cfg := cfgFromAppMeta(b.OrgID, b.AppName, meta.Domain, meta)
+	if st, _ := d.budget.State(b.OrgID, b.AppName); st.MaxMonthlyUSD > 0 {
+		cfg.Budget.MaxMonthlyUSD = st.MaxMonthlyUSD
+	} else {
+		cfg.Budget.MaxMonthlyUSD = 5.0
+	}
+	if _, err := d.DeployWithSource(cfg, releaseID, ref); err != nil {
+		fail("deploy", err)
+		return
+	}
+	d.audit.Record(AuditEvent{
+		Type: "gitops_deploy", OrgID: b.OrgID, AppName: b.AppName,
+		ReleaseID: releaseID,
+		Detail:    fmt.Sprintf("repo=%s sha=%s ref=%s", b.Repo, ev.CommitSHA[:7], ref),
+	})
+}
+
+// handlePREvent dispatches pull_request actions to the preview lifecycle.
+func (d *Daemon) handlePREvent(ev githubPREvent, deliveryID string) webhookOutcome {
+	binding, bound := d.bindingFor(ev.Repo)
+	if !bound {
+		d.audit.Record(AuditEvent{Type: "gitops_unbound", Detail: "repo=" + ev.Repo})
+		return webhookOutcome{Deploy: false, Reason: "unbound_repo"}
+	}
+	if d.seenDelivery(deliveryID) {
+		return webhookOutcome{Deploy: false, Reason: "duplicate_delivery"}
+	}
+	previewID := fmt.Sprintf("pr%d", ev.Number)
+
+	switch ev.Action {
+	case "opened", "reopened", "synchronize":
+		if ev.HeadSHA == "" {
+			return webhookOutcome{Deploy: false, Reason: "missing_head_sha"}
+		}
+		go d.previewFromPR(ev, binding, previewID)
+		return webhookOutcome{Deploy: true}
+	case "closed":
+		if err := d.DeletePreview(binding.OrgID, binding.AppName, previewID); err != nil && !errors.Is(err, ErrNoPreview) {
+			d.audit.Record(AuditEvent{
+				Type: "gitops_preview_failed", OrgID: binding.OrgID, AppName: binding.AppName,
+				Detail: fmt.Sprintf("close pr%d: %v", ev.Number, err),
+			})
+		}
+		return webhookOutcome{Deploy: true}
+	default:
+		return webhookOutcome{Deploy: false, Reason: "action_ignored"}
+	}
+}
+
+func (d *Daemon) previewFromPR(ev githubPREvent, b RepoBinding, previewID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	fail := func(stage string, err error) {
+		d.audit.Record(AuditEvent{
+			Type: "gitops_preview_failed", OrgID: b.OrgID, AppName: b.AppName,
+			Detail: fmt.Sprintf("%s pr%d: %v", stage, ev.Number, err),
+		})
+	}
+	rc, err := d.sourceFetcher().FetchTarball(ctx, b.Repo, ev.HeadSHA)
+	if err != nil {
+		fail("fetch", err)
+		return
+	}
+	defer rc.Close()
+	sources := d.Sources()
+	if sources == nil {
+		fail("stage", errors.New("no state dir bound"))
+		return
+	}
+	ref, _, err := sources.StageUpload(b.OrgID, b.AppName, "", gunzipReader(rc))
+	if err != nil {
+		fail("stage", err)
+		return
+	}
+	_, err = d.DeployPreview(PreviewRequest{
+		OrgID:     b.OrgID,
+		AppName:   b.AppName,
+		PreviewID: previewID,
+		SourceRef: ref,
+	}, time.Now().UTC())
+	if err != nil {
+		fail("deploy", err)
+		return
+	}
+	d.audit.Record(AuditEvent{
+		Type: "gitops_preview", OrgID: b.OrgID, AppName: b.AppName,
+		Detail: fmt.Sprintf("pr%d → %s", ev.Number, previewID),
+	})
+}
+
+// gunzipReader transparently decompresses a gzip stream; a plain tar
+// passes through when the magic bytes aren't gzip.
+func gunzipReader(r io.Reader) io.Reader {
+	br, ok := r.(*bufio.Reader)
+	if !ok {
+		br = bufio.NewReader(r)
+	}
+	head, err := br.Peek(2)
+	if err != nil && len(head) < 2 {
+		return br
+	}
+	if head[0] == 0x1f && head[1] == 0x8b {
+		if gz, err := gzip.NewReader(br); err == nil {
+			return gz
+		}
+	}
+	return br
+}

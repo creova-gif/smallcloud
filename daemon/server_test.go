@@ -1538,16 +1538,18 @@ func TestGitHubWebhookEndpoint(t *testing.T) {
 	validReq.Header.Set("X-Hub-Signature-256", sig)
 	validRec := httptest.NewRecorder()
 	h.ServeHTTP(validRec, validReq)
-	if validRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 on valid webhook, got %d: %s", validRec.Code, validRec.Body.String())
+	// 202 + outcome envelope: the push is authenticated and audited but only
+	// deploys when a repo binding exists (acme/web is unbound here).
+	if validRec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 on valid webhook, got %d: %s", validRec.Code, validRec.Body.String())
 	}
 
-	var ev GitPushEvent
-	if err := json.Unmarshal(validRec.Body.Bytes(), &ev); err != nil {
+	var out webhookOutcome
+	if err := json.Unmarshal(validRec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("unmarshal webhook response: %v", err)
 	}
-	if ev.Repository != "acme/web" || ev.Branch != "main" || ev.CommitSHA != "abc1234567890" || ev.Pusher != "alice" {
-		t.Fatalf("unexpected webhook event: %+v", ev)
+	if out.Deploy || out.Reason != "unbound_repo" {
+		t.Fatalf("expected unbound_repo outcome, got %+v", out)
 	}
 
 	events := d.Audit().List("acme", "web", 0)

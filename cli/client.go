@@ -189,6 +189,28 @@ func (c *DaemonClient) ListPreviews(ctx context.Context, orgID, appName string) 
 	return out.Previews, nil
 }
 
+func (c *DaemonClient) PutBinding(ctx context.Context, b daemon.RepoBinding) (*daemon.RepoBinding, error) {
+	var out daemon.RepoBinding
+	if err := c.doJSON(ctx, http.MethodPut, "/v1/bindings", b, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *DaemonClient) DeleteBinding(ctx context.Context, repo string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/v1/bindings?repo="+url.QueryEscape(repo), nil, nil)
+}
+
+func (c *DaemonClient) ListBindings(ctx context.Context) ([]daemon.RepoBinding, error) {
+	var out struct {
+		Bindings []daemon.RepoBinding `json:"bindings"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/bindings", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Bindings, nil
+}
+
 func (c *DaemonClient) Rollback(ctx context.Context, orgID, appName string) (daemon.RouteEntry, error) {
 	req := struct {
 		OrgID   string `json:"org_id"`

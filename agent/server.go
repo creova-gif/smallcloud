@@ -28,6 +28,9 @@ type Backend interface {
 	DeployPreview(ctx context.Context, req daemon.PreviewRequest) (*daemon.PreviewResult, error)
 	DeletePreview(ctx context.Context, orgID, appName, previewID string) error
 	ListPreviews(ctx context.Context, orgID, appName string) ([]daemon.PreviewResult, error)
+	PutBinding(ctx context.Context, b daemon.RepoBinding) (*daemon.RepoBinding, error)
+	DeleteBinding(ctx context.Context, repo string) error
+	ListBindings(ctx context.Context) ([]daemon.RepoBinding, error)
 }
 
 // toolErr surfaces a stable wire code first — agents match on the prefix.
@@ -79,6 +82,41 @@ func NewServer(b Backend) *mcp.Server {
 		Name:    "smallcloud",
 		Version: SchemaVersion,
 	}, nil)
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "gitops_bind", Description: "bind a GitHub repo to an app for webhook deploys"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in BindInput) (*mcp.CallToolResult, any, error) {
+			if err := validatePair(in.OrgID, in.AppName); err != nil {
+				return nil, nil, err
+			}
+			if strings.TrimSpace(in.Repo) == "" {
+				return nil, nil, errors.New(CodeValidation + ": repo is required (owner/name)")
+			}
+			out, err := b.PutBinding(ctx, daemon.RepoBinding{Repo: in.Repo, OrgID: in.OrgID, AppName: in.AppName, Branch: in.Branch})
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			return textResult(fmt.Sprintf("bound %s → %s/%s", out.Repo, out.OrgID, out.AppName)), map[string]any{"binding": out, "schema": SchemaVersion}, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "gitops_unbind", Description: "remove a repo binding"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in UnbindInput) (*mcp.CallToolResult, any, error) {
+			if strings.TrimSpace(in.Repo) == "" {
+				return nil, nil, errors.New(CodeValidation + ": repo is required")
+			}
+			if err := b.DeleteBinding(ctx, in.Repo); err != nil {
+				return nil, nil, toolErr(err)
+			}
+			return textResult("unbound " + in.Repo), map[string]any{"deleted": in.Repo, "schema": SchemaVersion}, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "gitops_bindings", Description: "list repo bindings"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, any, error) {
+			out, err := b.ListBindings(ctx)
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			return textResult(fmt.Sprintf("%d bindings", len(out))), map[string]any{"bindings": out, "schema": SchemaVersion}, nil
+		})
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "preview_deploy", Description: "create an ephemeral preview app at its own URL (TTL-bound)"},
 		func(ctx context.Context, req *mcp.CallToolRequest, in PreviewInput) (*mcp.CallToolResult, any, error) {

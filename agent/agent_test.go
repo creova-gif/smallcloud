@@ -72,6 +72,18 @@ func (f *fakeBackend) ListPreviews(_ context.Context, _, _ string) ([]daemon.Pre
 	f.calls = append(f.calls, "preview_list")
 	return nil, nil
 }
+func (f *fakeBackend) PutBinding(_ context.Context, b daemon.RepoBinding) (*daemon.RepoBinding, error) {
+	f.calls = append(f.calls, "gitops_bind")
+	return &b, nil
+}
+func (f *fakeBackend) DeleteBinding(_ context.Context, _ string) error {
+	f.calls = append(f.calls, "gitops_unbind")
+	return nil
+}
+func (f *fakeBackend) ListBindings(_ context.Context) ([]daemon.RepoBinding, error) {
+	f.calls = append(f.calls, "gitops_bindings")
+	return nil, nil
+}
 
 func connect(t *testing.T, b Backend) *mcp.ClientSession {
 	t.Helper()

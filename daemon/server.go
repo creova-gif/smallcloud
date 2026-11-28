@@ -104,6 +104,9 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 	mux.HandleFunc("GET /v1/org-quota", d.handleGetOrgQuota)
 	mux.HandleFunc("POST /v1/prune", d.handlePrune)
 	mux.HandleFunc("POST /v1/rollover", d.handleRollover)
+	mux.HandleFunc("PUT /v1/bindings", d.handlePutBinding)
+	mux.HandleFunc("GET /v1/bindings", d.handleListBindings)
+	mux.HandleFunc("DELETE /v1/bindings", d.handleDeleteBinding)
 	mux.HandleFunc("POST /v1/nodes/register", d.handleNodeRegister)
 	mux.HandleFunc("POST /v1/nodes/heartbeat", d.handleNodeHeartbeat)
 	mux.HandleFunc("GET /v1/nodes", d.handleListNodes)
@@ -902,27 +905,92 @@ func (d *Daemon) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ev, err := ParseGitHubPushEvent(body)
-	if err != nil {
-		writeHTTPError(w, http.StatusBadRequest, err.Error())
+	delivery := r.Header.Get("X-GitHub-Delivery")
+	eventType := r.Header.Get("X-GitHub-Event")
+	if eventType == "" {
+		eventType = "push" // legacy callers without the event header
+	}
+
+	switch eventType {
+	case "push":
+		ev, err := ParseGitHubPushEvent(body)
+		if err != nil {
+			writeHTTPError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		orgID := ""
+		appName := ev.Repository
+		if parts := strings.SplitN(ev.Repository, "/", 2); len(parts) == 2 {
+			orgID = parts[0]
+			appName = parts[1]
+		}
+		d.Audit().Record(AuditEvent{
+			Type:      "gitops_push",
+			OrgID:     orgID,
+			AppName:   appName,
+			ReleaseID: ev.CommitSHA,
+			Detail:    fmt.Sprintf("repo=%s branch=%s commit=%s pusher=%s", ev.Repository, ev.Branch, ev.CommitSHA, ev.Pusher),
+		})
+		out := d.handlePush(ev, delivery, repoDefaultBranch(body))
+		writeHTTPJSON(w, http.StatusAccepted, out)
+	case "pull_request":
+		ev, err := parseGitHubPREvent(body)
+		if err != nil {
+			writeHTTPError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		out := d.handlePREvent(ev, delivery)
+		writeHTTPJSON(w, http.StatusAccepted, out)
+	default:
+		writeHTTPJSON(w, http.StatusAccepted, webhookOutcome{Deploy: false, Reason: "event_ignored"})
+	}
+}
+
+func (d *Daemon) handlePutBinding(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Repo    string `json:"repo"`
+		OrgID   string `json:"org_id"`
+		AppName string `json:"app_name"`
+		Branch  string `json:"branch"`
+	}
+	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-
-	orgID := ""
-	appName := ev.Repository
-	if parts := strings.SplitN(ev.Repository, "/", 2); len(parts) == 2 {
-		orgID = parts[0]
-		appName = parts[1]
+	b, err := d.AddBinding(req.Repo, req.OrgID, req.AppName, req.Branch)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrInvalidRepo):
+			writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", err.Error())
+		case errors.Is(err, ErrBindingExists):
+			writeHTTPErrorCode(w, http.StatusConflict, "BINDING_EXISTS", err.Error())
+		case isValidationError(err):
+			writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", err.Error())
+		default:
+			writeHTTPError(w, http.StatusBadGateway, err.Error())
+		}
+		return
 	}
-	d.Audit().Record(AuditEvent{
-		Type:      "gitops_push",
-		OrgID:     orgID,
-		AppName:   appName,
-		ReleaseID: ev.CommitSHA,
-		Detail:    fmt.Sprintf("repo=%s branch=%s commit=%s pusher=%s", ev.Repository, ev.Branch, ev.CommitSHA, ev.Pusher),
-	})
+	writeHTTPJSON(w, http.StatusOK, b)
+}
 
-	writeHTTPJSON(w, http.StatusOK, ev)
+func (d *Daemon) handleListBindings(w http.ResponseWriter, r *http.Request) {
+	writeHTTPJSON(w, http.StatusOK, map[string]any{"bindings": d.ListBindings()})
+}
+
+func (d *Daemon) handleDeleteBinding(w http.ResponseWriter, r *http.Request) {
+	repo := r.URL.Query().Get("repo")
+	if err := d.RemoveBinding(repo); err != nil {
+		switch {
+		case errors.Is(err, ErrInvalidRepo):
+			writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", err.Error())
+		case errors.Is(err, ErrBindingMissing):
+			writeHTTPErrorCode(w, http.StatusNotFound, "NOT_FOUND", err.Error())
+		default:
+			writeHTTPError(w, http.StatusBadGateway, err.Error())
+		}
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, map[string]any{"deleted": repo})
 }
 
 func (d *Daemon) handleBackup(w http.ResponseWriter, r *http.Request) {

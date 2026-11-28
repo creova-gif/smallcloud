@@ -62,6 +62,7 @@ type DaemonState struct {
 	AppMeta     map[string]AppMeta           `json:"app_meta"`
 	AuditEvents []AuditEvent                 `json:"audit_events,omitempty"`
 	WorkerNodes []WorkerNode                 `json:"worker_nodes,omitempty"`
+	Bindings    map[string]RepoBinding       `json:"bindings,omitempty"`
 }
 
 type DeploymentResult struct {
@@ -100,6 +101,11 @@ type Daemon struct {
 	meterMu       sync.Mutex
 	meterLedger   map[string]*meterLedger
 	lastMeterTick atomic.Int64
+	fetcher       SourceFetcher
+	bindingsMu    sync.RWMutex
+	bindings      map[string]RepoBinding
+	deliveriesMu  sync.Mutex
+	deliveries    map[string]time.Time
 }
 
 // SetStateDir binds the daemon's state dir: where state.json, the builds
@@ -316,14 +322,16 @@ func (d *Daemon) ReconcileContainers(ctx context.Context) {
 
 func NewDaemon(cgroupRoot, replicaRoot string) *Daemon {
 	d := &Daemon{
-		cgroups:   NewCgroupManager(cgroupRoot),
-		storage:   NewStorageManager(replicaRoot),
-		router:    NewCaddyRouter(),
-		runtime:   NoopRuntime{},
-		audit:     NewAuditLog(defaultAuditMaxEvents),
-		pool:      NewWorkerPool(),
-		appMeta:   make(map[string]AppMeta),
-		snapshots: make(map[string]*SnapshotMetadata),
+		cgroups:    NewCgroupManager(cgroupRoot),
+		storage:    NewStorageManager(replicaRoot),
+		router:     NewCaddyRouter(),
+		runtime:    NoopRuntime{},
+		audit:      NewAuditLog(defaultAuditMaxEvents),
+		pool:       NewWorkerPool(),
+		appMeta:    make(map[string]AppMeta),
+		bindings:   make(map[string]RepoBinding),
+		deliveries: make(map[string]time.Time),
+		snapshots:  make(map[string]*SnapshotMetadata),
 	}
 	d.router.SetHealthPathProvider(func(orgID, appName string) string {
 		d.metaMu.RLock()
@@ -572,6 +580,16 @@ func (d *Daemon) DeployWithSource(cfg *config.Config, releaseID, sourceRef strin
 	if cfg == nil {
 		return nil, errors.New("config is required")
 	}
+	return d.deployWithSourceNS(cfg, releaseID, sourceRef, cfg.App.OrgID, cfg.App.Name)
+}
+
+// deployWithSourceNS resolves sourceRef in the (orgID, appName) namespace —
+// previews stage tarballs under the PARENT app's namespace, so they resolve
+// against it even though the deployed app name is the preview slug.
+func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, orgID, appName string) (*DeploymentResult, error) {
+	if cfg == nil {
+		return nil, errors.New("config is required")
+	}
 	start := time.Now()
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("validate config: %w", err)
@@ -583,7 +601,7 @@ func (d *Daemon) DeployWithSource(cfg *config.Config, releaseID, sourceRef strin
 		if sources == nil {
 			return nil, fmt.Errorf("source_ref requires a bound state dir")
 		}
-		dir, err := sources.Resolve(cfg.App.OrgID, cfg.App.Name, sourceRef)
+		dir, err := sources.Resolve(orgID, appName, sourceRef)
 		if err != nil {
 			return nil, err
 		}
@@ -1191,6 +1209,12 @@ func (d *Daemon) LoadState(path string) error {
 	for k, v := range st.AppMeta {
 		d.appMeta[k] = v
 	}
+	d.bindingsMu.Lock()
+	d.bindings = make(map[string]RepoBinding, len(st.Bindings))
+	for k, v := range st.Bindings {
+		d.bindings[k] = v
+	}
+	d.bindingsMu.Unlock()
 	d.snapshots = make(map[string]*SnapshotMetadata, len(st.Snapshots))
 	for k, v := range st.Snapshots {
 		if v == nil {
@@ -1230,6 +1254,13 @@ func (d *Daemon) SaveState(path string) error {
 	}
 	d.budget.mu.RUnlock()
 
+	d.bindingsMu.RLock()
+	bindingsCopy := make(map[string]RepoBinding, len(d.bindings))
+	for k, v := range d.bindings {
+		bindingsCopy[k] = v
+	}
+	d.bindingsMu.RUnlock()
+
 	st := DaemonState{
 		Seq:         d.seq,
 		Budgets:     d.budget.SnapshotStates(),
@@ -1240,6 +1271,7 @@ func (d *Daemon) SaveState(path string) error {
 		AppMeta:     metaCopy,
 		AuditEvents: d.audit.Snapshot(),
 		WorkerNodes: d.WorkerPool().ListNodes(),
+		Bindings:    bindingsCopy,
 	}
 
 	data, err := json.MarshalIndent(st, "", "  ")

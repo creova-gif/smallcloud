@@ -136,3 +136,16 @@ type PreviewDeleteInput struct {
 	AppName   string `json:"app_name"`
 	PreviewID string `json:"preview_id"`
 }
+
+// BindInput is the gitops_bind tool's argument contract.
+type BindInput struct {
+	Repo    string `json:"repo"`
+	OrgID   string `json:"org_id"`
+	AppName string `json:"app_name"`
+	Branch  string `json:"branch,omitempty"`
+}
+
+// UnbindInput is the gitops_unbind tool's argument contract.
+type UnbindInput struct {
+	Repo string `json:"repo"`
+}

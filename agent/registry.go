@@ -41,4 +41,10 @@ var Registry = []Capability{
 		Description: "list live previews of an app"},
 	{ID: "preview_delete", MCPTool: "preview_delete", CLI: "preview-delete", Route: "DELETE /v1/preview",
 		Description: "delete a preview by id or slug"},
+	{ID: "gitops_bind", MCPTool: "gitops_bind", CLI: "bind", Route: "PUT /v1/bindings",
+		Description: "bind a GitHub repo to an app for webhook deploys"},
+	{ID: "gitops_unbind", MCPTool: "gitops_unbind", CLI: "unbind", Route: "DELETE /v1/bindings",
+		Description: "remove a repo binding"},
+	{ID: "gitops_bindings", MCPTool: "gitops_bindings", CLI: "bindings", Route: "GET /v1/bindings",
+		Description: "list repo bindings"},
 }

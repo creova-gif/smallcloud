@@ -154,17 +154,7 @@ func (d *Daemon) DeployPreview(req PreviewRequest, now time.Time) (*PreviewResul
 	if req.Config != nil {
 		*cfg = *req.Config
 	} else {
-		cfg.App.OrgID = req.OrgID
-		cfg.App.Port = 8000
-		cfg.App.Healthcheck = parentMeta.Healthcheck
-		cfg.App.Runtime = "auto"
-		cfg.Resources.CPUMillicores = parentMeta.CPUMillicores
-		cfg.Resources.MemoryMB = parentMeta.MemoryMB
-		cfg.Storage.SQLitePath = parentMeta.SQLitePath
-		cfg.Storage.SyncMs = 1000
-		cfg.Env = parentMeta.Env
-		cfg.Budget.AlertAtPct = 80.0
-		cfg.Budget.HardStop = true
+		cfg = cfgFromAppMeta(req.OrgID, req.AppName, "", parentMeta)
 	}
 	cfg.App.Name = slug
 	cfg.App.OrgID = req.OrgID
@@ -187,7 +177,7 @@ func (d *Daemon) DeployPreview(req PreviewRequest, now time.Time) (*PreviewResul
 		sourceRef = parentMeta.SourceRef // preview the running code
 	}
 
-	if _, err := d.DeployWithSource(cfg, releaseID, sourceRef); err != nil {
+	if _, err := d.deployWithSourceNS(cfg, releaseID, sourceRef, req.OrgID, req.AppName); err != nil {
 		return nil, err
 	}
 

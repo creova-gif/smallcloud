@@ -1,0 +1,200 @@
+package daemon
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"testing"
+	"time"
+)
+
+type fakeFetcher struct {
+	calls int
+	err   error
+}
+
+func (f *fakeFetcher) FetchTarball(_ context.Context, repo, ref string) (io.ReadCloser, error) {
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	body := []byte("FROM scratch\n")
+	_ = tw.WriteHeader(&tar.Header{Name: "Dockerfile", Mode: 0o644, Size: int64(len(body))})
+	_, _ = tw.Write(body)
+	_ = tw.Close()
+	return io.NopCloser(&buf), nil
+}
+
+func waitAudit(t *testing.T, d *Daemon, eventType string, timeout time.Duration) bool {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		for _, e := range d.audit.Snapshot() {
+			if e.Type == eventType {
+				return true
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return false
+}
+
+func boundDaemon(t *testing.T) (*Daemon, *fakeFetcher) {
+	t.Helper()
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	d.SetStateDir(t.TempDir(), 1<<20)
+	d.SetRuntime(&stubContainerRuntime{upstream: "127.0.0.1:18001"})
+	if _, err := d.Deploy(sampleConfig(), "v1"); err != nil {
+		t.Fatalf("parent deploy: %v", err)
+	}
+	if _, err := d.AddBinding("acme/micro-crm", "org-alpha", "micro-crm", ""); err != nil {
+		t.Fatalf("bind: %v", err)
+	}
+	f := &fakeFetcher{}
+	d.SetSourceFetcher(f)
+	return d, f
+}
+
+func pushEv(repo, branch, sha string) GitPushEvent {
+	return GitPushEvent{Repository: repo, Branch: branch, CommitSHA: sha, Pusher: "dev"}
+}
+
+func TestPushUnboundRepoRejected(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	out := d.handlePush(pushEv("acme/other", "main", "abc1234"), "d1", "main")
+	if out.Deploy || out.Reason != "unbound_repo" {
+		t.Fatalf("expected unbound_repo, got %+v", out)
+	}
+}
+
+func TestPushWrongBranchRejected(t *testing.T) {
+	d, _ := boundDaemon(t)
+	out := d.handlePush(pushEv("acme/micro-crm", "dev", "abc1234"), "d2", "main")
+	if out.Deploy || out.Reason != "branch_not_bound" {
+		t.Fatalf("expected branch_not_bound, got %+v", out)
+	}
+}
+
+func TestPushBoundRepoDeploys(t *testing.T) {
+	d, f := boundDaemon(t)
+	out := d.handlePush(pushEv("acme/micro-crm", "main", "0123456789abcdef"), "d3", "main")
+	if !out.Deploy {
+		t.Fatalf("expected deploy, got %+v", out)
+	}
+	if !waitAudit(t, d, "gitops_deploy", 3*time.Second) {
+		t.Fatal("expected gitops_deploy audit")
+	}
+	if f.calls != 1 {
+		t.Fatalf("expected 1 fetch, got %d", f.calls)
+	}
+}
+
+func TestPushDuplicateDeliveryDeduped(t *testing.T) {
+	d, _ := boundDaemon(t)
+	d.handlePush(pushEv("acme/micro-crm", "main", "0123456789abcdef"), "dup-1", "main")
+	// Wait for the async deploy so its source writes finish before TempDir cleanup.
+	waitAudit(t, d, "gitops_deploy", 3*time.Second)
+	out := d.handlePush(pushEv("acme/micro-crm", "main", "0123456789abcdef"), "dup-1", "main")
+	if out.Deploy || out.Reason != "duplicate_delivery" {
+		t.Fatalf("expected duplicate_delivery, got %+v", out)
+	}
+}
+
+func TestPushBoundAppNeverDeployed(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	if _, err := d.AddBinding("acme/ghost", "org-alpha", "ghost-app", ""); err != nil {
+		t.Fatalf("bind: %v", err)
+	}
+	out := d.handlePush(pushEv("acme/ghost", "main", "abc1234"), "d4", "main")
+	if out.Deploy || out.Reason != "app_not_deployed" {
+		t.Fatalf("expected app_not_deployed, got %+v", out)
+	}
+}
+
+func TestPullRequestOpensPreview(t *testing.T) {
+	d, _ := boundDaemon(t)
+	out := d.handlePREvent(githubPREvent{
+		Action: "opened", Number: 42, HeadSHA: "0123456789abcdef", Repo: "acme/micro-crm",
+	}, "pr-1")
+	if !out.Deploy {
+		t.Fatalf("expected deploy, got %+v", out)
+	}
+	if !waitAudit(t, d, "gitops_preview", 3*time.Second) {
+		t.Fatal("expected gitops_preview audit")
+	}
+	if got := len(d.ListPreviews("org-alpha", "micro-crm")); got != 1 {
+		t.Fatalf("expected 1 preview, got %d", got)
+	}
+}
+
+func TestPullRequestClosedDeletesPreview(t *testing.T) {
+	d, _ := boundDaemon(t)
+	_, err := d.DeployPreview(PreviewRequest{
+		OrgID: "org-alpha", AppName: "micro-crm", PreviewID: "pr42",
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("preview: %v", err)
+	}
+	out := d.handlePREvent(githubPREvent{
+		Action: "closed", Number: 42, Repo: "acme/micro-crm",
+	}, "pr-2")
+	if !out.Deploy {
+		t.Fatalf("expected deploy=true, got %+v", out)
+	}
+	if got := len(d.ListPreviews("org-alpha", "micro-crm")); got != 0 {
+		t.Fatalf("expected 0 previews after close, got %d", got)
+	}
+}
+
+func TestBindingsCRUD(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	b, err := d.AddBinding("Acme/Web", "org-alpha", "micro-crm", "main")
+	if err != nil {
+		t.Fatalf("AddBinding: %v", err)
+	}
+	if b.Repo != "acme/web" {
+		t.Fatalf("repo not normalized: %q", b.Repo)
+	}
+	if _, err := d.AddBinding("acme/web", "org-alpha", "micro-crm", ""); !errors.Is(err, ErrBindingExists) {
+		t.Fatalf("expected ErrBindingExists, got %v", err)
+	}
+	if _, err := d.AddBinding("not-a-repo", "org-alpha", "micro-crm", ""); !errors.Is(err, ErrInvalidRepo) {
+		t.Fatalf("expected ErrInvalidRepo, got %v", err)
+	}
+	if got := len(d.ListBindings()); got != 1 {
+		t.Fatalf("expected 1 binding, got %d", got)
+	}
+	if err := d.RemoveBinding("acme/web"); err != nil {
+		t.Fatalf("RemoveBinding: %v", err)
+	}
+	if err := d.RemoveBinding("acme/web"); !errors.Is(err, ErrBindingMissing) {
+		t.Fatalf("expected ErrBindingMissing, got %v", err)
+	}
+}
+
+func TestFetchRejectsBadRef(t *testing.T) {
+	f := &codeloadFetcher{}
+	if _, err := f.FetchTarball(context.Background(), "acme/web", "../../../etc/passwd"); err == nil {
+		t.Fatal("expected ref validation error")
+	}
+	if _, err := f.FetchTarball(context.Background(), "acme/web", "file:///etc"); err == nil {
+		t.Fatal("expected ref validation error")
+	}
+}
+
+func TestGunzipReaderPassesPlainTar(t *testing.T) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	_ = tw.WriteHeader(&tar.Header{Name: "f", Mode: 0o644, Size: 1})
+	_, _ = tw.Write([]byte("x"))
+	_ = tw.Close()
+	want := buf.Len()
+	out, err := io.ReadAll(gunzipReader(&buf))
+	if err != nil || len(out) != want {
+		t.Fatalf("plain tar corrupted: %v (%d of %d bytes)", err, len(out), want)
+	}
+}
