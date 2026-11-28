@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +43,17 @@ type EvalReport struct {
 	DataLossBytes        int64   `json:"data_loss_bytes"`
 	ZeroDowntimeSwap     bool    `json:"zero_downtime_swap"`
 	Passed               bool    `json:"passed"`
+}
+
+// generateAPIToken returns a fresh random bearer token — used when serve
+// mode binds loopback without SMALLCLOUD_API_TOKEN so the listener never
+// runs unauthenticated (fail-closed, D15).
+func generateAPIToken() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
 }
 
 func writeJSON(w io.Writer, v any) error {
@@ -424,6 +437,35 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 	if err := d.LoadState(statePath); err != nil {
 		return err
 	}
+	var maxUpload int64
+	if raw := strings.TrimSpace(os.Getenv("SMALLCLOUD_MAX_UPLOAD_BYTES")); raw != "" {
+		if v, err := strconv.ParseInt(raw, 10, 64); err == nil && v > 0 {
+			maxUpload = v
+		}
+	}
+	d.SetStateDir(stateDir, maxUpload)
+
+	// Boot reconcile: restart containers that died while the daemon was
+	// down (--rm, no restart policy). Background — docker builds can take
+	// minutes on a large fleet and must not block the listener.
+	go d.ReconcileContainers(context.Background())
+
+	token := strings.TrimSpace(os.Getenv("SMALLCLOUD_API_TOKEN"))
+	if token == "" {
+		host, _, splitErr := net.SplitHostPort(addr)
+		if splitErr != nil {
+			return fmt.Errorf("parse bind addr %q: %w", addr, splitErr)
+		}
+		if host != "127.0.0.1" && host != "::1" && host != "localhost" {
+			return fmt.Errorf("refusing non-loopback bind %q without SMALLCLOUD_API_TOKEN: set a token (any string) or bind loopback", addr)
+		}
+		generated, err := generateAPIToken()
+		if err != nil {
+			return fmt.Errorf("generate api token: %w", err)
+		}
+		token = generated
+		fmt.Fprintf(os.Stderr, "generated SMALLCLOUD_API_TOKEN=%s — set it in your environment to reuse\n", generated)
+	}
 
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -431,7 +473,7 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 	}
 	_ = writeJSON(stdout, map[string]string{"listening": ln.Addr().String(), "state": statePath})
 
-	handler := d.Handler()
+	handler := d.HandlerWithAuth(token)
 	accessLogEnv := strings.ToLower(strings.TrimSpace(os.Getenv("SMALLCLOUD_ACCESS_LOG")))
 	if accessLogEnv != "0" && accessLogEnv != "false" {
 		handler = daemon.StructuredAccessLogMiddleware(slog.New(slog.NewJSONHandler(os.Stderr, nil)))(handler)

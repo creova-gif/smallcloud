@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,7 +37,7 @@ type HTTPAdminApplier struct {
 func (a HTTPAdminApplier) ApplyConfig(_ string, caddyfile string) error {
 	client := a.Client
 	if client == nil {
-		client = &http.Client{Timeout: 2 * time.Second}
+		client = &http.Client{Timeout: 5 * time.Second}
 	}
 	endpoint := strings.TrimRight(a.AdminURL, "/") + "/load"
 	req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(caddyfile))
@@ -107,9 +108,11 @@ func cloneRouteEntry(entry RouteEntry) RouteEntry {
 }
 
 type CaddyRouter struct {
-	mu      sync.RWMutex
-	routes  map[string]*RouteEntry
-	applier ProxyApplier
+	mu           sync.RWMutex
+	routes       map[string]*RouteEntry
+	applier      ProxyApplier
+	healthPathFn func(orgID, appName string) string
+	lastGoodFn   func(caddyfile string)
 }
 
 func NewCaddyRouter() *CaddyRouter {
@@ -134,6 +137,47 @@ func (r *CaddyRouter) SetApplier(applier ProxyApplier) {
 		applier = NoopApplier{}
 	}
 	r.applier = applier
+}
+
+// SetHealthPathProvider lets the daemon supply per-app healthcheck paths
+// (from appMeta) for the full-table render.
+func (r *CaddyRouter) SetHealthPathProvider(fn func(orgID, appName string) string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.healthPathFn = fn
+}
+
+// SetLastGoodWriter registers a callback invoked with the rendered table
+// after every successful apply; the daemon persists it as the last-good
+// snapshot for post-crash recovery.
+func (r *CaddyRouter) SetLastGoodWriter(fn func(caddyfile string)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lastGoodFn = fn
+}
+
+// applyTableLocked renders the complete route table and applies it atomically.
+// /load replaces Caddy's whole config, so applying a single entry would wipe
+// every other app's routes. Caller holds r.mu; applies serialize under it.
+func (r *CaddyRouter) applyTableLocked() error {
+	entries := make([]RouteEntry, 0, len(r.routes))
+	healthPaths := make(map[string]string, len(r.routes))
+	for _, e := range r.routes {
+		entries = append(entries, *e)
+		if r.healthPathFn != nil {
+			if hp := r.healthPathFn(e.OrgID, e.AppName); hp != "" {
+				healthPaths[tenantKey(e.OrgID, e.AppName)] = hp
+			}
+		}
+	}
+	table := RenderRouteTable(entries, healthPaths)
+	if err := r.applier.ApplyConfig("", table); err != nil {
+		return err
+	}
+	if r.lastGoodFn != nil {
+		r.lastGoodFn(table)
+	}
+	return nil
 }
 
 func (r *CaddyRouter) SwapRoute(orgID, appName, domain, releaseID, upstream string) (RouteEntry, error) {
@@ -199,15 +243,17 @@ func (r *CaddyRouter) SwapRoute(orgID, appName, domain, releaseID, upstream stri
 		}
 	}
 
-	if err := r.applier.ApplyConfig(next.Domain, RenderCaddyfile(next, "")); err != nil {
+	r.routes[key] = &next
+	if err := r.applyTableLocked(); err != nil {
 		if exists {
 			restored := prevCopy
 			r.routes[key] = &restored
+		} else {
+			delete(r.routes, key)
 		}
 		return RouteEntry{}, err
 	}
 
-	r.routes[key] = &next
 	return cloneRouteEntry(next), nil
 }
 
@@ -251,12 +297,12 @@ func (r *CaddyRouter) Rollback(orgID, appName string) (RouteEntry, error) {
 		DeployedAt: now,
 	})
 
-	if err := r.applier.ApplyConfig(next.Domain, RenderCaddyfile(next, "")); err != nil {
+	r.routes[key] = &next
+	if err := r.applyTableLocked(); err != nil {
 		r.routes[key] = &prevCopy
 		return RouteEntry{}, err
 	}
 
-	r.routes[key] = &next
 	return cloneRouteEntry(next), nil
 }
 
@@ -284,7 +330,7 @@ func (r *CaddyRouter) SetCanaryWeight(orgID, appName string, standbyPct int) (Ro
 	curr.CanaryWeight = standbyPct
 	curr.UpdatedAt = time.Now().UTC()
 
-	if err := r.applier.ApplyConfig(curr.Domain, RenderCaddyfile(*curr, "")); err != nil {
+	if err := r.applyTableLocked(); err != nil {
 		*curr = prevCopy
 		return RouteEntry{}, err
 	}
@@ -299,7 +345,7 @@ func (r *CaddyRouter) HaltRoute(orgID, appName string) {
 	if curr, exists := r.routes[tenantKey(orgID, appName)]; exists {
 		curr.Halted = true
 		curr.UpdatedAt = time.Now().UTC()
-		_ = r.applier.ApplyConfig(curr.Domain, RenderCaddyfile(*curr, ""))
+		_ = r.applyTableLocked()
 	}
 }
 
@@ -314,7 +360,7 @@ func (r *CaddyRouter) ResumeRoute(orgID, appName string) error {
 	prev := *curr
 	curr.Halted = false
 	curr.UpdatedAt = time.Now().UTC()
-	if err := r.applier.ApplyConfig(curr.Domain, RenderCaddyfile(*curr, "")); err != nil {
+	if err := r.applyTableLocked(); err != nil {
 		*curr = prev
 		return err
 	}
@@ -341,6 +387,9 @@ func (r *CaddyRouter) DeleteRoute(orgID, appName string) bool {
 		return false
 	}
 	delete(r.routes, key)
+	// Re-render the table without this entry; otherwise the deleted app's
+	// route stays live in Caddy until the next /load.
+	_ = r.applyTableLocked()
 	return true
 }
 
@@ -368,6 +417,20 @@ func (r *CaddyRouter) RestoreRoutes(routes map[string]*RouteEntry) {
 		cp := cloneRouteEntry(*v)
 		r.routes[k] = &cp
 	}
+}
+
+// RenderRouteTable renders the complete managed route table as one Caddyfile —
+// every /load replaces Caddy's whole config, so a per-entry POST wipes all
+// other apps. Entries are sorted by domain for deterministic output.
+func RenderRouteTable(entries []RouteEntry, healthPaths map[string]string) string {
+	sorted := make([]RouteEntry, len(entries))
+	copy(sorted, entries)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Domain < sorted[j].Domain })
+	var b strings.Builder
+	for _, e := range sorted {
+		b.WriteString(RenderCaddyfile(e, healthPaths[tenantKey(e.OrgID, e.AppName)]))
+	}
+	return b.String()
 }
 
 func RenderCaddyfile(entry RouteEntry, healthPath string) string {

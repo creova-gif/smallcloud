@@ -30,6 +30,10 @@ type ContainerSpec struct {
 type ContainerRuntime interface {
 	Start(ctx context.Context, spec ContainerSpec) (upstream string, err error)
 	Stop(ctx context.Context, orgID, appName, releaseID string) error
+	// Running reports whether the release's container is alive; used by boot
+	// reconcile and unhalt restart (containers are --rm with no restart
+	// policy, so daemon/host restarts leave dead routes otherwise).
+	Running(ctx context.Context, orgID, appName, releaseID string) (bool, error)
 	Logs(ctx context.Context, orgID, appName, releaseID string, tail int) (string, error)
 }
 
@@ -60,6 +64,18 @@ func (NoopRuntime) Stop(ctx context.Context, orgID, appName, releaseID string) e
 		return err
 	}
 	return nil
+}
+
+func (NoopRuntime) Running(ctx context.Context, orgID, appName, releaseID string) (bool, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+	}
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (NoopRuntime) Logs(ctx context.Context, orgID, appName, releaseID string, tail int) (string, error) {
@@ -209,6 +225,31 @@ func (r DockerRuntime) Start(ctx context.Context, spec ContainerSpec) (string, e
 	}
 
 	return upstream, nil
+}
+
+// Running reports whether the release container exists and is running.
+// A missing container reports false, not an error — callers restart it.
+func (r DockerRuntime) Running(ctx context.Context, orgID, appName, releaseID string) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		return false, err
+	}
+	if err := validateReleaseID(releaseID); err != nil {
+		return false, err
+	}
+	name := containerName(orgID, appName, releaseID)
+	out, err := r.runCmd(ctx, "inspect", "-f", "{{.State.Running}}", name)
+	if err != nil {
+		// inspect fails when the container doesn't exist; that's "not
+		// running", not a reconcile failure.
+		return false, nil
+	}
+	return strings.TrimSpace(string(out)) == "true", nil
 }
 
 func (r DockerRuntime) Stop(ctx context.Context, orgID, appName, releaseID string) error {

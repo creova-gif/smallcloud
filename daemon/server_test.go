@@ -823,6 +823,10 @@ func (r *recordingRuntime) Stop(_ context.Context, _, _, _ string) error {
 	return nil
 }
 
+func (r *recordingRuntime) Running(_ context.Context, _, _, _ string) (bool, error) {
+	return true, nil
+}
+
 func (r *recordingRuntime) Logs(_ context.Context, orgID, appName, releaseID string, tail int) (string, error) {
 	r.mu.Lock()
 	r.logCalls = append(r.logCalls, fmt.Sprintf("%s/%s/%s:%d", orgID, appName, releaseID, tail))
@@ -2046,6 +2050,10 @@ func (b *blockingLogsRuntime) Start(_ context.Context, spec ContainerSpec) (stri
 
 func (b *blockingLogsRuntime) Stop(_ context.Context, _, _, _ string) error {
 	return nil
+}
+
+func (b *blockingLogsRuntime) Running(_ context.Context, _, _, _ string) (bool, error) {
+	return true, nil
 }
 
 func (b *blockingLogsRuntime) Logs(_ context.Context, _, _, _ string, _ int) (string, error) {

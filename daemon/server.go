@@ -21,6 +21,7 @@ const maxRequestBodyBytes = 1 << 20
 type deployRequest struct {
 	Config    config.Config `json:"config"`
 	ReleaseID string        `json:"release_id"`
+	SourceRef string        `json:"source_ref,omitempty"`
 }
 
 type rollbackRequest struct {
@@ -84,6 +85,7 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 		d.writeMetrics(w, metrics, startedAt)
 	})
 	mux.HandleFunc("POST /v1/deploy", d.handleDeploy)
+	mux.HandleFunc("PUT /v1/apps/{org}/{app}/source", d.handleUploadSource)
 	mux.HandleFunc("POST /v1/rollback", d.handleRollback)
 	mux.HandleFunc("POST /v1/canary", d.handleCanary)
 	mux.HandleFunc("POST /v1/canary/reconcile", d.handleCanaryReconcile)
@@ -210,17 +212,56 @@ func writeHTTPError(w http.ResponseWriter, status int, msg string) {
 	writeHTTPJSON(w, status, map[string]string{"error": msg})
 }
 
+// writeHTTPErrorCode emits the typed error contract EXP-A builds on:
+// {error: msg, code: CODE}. Existing callers keep the code-less shape.
+func writeHTTPErrorCode(w http.ResponseWriter, status int, code, msg string) {
+	writeHTTPJSON(w, status, map[string]string{"error": msg, "code": code})
+}
+
+func (d *Daemon) handleUploadSource(w http.ResponseWriter, r *http.Request) {
+	orgID := r.PathValue("org")
+	appName := r.PathValue("app")
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		writeHTTPError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	sources := d.Sources()
+	if sources == nil {
+		writeHTTPErrorCode(w, http.StatusServiceUnavailable, "SOURCE_UNAVAILABLE", "daemon has no state dir bound")
+		return
+	}
+	expectSHA := strings.TrimSpace(r.URL.Query().Get("sha256"))
+	ref, buildDir, err := sources.StageUpload(orgID, appName, expectSHA, r.Body)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrSourceTooLarge):
+			writeHTTPErrorCode(w, http.StatusRequestEntityTooLarge, "SOURCE_TOO_LARGE", err.Error())
+		case errors.Is(err, ErrSourceInvalid):
+			writeHTTPErrorCode(w, http.StatusBadRequest, "SOURCE_INVALID", err.Error())
+		default:
+			writeHTTPError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, map[string]string{
+		"source_ref": ref,
+		"build_dir":  buildDir,
+	})
+}
+
 func (d *Daemon) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	var req deployRequest
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
 
-	res, err := d.Deploy(&req.Config, req.ReleaseID)
+	res, err := d.DeployWithSource(&req.Config, req.ReleaseID, req.SourceRef)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrBudgetExceeded):
 			writeHTTPError(w, http.StatusPaymentRequired, err.Error())
+		case errors.Is(err, ErrSourceNotFound), errors.Is(err, ErrSourceInvalid):
+			writeHTTPErrorCode(w, http.StatusNotFound, "SOURCE_NOT_FOUND", err.Error())
 		case isValidationError(err):
 			writeHTTPError(w, http.StatusBadRequest, err.Error())
 		default:
@@ -555,6 +596,7 @@ func (d *Daemon) handleCanaryReconcile(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	d.persistNow()
 
 	writeHTTPJSON(w, http.StatusOK, decision)
 }
@@ -648,6 +690,7 @@ func (d *Daemon) handlePrune(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	d.persistNow()
 	writeHTTPJSON(w, http.StatusOK, map[string]int{
 		"pruned": pruned,
 	})
@@ -664,6 +707,7 @@ func (d *Daemon) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	d.persistNow()
 	writeHTTPJSON(w, http.StatusOK, registered)
 }
 
@@ -719,6 +763,7 @@ func (d *Daemon) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 		Type:   "node_removed",
 		Detail: fmt.Sprintf("id=%s", id),
 	})
+	d.persistNow()
 	writeHTTPJSON(w, http.StatusOK, map[string]any{
 		"deleted": true,
 		"id":      id,

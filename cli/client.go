@@ -43,11 +43,6 @@ func (c *DaemonClient) httpClient() *http.Client {
 }
 
 func (c *DaemonClient) doJSON(ctx context.Context, method, path string, reqBody, respBody any) error {
-	base := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
-	if base == "" {
-		return errors.New("daemon base URL is empty")
-	}
-
 	var bodyReader io.Reader
 	if reqBody != nil {
 		raw, err := json.Marshal(reqBody)
@@ -56,13 +51,27 @@ func (c *DaemonClient) doJSON(ctx context.Context, method, path string, reqBody,
 		}
 		bodyReader = bytes.NewReader(raw)
 	}
+	contentType := ""
+	if reqBody != nil {
+		contentType = "application/json"
+	}
+	return c.doRaw(ctx, method, path, contentType, bodyReader, respBody)
+}
 
-	req, err := http.NewRequestWithContext(ctx, method, base+path, bodyReader)
+// doRaw sends an arbitrary request body (used by the tar source upload) with
+// the same auth and error-decoding behavior as doJSON.
+func (c *DaemonClient) doRaw(ctx context.Context, method, path, contentType string, body io.Reader, respBody any) error {
+	base := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
+	if base == "" {
+		return errors.New("daemon base URL is empty")
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, base+path, body)
 	if err != nil {
 		return fmt.Errorf("build %s %s request: %w", method, path, err)
 	}
-	if reqBody != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
@@ -110,16 +119,39 @@ func (c *DaemonClient) doJSON(ctx context.Context, method, path string, reqBody,
 	return nil
 }
 
+func (c *DaemonClient) UploadSource(ctx context.Context, orgID, appName, sha256Hex string, tar io.Reader) (sourceRef, buildDir string, err error) {
+	path := fmt.Sprintf("/v1/apps/%s/%s/source", orgID, appName)
+	if sha256Hex != "" {
+		path += "?sha256=" + sha256Hex
+	}
+	var out struct {
+		SourceRef string `json:"source_ref"`
+		BuildDir  string `json:"build_dir"`
+	}
+	if err := c.doRaw(ctx, http.MethodPut, path, "application/x-tar", tar, &out); err != nil {
+		return "", "", err
+	}
+	return out.SourceRef, out.BuildDir, nil
+}
+
 func (c *DaemonClient) Deploy(ctx context.Context, cfg *config.Config, releaseID string) (*daemon.DeploymentResult, error) {
+	return c.DeployWithSource(ctx, cfg, releaseID, "")
+}
+
+// DeployWithSource deploys with a source_ref produced by UploadSource —
+// the daemon builds the promoted tree instead of its own cwd.
+func (c *DaemonClient) DeployWithSource(ctx context.Context, cfg *config.Config, releaseID, sourceRef string) (*daemon.DeploymentResult, error) {
 	if cfg == nil {
 		return nil, errors.New("deploy config is nil")
 	}
 	req := struct {
 		Config    config.Config `json:"config"`
 		ReleaseID string        `json:"release_id"`
+		SourceRef string        `json:"source_ref,omitempty"`
 	}{
 		Config:    *cfg,
 		ReleaseID: releaseID,
+		SourceRef: sourceRef,
 	}
 	var out daemon.DeploymentResult
 	if err := c.doJSON(ctx, http.MethodPost, "/v1/deploy", req, &out); err != nil {

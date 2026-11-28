@@ -8,22 +8,28 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/creova-gif/smallcloud/pkg/config"
 )
 
 type AppMeta struct {
-	OrgID       string `json:"org_id"`
-	AppName     string `json:"app_name"`
-	Domain      string `json:"domain"`
-	Healthcheck string `json:"healthcheck"`
-	SQLitePath  string `json:"sqlite_path"`
+	OrgID         string            `json:"org_id"`
+	AppName       string            `json:"app_name"`
+	Domain        string            `json:"domain"`
+	Healthcheck   string            `json:"healthcheck"`
+	SQLitePath    string            `json:"sqlite_path"`
+	AppDir        string            `json:"app_dir,omitempty"`
+	CPUMillicores int               `json:"cpu_millicores,omitempty"`
+	MemoryMB      int               `json:"memory_mb,omitempty"`
+	Env           map[string]string `json:"env,omitempty"`
 }
 
 type AppStatus struct {
@@ -75,6 +81,184 @@ type Daemon struct {
 	seq         int
 	appMeta     map[string]AppMeta
 	snapshots   map[string]*SnapshotMetadata
+	stateDir    atomic.Pointer[string]
+	sources     *SourceStore
+}
+
+// SetStateDir binds the daemon's state dir: where state.json, the builds
+// artifact tree, and route-table snapshots live. Called by serve mode and any
+// remote-facing path before handlers run.
+func (d *Daemon) SetStateDir(dir string, maxUploadBytes int64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.stateDir.Store(&dir)
+	d.sources = NewSourceStore(filepath.Join(dir, "builds"), maxUploadBytes)
+}
+
+// Sources returns the content-addressed source store, or nil until
+// SetStateDir runs.
+func (d *Daemon) Sources() *SourceStore {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.sources
+}
+
+// persistNow snapshots state to disk after a mutation so a crash can't
+// restore stale appMeta/routes — a stale table derived into /load would wipe
+// every route (D15a). Must never be called while d.mu is held; SaveState
+// takes it.
+func (d *Daemon) persistNow() {
+	dir := d.stateDir.Load()
+	if dir == nil {
+		return
+	}
+	if err := d.SaveState(filepath.Join(*dir, "state.json")); err != nil {
+		d.audit.Record(AuditEvent{Type: "state_persist_failed", Detail: err.Error()})
+	}
+}
+
+const (
+	upstreamPortBase  = 18000
+	upstreamPortRange = 1024
+)
+
+// allocatePort picks a container port that collides with neither live route
+// upstreams nor anything still bound on the host — the latter catches
+// containers left running after state.json loss, when seq resets into ports
+// that were previously issued (F10). seq seeds the starting offset so
+// allocation stays stable in the common path.
+func (d *Daemon) allocatePort(seq int) int {
+	inUse := make(map[int]bool)
+	for _, e := range d.router.SnapshotRoutes() {
+		for _, up := range []string{e.ActiveUpstream, e.StandbyUpstream} {
+			if _, p, err := net.SplitHostPort(up); err == nil {
+				var port int
+				if _, err := fmt.Sscanf(p, "%d", &port); err == nil {
+					inUse[port] = true
+				}
+			}
+		}
+	}
+	for i := 0; i < upstreamPortRange; i++ {
+		port := upstreamPortBase + (seq+i)%upstreamPortRange
+		if inUse[port] || portBound(port) {
+			continue
+		}
+		return port
+	}
+	// Exhausted the range; fall back to seq-derived port and let the runtime
+	// surface the bind error rather than silently choosing 0.
+	return upstreamPortBase + seq%upstreamPortRange
+}
+
+// portBound reports whether something is already accepting TCP on the port.
+func portBound(port int) bool {
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 100*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+// reapStaleReleases stops containers for releases that are no longer routed —
+// history entries beyond active+standby. Standby stays alive for instant
+// rollback; anything older is unmetered spend leaking (F3).
+func (d *Daemon) reapStaleReleases(route RouteEntry) {
+	rt := d.Runtime()
+	for _, rec := range route.History {
+		if rec.ReleaseID == "" || rec.ReleaseID == route.ActiveReleaseID || rec.ReleaseID == route.StandbyReleaseID {
+			continue
+		}
+		_ = rt.Stop(context.Background(), route.OrgID, route.AppName, rec.ReleaseID)
+	}
+}
+
+// upstreamPort parses the port out of a route upstream ("127.0.0.1:18001").
+func upstreamPort(upstream string) int {
+	_, p, err := net.SplitHostPort(upstream)
+	if err != nil {
+		return 0
+	}
+	var port int
+	if _, err := fmt.Sscanf(p, "%d", &port); err != nil {
+		return 0
+	}
+	return port
+}
+
+// ensureReleaseRunning restarts a release's container when it is dead,
+// keeping the upstream the route already points to. Returns whether the
+// container needed a restart.
+func (d *Daemon) ensureReleaseRunning(ctx context.Context, route RouteEntry, releaseID, upstream string) (bool, error) {
+	if releaseID == "" || upstream == "" {
+		return false, nil
+	}
+	rt := d.Runtime()
+	running, err := rt.Running(ctx, route.OrgID, route.AppName, releaseID)
+	if err != nil {
+		return false, err
+	}
+	if running {
+		return false, nil
+	}
+	d.metaMu.RLock()
+	meta := d.appMeta[tenantKey(route.OrgID, route.AppName)]
+	d.metaMu.RUnlock()
+	port := upstreamPort(upstream)
+	if port == 0 {
+		return false, fmt.Errorf("cannot parse upstream port %q", upstream)
+	}
+	newUpstream, err := rt.Start(ctx, ContainerSpec{
+		OrgID:         route.OrgID,
+		AppName:       route.AppName,
+		ReleaseID:     releaseID,
+		AppDir:        meta.AppDir,
+		Port:          port,
+		CPUMillicores: meta.CPUMillicores,
+		MemoryMB:      meta.MemoryMB,
+		SQLitePath:    meta.SQLitePath,
+		Healthcheck:   meta.Healthcheck,
+		Env:           meta.Env,
+	})
+	if err != nil {
+		return false, err
+	}
+	if newUpstream != upstream {
+		return true, fmt.Errorf("restarted %s but upstream moved %s -> %s", releaseID, upstream, newUpstream)
+	}
+	d.audit.Record(AuditEvent{
+		Type:      "container_restarted",
+		OrgID:     route.OrgID,
+		AppName:   route.AppName,
+		ReleaseID: releaseID,
+		Detail:    fmt.Sprintf("upstream=%s", upstream),
+	})
+	return true, nil
+}
+
+// ReconcileContainers walks persisted routes after LoadState and restarts
+// containers that died while the daemon was down (boot reconcile, F3). Runs
+// in the background from serve mode; failures are audited, not fatal.
+func (d *Daemon) ReconcileContainers(ctx context.Context) {
+	for _, route := range d.router.SnapshotRoutes() {
+		if route.Halted {
+			continue
+		}
+		for _, pair := range [][2]string{
+			{route.ActiveReleaseID, route.ActiveUpstream},
+			{route.StandbyReleaseID, route.StandbyUpstream},
+		} {
+			if _, err := d.ensureReleaseRunning(ctx, *route, pair[0], pair[1]); err != nil {
+				d.audit.Record(AuditEvent{
+					Type:    "container_restart_failed",
+					OrgID:   route.OrgID,
+					AppName: route.AppName,
+					Detail:  err.Error(),
+				})
+			}
+		}
+	}
 }
 
 func NewDaemon(cgroupRoot, replicaRoot string) *Daemon {
@@ -88,6 +272,20 @@ func NewDaemon(cgroupRoot, replicaRoot string) *Daemon {
 		appMeta:   make(map[string]AppMeta),
 		snapshots: make(map[string]*SnapshotMetadata),
 	}
+	d.router.SetHealthPathProvider(func(orgID, appName string) string {
+		d.metaMu.RLock()
+		defer d.metaMu.RUnlock()
+		return d.appMeta[tenantKey(orgID, appName)].Healthcheck
+	})
+	d.router.SetLastGoodWriter(func(caddyfile string) {
+		dir := d.stateDir.Load()
+		if dir == nil {
+			return
+		}
+		if err := writeFileAtomic(filepath.Join(*dir, "route-table.last-good.caddyfile"), []byte(caddyfile), 0600); err != nil {
+			d.audit.Record(AuditEvent{Type: "route_table_snapshot_failed", Detail: err.Error()})
+		}
+	})
 	d.budget = NewBudgetTrackerWithCallbacks(
 		func(orgID, appName string) {
 			_, _ = d.syncWALIfPresent(orgID, appName)
@@ -100,14 +298,31 @@ func NewDaemon(cgroupRoot, replicaRoot string) *Daemon {
 				OrgID:   orgID,
 				AppName: appName,
 			})
+			d.persistNow()
 		},
 		func(orgID, appName string) {
 			_ = d.router.ResumeRoute(orgID, appName)
+			// Unhalting a route whose container died (daemon restart,
+			// dockerd bounce) would 502 forever — restart it on the
+			// upstream the route already serves.
+			if route, ok := d.router.GetRoute(orgID, appName); ok {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+				defer cancel()
+				if _, err := d.ensureReleaseRunning(ctx, route, route.ActiveReleaseID, route.ActiveUpstream); err != nil {
+					d.audit.Record(AuditEvent{
+						Type:    "container_restart_failed",
+						OrgID:   orgID,
+						AppName: appName,
+						Detail:  err.Error(),
+					})
+				}
+			}
 			d.audit.Record(AuditEvent{
 				Type:    "budget_unhalted",
 				OrgID:   orgID,
 				AppName: appName,
 			})
+			d.persistNow()
 		},
 	)
 	d.budget.SetAlertCallback(func(orgID, appName string, state AppBudgetState) {
@@ -294,12 +509,32 @@ func (d *Daemon) lockTenant(orgID, appName string) func() {
 }
 
 func (d *Daemon) Deploy(cfg *config.Config, releaseID string) (*DeploymentResult, error) {
+	return d.DeployWithSource(cfg, releaseID, "")
+}
+
+// DeployWithSource is the single deploy funnel (CLI, webhook, MCP, preview).
+// sourceRef resolves through the content-addressed store into the build dir
+// the release is actually built from; empty keeps the local-process cwd.
+func (d *Daemon) DeployWithSource(cfg *config.Config, releaseID, sourceRef string) (*DeploymentResult, error) {
 	if cfg == nil {
 		return nil, errors.New("config is required")
 	}
 	start := time.Now()
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("validate config: %w", err)
+	}
+
+	buildDir := "."
+	if sourceRef != "" {
+		sources := d.Sources()
+		if sources == nil {
+			return nil, fmt.Errorf("source_ref requires a bound state dir")
+		}
+		dir, err := sources.Resolve(cfg.App.OrgID, cfg.App.Name, sourceRef)
+		if err != nil {
+			return nil, err
+		}
+		buildDir = dir
 	}
 
 	unlock := d.lockTenant(cfg.App.OrgID, cfg.App.Name)
@@ -318,18 +553,49 @@ func (d *Daemon) Deploy(cfg *config.Config, releaseID string) (*DeploymentResult
 	}
 
 	key := tenantKey(cfg.App.OrgID, cfg.App.Name)
+
+	// First-claim-wins domain policy: a second app claiming the same domain
+	// must fail here — a duplicate site address in the table would make
+	// Caddy reject the whole /load and take every route down.
 	d.metaMu.Lock()
+	for k, m := range d.appMeta {
+		if k != key && m.Domain == cfg.App.Domain {
+			d.metaMu.Unlock()
+			return nil, fmt.Errorf("domain %q already claimed by %s/%s", cfg.App.Domain, m.OrgID, m.AppName)
+		}
+	}
+	prevMeta, hadMeta := d.appMeta[key]
 	d.appMeta[key] = AppMeta{
 		OrgID:       cfg.App.OrgID,
 		AppName:     cfg.App.Name,
 		Domain:      cfg.App.Domain,
 		Healthcheck: cfg.App.Healthcheck,
 		SQLitePath:  cfg.Storage.SQLitePath,
+		AppDir: func() string {
+			p, err := filepath.Abs(buildDir)
+			if err != nil {
+				return buildDir
+			}
+			return p
+		}(),
+		CPUMillicores: cfg.Resources.CPUMillicores,
+		MemoryMB:      cfg.Resources.MemoryMB,
+		Env:           cfg.Env,
 	}
 	d.metaMu.Unlock()
+	restoreMeta := func() {
+		d.metaMu.Lock()
+		defer d.metaMu.Unlock()
+		if hadMeta {
+			d.appMeta[key] = prevMeta
+		} else {
+			delete(d.appMeta, key)
+		}
+	}
 
 	snap, err := d.syncWALIfPresent(cfg.App.OrgID, cfg.App.Name)
 	if err != nil {
+		restoreMeta()
 		return nil, err
 	}
 
@@ -340,7 +606,7 @@ func (d *Daemon) Deploy(cfg *config.Config, releaseID string) (*DeploymentResult
 	if releaseID == "" {
 		releaseID = fmt.Sprintf("rel-%d", seq)
 	}
-	upstreamPort := 18000 + seq
+	upstreamPort := d.allocatePort(seq)
 
 	coldStartBegin := time.Now()
 	rt := d.Runtime()
@@ -348,7 +614,7 @@ func (d *Daemon) Deploy(cfg *config.Config, releaseID string) (*DeploymentResult
 		OrgID:         cfg.App.OrgID,
 		AppName:       cfg.App.Name,
 		ReleaseID:     releaseID,
-		AppDir:        ".",
+		AppDir:        buildDir,
 		Port:          upstreamPort,
 		CPUMillicores: cfg.Resources.CPUMillicores,
 		MemoryMB:      cfg.Resources.MemoryMB,
@@ -357,15 +623,24 @@ func (d *Daemon) Deploy(cfg *config.Config, releaseID string) (*DeploymentResult
 		Env:           cfg.Env,
 	})
 	if err != nil {
+		restoreMeta()
 		return nil, err
 	}
 	route, err := d.router.SwapRoute(cfg.App.OrgID, cfg.App.Name, cfg.App.Domain, releaseID, upstream)
 	if err != nil {
 		_ = rt.Stop(context.Background(), cfg.App.OrgID, cfg.App.Name, releaseID)
+		restoreMeta()
 		return nil, err
 	}
+	d.reapStaleReleases(route)
 	coldStartMs := time.Since(coldStartBegin).Milliseconds()
 	deployMs := time.Since(start).Milliseconds()
+
+	if sourceRef != "" {
+		if sources := d.Sources(); sources != nil {
+			_ = sources.GC(cfg.App.OrgID, cfg.App.Name, sourceRef)
+		}
+	}
 
 	budgetState, _ := d.budget.State(cfg.App.OrgID, cfg.App.Name)
 
@@ -376,6 +651,7 @@ func (d *Daemon) Deploy(cfg *config.Config, releaseID string) (*DeploymentResult
 		ReleaseID: releaseID,
 		Detail:    fmt.Sprintf("color=%s upstream=%s", route.ActiveColor, upstream),
 	})
+	d.persistNow()
 
 	return &DeploymentResult{
 		OrgID:        cfg.App.OrgID,
@@ -422,30 +698,37 @@ func (d *Daemon) Rollback(orgID, appName string) (RouteEntry, error) {
 		ReleaseID: route.ActiveReleaseID,
 		Detail:    fmt.Sprintf("color=%s upstream=%s", route.ActiveColor, route.ActiveUpstream),
 	})
+	d.persistNow()
 	return route, nil
 }
 
 func (d *Daemon) RecordSpend(orgID, appName string, deltaUSD float64) (AppBudgetState, error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	return d.budget.RecordSpend(orgID, appName, deltaUSD)
+	st, err := d.budget.RecordSpend(orgID, appName, deltaUSD)
+	d.mu.Unlock()
+	if err != nil {
+		return st, err
+	}
+	d.persistNow()
+	return st, nil
 }
 
 func (d *Daemon) SetMaxBudget(orgID, appName string, maxMonthlyUSD float64) (AppBudgetState, error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-
 	st, err := d.budget.SetMaxBudget(orgID, appName, maxMonthlyUSD)
+	if err == nil {
+		d.audit.Record(AuditEvent{
+			Type:    "budget_updated",
+			OrgID:   orgID,
+			AppName: appName,
+			Detail:  fmt.Sprintf("max_monthly_usd=%.2f", maxMonthlyUSD),
+		})
+	}
+	d.mu.Unlock()
 	if err != nil {
 		return AppBudgetState{}, err
 	}
-	d.audit.Record(AuditEvent{
-		Type:    "budget_updated",
-		OrgID:   orgID,
-		AppName: appName,
-		Detail:  fmt.Sprintf("max_monthly_usd=%.2f", maxMonthlyUSD),
-	})
+	d.persistNow()
 	return st, nil
 }
 
@@ -455,19 +738,21 @@ func (d *Daemon) SetCanaryWeight(orgID, appName string, standbyPct int) (RouteEn
 	}
 
 	d.mu.Lock()
-	defer d.mu.Unlock()
-
 	route, err := d.router.SetCanaryWeight(orgID, appName, standbyPct)
+	if err == nil {
+		d.audit.Record(AuditEvent{
+			Type:      "canary",
+			OrgID:     orgID,
+			AppName:   appName,
+			ReleaseID: route.StandbyReleaseID,
+			Detail:    fmt.Sprintf("canary_weight=%d", route.CanaryWeight),
+		})
+	}
+	d.mu.Unlock()
 	if err != nil {
 		return RouteEntry{}, err
 	}
-	d.audit.Record(AuditEvent{
-		Type:      "canary",
-		OrgID:     orgID,
-		AppName:   appName,
-		ReleaseID: route.StandbyReleaseID,
-		Detail:    fmt.Sprintf("canary_weight=%d", route.CanaryWeight),
-	})
+	d.persistNow()
 	return route, nil
 }
 
@@ -490,9 +775,8 @@ func (d *Daemon) AppLogs(ctx context.Context, orgID, appName, releaseID string, 
 
 func (d *Daemon) SetOrgQuota(orgID string, maxMonthlyUSD float64) (OrgSpendSummary, error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-
 	if err := d.budget.SetOrgQuota(orgID, maxMonthlyUSD); err != nil {
+		d.mu.Unlock()
 		return OrgSpendSummary{}, err
 	}
 	d.audit.Record(AuditEvent{
@@ -500,7 +784,10 @@ func (d *Daemon) SetOrgQuota(orgID string, maxMonthlyUSD float64) (OrgSpendSumma
 		OrgID:  orgID,
 		Detail: fmt.Sprintf("max_monthly_usd=%.2f", maxMonthlyUSD),
 	})
-	return d.budget.OrgSummary(orgID), nil
+	summary := d.budget.OrgSummary(orgID)
+	d.mu.Unlock()
+	d.persistNow()
+	return summary, nil
 }
 
 func (d *Daemon) OrgSummary(orgID string) (OrgSpendSummary, error) {
@@ -515,14 +802,16 @@ func (d *Daemon) OrgSummary(orgID string) (OrgSpendSummary, error) {
 
 func (d *Daemon) RolloverAll(now time.Time) int {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-
 	count := d.budget.RolloverAll(now)
 	if count > 0 {
 		d.audit.Record(AuditEvent{
 			Type:   "rollover",
 			Detail: fmt.Sprintf("rolled_over=%d month=%s", count, now.UTC().Format("2006-01")),
 		})
+	}
+	d.mu.Unlock()
+	if count > 0 {
+		d.persistNow()
 	}
 	return count
 }
@@ -570,6 +859,7 @@ func (d *Daemon) DeleteApp(orgID, appName string) error {
 		AppName:   appName,
 		ReleaseID: route.ActiveReleaseID,
 	})
+	d.persistNow()
 
 	return nil
 }

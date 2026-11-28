@@ -367,6 +367,7 @@ type stubContainerRuntime struct {
 	stopped  []string
 	upstream string
 	startErr error
+	dead     bool
 }
 
 func (s *stubContainerRuntime) Start(_ context.Context, spec ContainerSpec) (string, error) {
@@ -387,6 +388,10 @@ func (s *stubContainerRuntime) Stop(_ context.Context, orgID, appName, releaseID
 	defer s.mu.Unlock()
 	s.stopped = append(s.stopped, orgID+"/"+appName+"/"+releaseID)
 	return nil
+}
+
+func (s *stubContainerRuntime) Running(_ context.Context, _, _, _ string) (bool, error) {
+	return !s.dead, nil
 }
 
 func (s *stubContainerRuntime) Logs(_ context.Context, _, _, _ string, _ int) (string, error) {
@@ -651,6 +656,10 @@ func (r *blockingTenantRuntime) Start(_ context.Context, spec ContainerSpec) (st
 
 func (r *blockingTenantRuntime) Stop(_ context.Context, _, _, _ string) error {
 	return nil
+}
+
+func (r *blockingTenantRuntime) Running(_ context.Context, _, _, _ string) (bool, error) {
+	return true, nil
 }
 
 func (r *blockingTenantRuntime) Logs(_ context.Context, _, _, _ string, _ int) (string, error) {

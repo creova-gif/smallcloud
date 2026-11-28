@@ -1,0 +1,293 @@
+package daemon
+
+import (
+	"archive/tar"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Source upload limits and layout constants.
+const (
+	// defaultMaxUploadBytes bounds one source bundle; override with
+	// SMALLCLOUD_MAX_UPLOAD_BYTES (parsed in cli, injected via NewSourceStore
+	// callers).
+	defaultMaxUploadBytes = 512 << 20
+	// sourceKeepGenerations bounds how many promoted trees are retained per
+	// app beyond the live one.
+	sourceKeepGenerations = 3
+	// maxTarEntries bounds decompression-bomb iteration.
+	maxTarEntries = 200_000
+)
+
+var (
+	ErrSourceInvalid  = errors.New("invalid source bundle")
+	ErrSourceTooLarge = errors.New("source bundle exceeds maximum size")
+	ErrSourceNotFound = errors.New("source ref not found")
+	ErrDomainConflict = errors.New("domain already claimed")
+)
+
+// SourceStore manages staged tar uploads and the content-addressed builds
+// tree at <root>/<org>/<app>/<sha256>.
+type SourceStore struct {
+	root     string
+	maxBytes int64
+}
+
+// NewSourceStore returns a store rooted at <root>; maxBytes<=0 uses the
+// default cap.
+func NewSourceStore(root string, maxBytes int64) *SourceStore {
+	if maxBytes <= 0 {
+		maxBytes = defaultMaxUploadBytes
+	}
+	return &SourceStore{root: root, maxBytes: maxBytes}
+}
+
+// SourceRef returns the canonical ref form for a hex digest.
+func SourceRef(sha256Hex string) string {
+	return "sha256:" + strings.ToLower(strings.TrimSpace(sha256Hex))
+}
+
+// ValidateSourceRef enforces the sha256:<64-hex> ref shape.
+func ValidateSourceRef(ref string) (digest string, err error) {
+	ref = strings.TrimSpace(ref)
+	rest, ok := strings.CutPrefix(ref, "sha256:")
+	if !ok {
+		return "", fmt.Errorf("%w: expected sha256:<hex>, got %q", ErrSourceInvalid, ref)
+	}
+	if len(rest) != sha256.Size*2 {
+		return "", fmt.Errorf("%w: malformed digest %q", ErrSourceInvalid, rest)
+	}
+	if _, err := hex.DecodeString(rest); err != nil {
+		return "", fmt.Errorf("%w: malformed digest %q", ErrSourceInvalid, rest)
+	}
+	return strings.ToLower(rest), nil
+}
+
+// StageUpload streams a tar bundle into a staging dir, validating every
+// entry, then atomically promotes it to the content-addressed builds tree.
+// expectSHA (hex) is checked against the streamed bytes when non-empty.
+// A partial or failed upload is never promoted.
+func (s *SourceStore) StageUpload(orgID, appName, expectSHA string, r io.Reader) (ref, buildDir string, err error) {
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		return "", "", err
+	}
+	appRoot := filepath.Join(s.root, orgID, appName)
+	if err := os.MkdirAll(appRoot, 0o755); err != nil {
+		return "", "", fmt.Errorf("create app build root: %w", err)
+	}
+	stageDir, err := os.MkdirTemp(appRoot, ".staging-*")
+	if err != nil {
+		return "", "", fmt.Errorf("create staging dir: %w", err)
+	}
+	defer os.RemoveAll(stageDir)
+
+	h := sha256.New()
+	total, err := s.extractTar(io.TeeReader(io.LimitReader(r, s.maxBytes+1), h), stageDir)
+	if err != nil {
+		return "", "", err
+	}
+	if total > s.maxBytes {
+		return "", "", ErrSourceTooLarge
+	}
+	gotSHA := hex.EncodeToString(h.Sum(nil))
+	if expectSHA != "" && !strings.EqualFold(expectSHA, gotSHA) {
+		return "", "", fmt.Errorf("%w: sha256 mismatch (declared %s, got %s)", ErrSourceInvalid, expectSHA, gotSHA)
+	}
+
+	buildDir = filepath.Join(appRoot, gotSHA)
+	if _, err := os.Stat(buildDir); err == nil {
+		return SourceRef(gotSHA), buildDir, nil // dedup: tree already promoted
+	}
+	if err := os.Rename(stageDir, buildDir); err != nil {
+		return "", "", fmt.Errorf("promote source tree: %w", err)
+	}
+	return SourceRef(gotSHA), buildDir, nil
+}
+
+// extractTar validates and writes each entry under stageDir. Returns bytes
+// consumed from the (limited) stream — exceeding maxBytes surfaces as
+// ErrSourceTooLarge via a non-EOF-terminated read.
+func (s *SourceStore) extractTar(r io.Reader, stageDir string) (int64, error) {
+	tr := tar.NewReader(r)
+	var n int64
+	var entries int
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return n, nil
+		}
+		if err != nil {
+			if err == io.ErrUnexpectedEOF {
+				return n, ErrSourceTooLarge
+			}
+			return n, fmt.Errorf("%w: read tar: %v", ErrSourceInvalid, err)
+		}
+		if entries++; entries > maxTarEntries {
+			return n, ErrSourceTooLarge
+		}
+		n += hdr.Size // advisory; the LimitReader on the raw stream enforces the real cap
+		cleanName, err := validateSourceTarEntry(hdr)
+		if err != nil {
+			return n, err
+		}
+		dest := filepath.Join(stageDir, filepath.FromSlash(cleanName))
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				return n, fmt.Errorf("mkdir %q: %w", cleanName, err)
+			}
+		case tar.TypeReg, tar.TypeRegA:
+			mode := os.FileMode(hdr.Mode) & 0o777
+			if mode == 0 {
+				mode = 0o644
+			}
+			if err := writeSourceEntry(stageDir, dest, tr, hdr.Size, mode); err != nil {
+				return n, err
+			}
+		default:
+			return n, fmt.Errorf("%w: unsupported entry type %q for %q (links/devices/fifos rejected)", ErrSourceInvalid, hdr.Typeflag, hdr.Name)
+		}
+	}
+}
+
+// validateSourceTarEntry is validateTarEntry extended for source trees:
+// directories pass; every other non-regular type is rejected so symlinks and
+// hardlinks can never redirect writes outside the staging dir.
+func validateSourceTarEntry(hdr *tar.Header) (string, error) {
+	if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA && hdr.Typeflag != tar.TypeDir {
+		return "", fmt.Errorf("%w: unsupported entry type %q for %q", ErrSourceInvalid, hdr.Typeflag, hdr.Name)
+	}
+	if hdr.Size < 0 {
+		return "", fmt.Errorf("%w: invalid negative size %d for %q", ErrSourceInvalid, hdr.Size, hdr.Name)
+	}
+	if strings.HasPrefix(hdr.Name, "/") {
+		return "", fmt.Errorf("%w: absolute path %q", ErrSourceInvalid, hdr.Name)
+	}
+	cleanName := path.Clean(hdr.Name)
+	if cleanName == "." || strings.HasPrefix(cleanName, "/") || strings.HasPrefix(cleanName, "..") || strings.Contains(cleanName, "/../") || strings.HasSuffix(cleanName, "/..") {
+		return "", fmt.Errorf("%w: path %q escapes the bundle", ErrSourceInvalid, hdr.Name)
+	}
+	return cleanName, nil
+}
+
+// writeSourceEntry writes one regular tar member through the atomic temp+rename
+// pattern with the member's mode preserved (build contexts need exec bits).
+func writeSourceEntry(stageDir, dest string, r io.Reader, size int64, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return fmt.Errorf("mkdir for %q: %w", dest, err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dest), ".tmp-src-*")
+	if err != nil {
+		return fmt.Errorf("create temp for %q: %w", dest, err)
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = os.Remove(tmpName)
+	}
+	written, err := io.Copy(tmp, io.LimitReader(r, size+1))
+	if err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return fmt.Errorf("write %q: %w", dest, err)
+	}
+	if written != size {
+		_ = tmp.Close()
+		cleanup()
+		return fmt.Errorf("%w: truncated entry for %q (declared %d, got %d)", ErrSourceInvalid, dest, size, written)
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return fmt.Errorf("chmod %q: %w", dest, err)
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return fmt.Errorf("close %q: %w", dest, err)
+	}
+	if err := os.Rename(tmpName, dest); err != nil {
+		cleanup()
+		return fmt.Errorf("rename %q: %w", dest, err)
+	}
+	return nil
+}
+
+// Resolve maps a source ref to a promoted build dir.
+func (s *SourceStore) Resolve(orgID, appName, ref string) (string, error) {
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		return "", err
+	}
+	digest, err := ValidateSourceRef(ref)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(s.root, orgID, appName, digest)
+	st, err := os.Stat(dir)
+	if err != nil || !st.IsDir() {
+		return "", fmt.Errorf("%w: %s for %s/%s", ErrSourceNotFound, ref, orgID, appName)
+	}
+	return dir, nil
+}
+
+// GC removes promoted trees beyond the retention window, keeping keepDirs
+// newest plus keepRef (the live tree).
+func (s *SourceStore) GC(orgID, appName, keepRef string) error {
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		return err
+	}
+	appRoot := filepath.Join(s.root, orgID, appName)
+	ents, err := os.ReadDir(appRoot)
+	if err != nil {
+		return nil // nothing to clean
+	}
+	type cand struct {
+		name string
+		mt   time.Time
+	}
+	var trees []cand
+	for _, e := range ents {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".staging-") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		trees = append(trees, cand{e.Name(), info.ModTime()})
+	}
+	if len(trees) <= sourceKeepGenerations+1 {
+		return nil
+	}
+	sort.Slice(trees, func(i, j int) bool { return trees[i].mt.After(trees[j].mt) })
+	var keepDigest string
+	if keepRef != "" {
+		keepDigest, _ = ValidateSourceRef(keepRef)
+	}
+	kept := 0
+	for _, t := range trees {
+		if t.name == keepDigest || kept < sourceKeepGenerations {
+			kept++
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(appRoot, t.name))
+	}
+	return nil
+}
+
+// HashTarStream returns the sha256 hex of a tar stream — used by the CLI to
+// declare the digest before upload.
+func HashTarStream(r io.Reader) (string, error) {
+	h := sha256.New()
+	if _, err := io.Copy(h, r); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
