@@ -42,4 +42,4 @@ Each deliverable assessed on: purpose, user, capability, rationale, tech reqs, d
 ## QA notes
 - All Paper artboards are native editable elements, screenshot-verified.
 - Synthetic data flagged everywhere (acme-studio, $ amounts, metrics).
-- Known gap: application list/detail, settings, onboarding, domains screens + marketing subpages not yet designed.
+- Full screen kit designed: console (overview, app list, app detail, budget, deployments, storage, observability, settings/secrets, onboarding), domains & routing, application shell, CLI/DevEx, marketing (hero, features, pricing). Only undelivered surface: a dedicated docs-site subpage (out of scope — docs live in-repo).

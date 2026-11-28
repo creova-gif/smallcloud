@@ -14,8 +14,11 @@
 | 8 | Infra component library | `08 / Infrastructure Components` (p-9-0) | Designed |
 | 9 | Marketing — Hero | `15 / Marketing — Hero` (p-G-0) | Designed |
 | 10 | CLI & DevEx | `16 / CLI & DevEx` (p-H-0) | Designed |
-| 11 | Applications — list/detail | — | Not yet designed |
-| 12 | Settings / org / secrets mgmt | — | Not yet designed |
-| 13 | Onboarding / empty console | — | Not yet designed |
-| 14 | Domains & routing | — | Not yet designed |
-| 15 | Marketing — features/pricing/docs | — | Not yet designed |
+| 11 | Applications — list | `10b / Applications — List` (p-B-0) | Designed |
+| 11b | App detail (releases, split, budget, log) | `10c / App Detail` (p-B-0) | Designed |
+| 12 | Settings / org / secrets mgmt | `10d / Settings & Secrets` (p-B-0) | Designed |
+| 13 | Onboarding / empty console | `10e / Onboarding — Empty` (p-B-0) | Designed |
+| 14 | Domains & routing | `13b / Domains & Routing` (p-E-0) | Designed |
+| 15a | Marketing — Features | `15b / Marketing — Features` (p-G-0) | Designed |
+| 15b | Marketing — Pricing | `15c / Marketing — Pricing` (p-G-0) | Designed |
+| 16 | Marketing — docs subpage | — | Not designed (docs site out of scope for brand kit) |
