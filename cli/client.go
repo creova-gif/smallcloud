@@ -203,13 +203,15 @@ func (c *DaemonClient) SetMaxBudget(ctx context.Context, orgID, appName string, 
 	return out, nil
 }
 
-func (c *DaemonClient) Rollover(ctx context.Context, ts time.Time) (int, error) {
+func (c *DaemonClient) Rollover(ctx context.Context, ts time.Time, force bool) (int, error) {
 	var req any
-	if !ts.IsZero() {
+	if !ts.IsZero() || force {
 		req = struct {
 			Timestamp time.Time `json:"timestamp"`
+			Force     bool      `json:"force,omitempty"`
 		}{
 			Timestamp: ts.UTC(),
+			Force:     force,
 		}
 	}
 	var out struct {

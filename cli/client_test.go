@@ -102,7 +102,7 @@ func TestDaemonClientLifecycleAndAuth(t *testing.T) {
 		t.Fatalf("expected unhalted budget with max 25.0, got %+v", budgetState)
 	}
 
-	rolled, err := client.Rollover(ctx, time.Date(2099, 2, 1, 0, 0, 0, 0, time.UTC))
+	rolled, err := client.Rollover(ctx, time.Date(2099, 2, 1, 0, 0, 0, 0, time.UTC), true)
 	if err != nil {
 		t.Fatalf("rollover failed: %v", err)
 	}

@@ -197,7 +197,7 @@ func TestEndToEndFullProductLifecycle(t *testing.T) {
 
 	now := time.Now().UTC()
 	nextMonth := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC)
-	rolled, err := client1.Rollover(ctx, nextMonth)
+	rolled, err := client1.Rollover(ctx, nextMonth, true)
 	if err != nil {
 		t.Fatalf("Rollover failed: %v", err)
 	}

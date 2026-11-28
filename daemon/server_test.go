@@ -80,7 +80,7 @@ func TestRolloverEndpoint(t *testing.T) {
 		t.Fatalf("unexpected empty rollover response: %+v (expected month %s, rolled_over 0)", emptyResp, expectedCurrentMonth)
 	}
 
-	rolloverReq := httptest.NewRequest(http.MethodPost, "/v1/rollover", bytes.NewBufferString(`{"timestamp":"2099-02-01T00:00:00Z"}`))
+	rolloverReq := httptest.NewRequest(http.MethodPost, "/v1/rollover", bytes.NewBufferString(`{"timestamp":"2099-02-01T00:00:00Z","force":true}`))
 	rolloverRec := httptest.NewRecorder()
 	h.ServeHTTP(rolloverRec, rolloverReq)
 	if rolloverRec.Code != http.StatusOK {
@@ -97,7 +97,7 @@ func TestRolloverEndpoint(t *testing.T) {
 		t.Fatalf("expected rolled_over=1 month=2099-02, got %+v", rolloverResp)
 	}
 
-	againReq := httptest.NewRequest(http.MethodPost, "/v1/rollover", bytes.NewBufferString(`{"timestamp":"2099-02-15T12:00:00Z"}`))
+	againReq := httptest.NewRequest(http.MethodPost, "/v1/rollover", bytes.NewBufferString(`{"timestamp":"2099-02-15T12:00:00Z","force":true}`))
 	againRec := httptest.NewRecorder()
 	h.ServeHTTP(againRec, againReq)
 	if againRec.Code != http.StatusOK {
@@ -2029,7 +2029,7 @@ func TestServerRejectsCSRFContentType(t *testing.T) {
 		}
 	}
 
-	jsonReq := httptest.NewRequest(http.MethodPost, "/v1/rollover", strings.NewReader(`{"timestamp":"2099-02-01T00:00:00Z"}`))
+	jsonReq := httptest.NewRequest(http.MethodPost, "/v1/rollover", strings.NewReader(`{"timestamp":"2099-02-01T00:00:00Z","force":true}`))
 	jsonReq.Header.Set("Content-Type", "application/json")
 	jsonRec := httptest.NewRecorder()
 	h.ServeHTTP(jsonRec, jsonReq)

@@ -38,11 +38,12 @@ type AppMeta struct {
 }
 
 type AppStatus struct {
-	OrgID        string            `json:"org_id"`
-	AppName      string            `json:"app_name"`
-	Route        RouteEntry        `json:"route"`
-	Budget       AppBudgetState    `json:"budget"`
-	LastSnapshot *SnapshotMetadata `json:"last_snapshot,omitempty"`
+	OrgID         string            `json:"org_id"`
+	AppName       string            `json:"app_name"`
+	Route         RouteEntry        `json:"route"`
+	Budget        AppBudgetState    `json:"budget"`
+	LastSnapshot  *SnapshotMetadata `json:"last_snapshot,omitempty"`
+	MeteringStale bool              `json:"metering_stale,omitempty"`
 }
 
 type DaemonState struct {
@@ -73,22 +74,26 @@ type DeploymentResult struct {
 }
 
 type Daemon struct {
-	mu          sync.Mutex
-	metaMu      sync.RWMutex
-	tenantLocks sync.Map
-	budget      *BudgetTracker
-	cgroups     *CgroupManager
-	storage     *StorageManager
-	router      *CaddyRouter
-	runtime     ContainerRuntime
-	notifier    *WebhookNotifier
-	audit       *AuditLog
-	pool        *WorkerPool
-	seq         int
-	appMeta     map[string]AppMeta
-	snapshots   map[string]*SnapshotMetadata
-	stateDir    atomic.Pointer[string]
-	sources     *SourceStore
+	mu            sync.Mutex
+	metaMu        sync.RWMutex
+	tenantLocks   sync.Map
+	budget        *BudgetTracker
+	cgroups       *CgroupManager
+	storage       *StorageManager
+	router        *CaddyRouter
+	runtime       ContainerRuntime
+	notifier      *WebhookNotifier
+	audit         *AuditLog
+	pool          *WorkerPool
+	seq           int
+	appMeta       map[string]AppMeta
+	snapshots     map[string]*SnapshotMetadata
+	stateDir      atomic.Pointer[string]
+	sources       *SourceStore
+	meterCfg      atomic.Pointer[MeteringConfig]
+	meterMu       sync.Mutex
+	meterLedger   map[string]*meterLedger
+	lastMeterTick atomic.Int64
 }
 
 // SetStateDir binds the daemon's state dir: where state.json, the builds
@@ -121,6 +126,11 @@ func (d *Daemon) persistNow() {
 	if err := d.SaveState(filepath.Join(*dir, "state.json")); err != nil {
 		d.audit.Record(AuditEvent{Type: "state_persist_failed", Detail: err.Error()})
 	}
+}
+
+func splitTenantKey(key string) (orgID, appName string) {
+	orgID, appName, _ = strings.Cut(key, "/")
+	return orgID, appName
 }
 
 const (
@@ -932,11 +942,12 @@ func (d *Daemon) Status(orgID, appName string) (AppStatus, error) {
 	d.metaMu.RUnlock()
 
 	return AppStatus{
-		OrgID:        orgID,
-		AppName:      appName,
-		Route:        route,
-		Budget:       budgetState,
-		LastSnapshot: snapCopy,
+		OrgID:         orgID,
+		AppName:       appName,
+		Route:         route,
+		Budget:        budgetState,
+		MeteringStale: d.MeteringStale(),
+		LastSnapshot:  snapCopy,
 	}, nil
 }
 

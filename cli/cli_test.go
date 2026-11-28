@@ -463,7 +463,7 @@ func TestCLIRemoteDaemonEnvRouting(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := Run([]string{"rollover", "2099-02-01T00:00:00Z"}, localStateDir, &out); err != nil {
+	if err := Run([]string{"rollover", "--force", "2099-02-01T00:00:00Z"}, localStateDir, &out); err != nil {
 		t.Fatalf("remote cli rollover failed: %v", err)
 	}
 	var rollOut struct {

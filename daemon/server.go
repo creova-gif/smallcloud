@@ -38,6 +38,7 @@ type meterRequest struct {
 
 type rolloverRequest struct {
 	Timestamp time.Time `json:"timestamp"`
+	Force     bool      `json:"force,omitempty"`
 }
 
 type canaryRequest struct {
@@ -391,6 +392,18 @@ func (d *Daemon) handleMeter(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.DeltaUSD != 0 || req.MaxMonthlyUSD == 0 {
+		if req.DeltaUSD > 1000 || req.DeltaUSD < -1000 {
+			writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", "delta_usd manual adjustments are bounded to ±1000")
+			return
+		}
+		if req.DeltaUSD != 0 {
+			d.audit.Record(AuditEvent{
+				Type:    "meter_manual",
+				OrgID:   req.OrgID,
+				AppName: req.AppName,
+				Detail:  fmt.Sprintf("delta_usd=%.4f", req.DeltaUSD),
+			})
+		}
 		st, err = d.RecordSpend(req.OrgID, req.AppName, req.DeltaUSD)
 		if err != nil {
 			if errors.Is(err, ErrBudgetExceeded) {
@@ -501,8 +514,14 @@ func (d *Daemon) writeMetrics(w http.ResponseWriter, metrics *HTTPMetrics, start
 	_, _ = w.Write(buf.Bytes())
 }
 
+// monthAfter reports whether t falls in a later billing month than now.
+func monthAfter(t, now time.Time) bool {
+	return t.Format("2006-01") > now.Format("2006-01")
+}
+
 func (d *Daemon) handleRollover(w http.ResponseWriter, r *http.Request) {
 	ts := time.Now().UTC()
+	force := false
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
 		raw, err := io.ReadAll(r.Body)
@@ -524,7 +543,23 @@ func (d *Daemon) handleRollover(w http.ResponseWriter, r *http.Request) {
 			if !req.Timestamp.IsZero() {
 				ts = req.Timestamp.UTC()
 			}
+			force = req.Force
 		}
+	}
+
+	// Rollover authority (F4): a caller timestamp can no longer force a
+	// premature period reset — target months beyond the server's current
+	// month need force + an audit trail.
+	if monthAfter(ts, time.Now().UTC()) && !force {
+		writeHTTPErrorCode(w, http.StatusConflict, "ROLLOVER_PREMATURE",
+			fmt.Sprintf("target month %s is beyond the current month; pass force to override", ts.Format("2006-01")))
+		return
+	}
+	if monthAfter(ts, time.Now().UTC()) {
+		d.audit.Record(AuditEvent{
+			Type:   "rollover_forced",
+			Detail: fmt.Sprintf("target=%s", ts.Format("2006-01")),
+		})
 	}
 
 	count := d.RolloverAll(ts)

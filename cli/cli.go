@@ -451,6 +451,10 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 	// minutes on a large fleet and must not block the listener.
 	go d.ReconcileContainers(context.Background())
 
+	// Daemon-owned metering: runtime-hours aggregation is the spend signal
+	// — caller-supplied delta_usd is only a manual adjustment (EXP-G).
+	go d.StartMetering(context.Background())
+
 	token := strings.TrimSpace(os.Getenv("SMALLCLOUD_API_TOKEN"))
 	if token == "" {
 		host, _, splitErr := net.SplitHostPort(addr)
@@ -794,15 +798,24 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 
 	case "rollover":
 		ts := time.Now().UTC()
-		if len(args) > 1 {
-			parsed, err := time.Parse(time.RFC3339, args[1])
+		force := false
+		var tsArg string
+		for _, a := range args[1:] {
+			if a == "--force" {
+				force = true
+				continue
+			}
+			tsArg = a
+		}
+		if tsArg != "" {
+			parsed, err := time.Parse(time.RFC3339, tsArg)
 			if err != nil {
-				return fmt.Errorf("invalid RFC3339 timestamp %q: %w", args[1], err)
+				return fmt.Errorf("invalid RFC3339 timestamp %q: %w", tsArg, err)
 			}
 			ts = parsed.UTC()
 		}
 		if client != nil {
-			n, err := client.Rollover(context.Background(), ts)
+			n, err := client.Rollover(context.Background(), ts, force)
 			if err != nil {
 				return err
 			}
