@@ -20,6 +20,7 @@ func TestUIDashboardRoutes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, path := range []string{"/", "/ui"} {
 				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req.Header.Set("Authorization", "Bearer secret")
 				rec := httptest.NewRecorder()
 				tc.handler.ServeHTTP(rec, req)
 

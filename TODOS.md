@@ -18,7 +18,7 @@
 - [x] **TODO-11: GitHub Webhook Git-Push Deployments** — Implemented HMAC-SHA256 webhook signature verification (`VerifyGitHubSignature`) and push event parsing (`ParseGitHubPushEvent`) in `daemon/gitops.go`.
 
 ## Deferred (CEO next-wave review, 2026-11-28)
-- [ ] **TODO-12 (P1): Auth-gate `/`, `/ui`, `/metrics`** — These surfaces are unauthenticated (`server.go:79-85`; bearer middleware gates `/v1/*` only at `:110-122`) and leak every app's name, budget, spend, and halt state. **What:** extend the bearer check (or equivalent) to these routes. **Why:** existing data-leak defect, independent of the next wave. **Effort:** human ~2h / CC ~15min. **Depends on:** none.
+- [x] **TODO-12 (P1): Auth-gate `/`, `/ui`, `/metrics`** — Done: all routes now require the API token when `SMALLCLOUD_API_TOKEN` is set; `/healthz`, `/readyz`, and `/webhooks/github` (HMAC-verified) stay public. Bearer and HTTP Basic (token as password) both accepted so browsers can log into the UI and Prometheus can scrape `/metrics`. See ADR-004.
 - [ ] **TODO-13 (P3): `smallcloud open <app>`** — open the app's URL in a browser. Delight-scan item (~30min).
 - [ ] **TODO-14 (P3): `smallcloud costs`** — CLI spend summary. Delight-scan item (~30min); complements the EXP-G dashboard.
 - [ ] **TODO-15 (P3): `smallcloud.toml` JSON Schema + `config lint`** — editor validation + a lint subcommand. (~30min)

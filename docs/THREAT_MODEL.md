@@ -42,7 +42,7 @@ This document describes SmallCloud's security assets, trust boundaries, STRIDE t
 
 | Threat | Mitigation | Implementation |
 | --- | --- | --- |
-| Unauthorized control-plane API calls | Constant-time Bearer token verification (`subtle.ConstantTimeCompare`) on all `/v1/*` routes when `SMALLCLOUD_API_TOKEN` is set. | `Daemon.HandlerWithAuth` (`daemon/server.go`) |
+| Unauthorized control-plane API calls | Constant-time credential verification (`subtle.ConstantTimeCompare`) on all routes when `SMALLCLOUD_API_TOKEN` is set; only `/healthz`, `/readyz`, and the HMAC-verified `/webhooks/github` stay open. Accepts Bearer tokens or HTTP Basic auth (token as password) so browsers can reach `/`, `/ui`, and `/metrics`. | `Daemon.HandlerWithAuth`, `hasValidCredentials` (`daemon/server.go`) |
 | Forged inbound GitHub push webhooks | Mandatory `SMALLCLOUD_GITHUB_WEBHOOK_SECRET` check and HMAC-SHA256 verification (`X-Hub-Signature-256`) using `hmac.Equal`. | `Daemon.handleGitHubWebhook` (`daemon/server.go`), `VerifyGitHubSignature` (`daemon/gitops.go`) |
 | Forged outbound budget/alert webhooks | Outbound webhook payloads are signed with HMAC-SHA256 (`SMALLCLOUD_WEBHOOK_SECRET`) in the `X-SmallCloud-Signature-256` header. | `SignPayload`, `WebhookNotifier.Notify` (`daemon/webhook.go`), `cli/cli.go` |
 | Tampered or unauthenticated release artifacts | Release metadata (`OrgID`, `AppName`, `ReleaseID`, `ArchiveSHA256`, `SignedAt`) is signed and verified with HMAC-SHA256 (`sha256=<hex>`) using `hmac.Equal`. | `ReleaseAttestation`, `SignReleaseAttestation`, `VerifyReleaseAttestation` (`pkg/core/attestation.go`) |
@@ -91,6 +91,6 @@ This document describes SmallCloud's security assets, trust boundaries, STRIDE t
 
 ## 4. Residual Risks & Operational Guidance
 
-1. **TLS Termination & Token Configuration**: The daemon HTTP server in `cli/cli.go` listens over plain TCP/HTTP. Deploy Caddy (or an equivalent TLS-terminating reverse proxy) in front of the daemon for all non-loopback traffic, and always set `SMALLCLOUD_API_TOKEN`—when `SMALLCLOUD_API_TOKEN` is empty, `HandlerWithAuth` leaves `/v1/*` unauthenticated.
+1. **TLS Termination & Token Configuration**: The daemon HTTP server in `cli/cli.go` listens over plain TCP/HTTP. Deploy Caddy (or an equivalent TLS-terminating reverse proxy) in front of the daemon for all non-loopback traffic, and always set `SMALLCLOUD_API_TOKEN`—when `SMALLCLOUD_API_TOKEN` is empty, `HandlerWithAuth` leaves every route unauthenticated, including the operator UI and `/metrics`, which expose app names, budgets, spend, and halt state.
 2. **Host Docker Socket Privilege**: `DockerRuntime` (`daemon/runtime.go`) shells out to the host `docker` binary. Access to the Docker daemon socket is effectively root-equivalent on the host; run the control-plane daemon on a dedicated host or VM, restrict socket permissions, and do not run untrusted multi-tenant `docker build` workloads without rootless Docker or microVM isolation.
 3. **Rate-Limiter Keying Behind a Reverse Proxy**: `RateLimitMiddleware` (`daemon/middleware.go`) keys on `r.RemoteAddr`. When traffic arrives through a local Caddy reverse proxy, requests share the proxy's loopback address; enforce edge rate limiting in Caddy or size `SMALLCLOUD_RATE_LIMIT` accordingly.

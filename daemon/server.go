@@ -109,13 +109,13 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 	var handler http.Handler = mux
 	if token != "" {
 		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, "/v1/") {
-				auth := r.Header.Get("Authorization")
-				const prefix = "Bearer "
-				if !strings.HasPrefix(auth, prefix) || subtle.ConstantTimeCompare([]byte(auth[len(prefix):]), []byte(token)) != 1 {
-					writeHTTPError(w, http.StatusUnauthorized, "unauthorized")
-					return
-				}
+			if !isPublicRoute(r.URL.Path) && !hasValidCredentials(r, token) {
+				// Basic challenge lets browsers log into / and /ui natively;
+				// the cached credentials then also authorize the page's /v1
+				// fetches. Prometheus can scrape /metrics via basic_auth.
+				w.Header().Set("WWW-Authenticate", `Basic realm="smallcloud"`)
+				writeHTTPError(w, http.StatusUnauthorized, "unauthorized")
+				return
 			}
 			mux.ServeHTTP(w, r)
 		})
@@ -129,6 +129,30 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 	handler = SecurityHeadersMiddleware(handler)
 	handler = RequestIDMiddleware(handler)
 	return handler
+}
+
+// isPublicRoute reports routes reachable without credentials when
+// SMALLCLOUD_API_TOKEN is set: liveness/readiness probes and the GitHub
+// webhook, which authenticates via its own HMAC signature check.
+func isPublicRoute(path string) bool {
+	switch path {
+	case "/healthz", "/readyz", "/webhooks/github":
+		return true
+	}
+	return false
+}
+
+// hasValidCredentials accepts either a Bearer token or HTTP Basic
+// credentials whose password is the API token (username ignored).
+func hasValidCredentials(r *http.Request, token string) bool {
+	const prefix = "Bearer "
+	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, prefix) {
+		return subtle.ConstantTimeCompare([]byte(auth[len(prefix):]), []byte(token)) == 1
+	}
+	if _, password, ok := r.BasicAuth(); ok {
+		return subtle.ConstantTimeCompare([]byte(password), []byte(token)) == 1
+	}
+	return false
 }
 
 func maxInFlightRequests() int {

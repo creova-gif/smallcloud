@@ -123,6 +123,14 @@ curl -fsS http://127.0.0.1:7420/healthz
 curl -fsS http://127.0.0.1:7420/readyz
 ```
 
+When `SMALLCLOUD_API_TOKEN` is set, every route except `/healthz`, `/readyz`, and `/webhooks/github` requires credentials. Open the operator UI in a browser and enter any username with the API token as the password when prompted, or pass a Bearer header:
+
+```bash
+curl -fsS -H "Authorization: Bearer $SMALLCLOUD_API_TOKEN" http://127.0.0.1:7420/metrics
+```
+
+For Prometheus, configure `basic_auth` (token as password) or `bearer_token` on the scrape job.
+
 ## 6. Disaster Recovery (DR) Runbook
 
 ### Verify Latest Local WAL Snapshot

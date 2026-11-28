@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -133,15 +134,63 @@ func TestHandlerWithAuth(t *testing.T) {
 		wantStatus int
 	}{
 		{
-			name:       "root ui open without token",
+			name:       "root ui gated without token",
 			method:     http.MethodGet,
 			path:       "/",
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:       "root ui bearer token",
+			method:     http.MethodGet,
+			path:       "/",
+			authHeader: "Bearer top-secret",
 			wantStatus: http.StatusOK,
 		},
 		{
-			name:       "ui route open without token",
+			name:       "root ui basic auth token",
+			method:     http.MethodGet,
+			path:       "/",
+			authHeader: "Basic " + base64.StdEncoding.EncodeToString([]byte("operator:top-secret")),
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "root ui basic auth wrong password",
+			method:     http.MethodGet,
+			path:       "/",
+			authHeader: "Basic " + base64.StdEncoding.EncodeToString([]byte("operator:wrong-token")),
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:       "ui route gated without token",
 			method:     http.MethodGet,
 			path:       "/ui",
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:       "ui route bearer token",
+			method:     http.MethodGet,
+			path:       "/ui",
+			authHeader: "Bearer top-secret",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "metrics gated without token",
+			method:     http.MethodGet,
+			path:       "/metrics",
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:       "metrics bearer token",
+			method:     http.MethodGet,
+			path:       "/metrics",
+			authHeader: "Bearer top-secret",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "metrics basic auth token",
+			method:     http.MethodGet,
+			path:       "/metrics",
+			authHeader: "Basic " + base64.StdEncoding.EncodeToString([]byte("scraper:top-secret")),
 			wantStatus: http.StatusOK,
 		},
 		{
@@ -149,6 +198,18 @@ func TestHandlerWithAuth(t *testing.T) {
 			method:     http.MethodGet,
 			path:       "/healthz",
 			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "readyz open without token",
+			method:     http.MethodGet,
+			path:       "/readyz",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "github webhook route not bearer gated",
+			method:     http.MethodPost,
+			path:       "/webhooks/github",
+			wantStatus: http.StatusServiceUnavailable,
 		},
 		{
 			name:       "v1 events missing header",
@@ -377,6 +438,7 @@ func TestMetricsEndpoint(t *testing.T) {
 	h := d.HandlerWithAuth("secret")
 
 	emptyReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	emptyReq.Header.Set("Authorization", "Bearer secret")
 	emptyRec := httptest.NewRecorder()
 	h.ServeHTTP(emptyRec, emptyReq)
 	if emptyRec.Code != http.StatusOK {
@@ -438,10 +500,11 @@ func TestMetricsEndpoint(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	req.Header.Set("Authorization", "Bearer secret")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected status 200 without auth, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected status 200 with bearer auth, got %d: %s", rec.Code, rec.Body.String())
 	}
 	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/plain; version=0.0.4") {
 		t.Fatalf("unexpected Content-Type: %q", ct)
@@ -481,6 +544,7 @@ func TestMetricsEndpoint(t *testing.T) {
 	}
 
 	afterReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	afterReq.Header.Set("Authorization", "Bearer secret")
 	afterRec := httptest.NewRecorder()
 	h.ServeHTTP(afterRec, afterReq)
 	if afterRec.Code != http.StatusOK {
@@ -1612,6 +1676,7 @@ func TestServerMiddlewareHeadersRequestIDAndMetrics(t *testing.T) {
 	}
 
 	metricsReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	metricsReq.Header.Set("Authorization", "Bearer secret-token")
 	metricsRec := httptest.NewRecorder()
 	h.ServeHTTP(metricsRec, metricsReq)
 	if metricsRec.Code != http.StatusOK {

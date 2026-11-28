@@ -156,7 +156,7 @@ LOG_LEVEL = "info"
 | Variable | Description |
 | :--- | :--- |
 | `SMALLCLOUD_DAEMON_URL` | Base URL of a running `smallcloud serve` daemon (e.g., `http://127.0.0.1:7420`) so CLI commands talk to the daemon over HTTP instead of local state files. |
-| `SMALLCLOUD_API_TOKEN` | Require `Authorization: Bearer <token>` on `/v1/*` HTTP endpoints (`/healthz` stays open) and attach the token from the CLI when `SMALLCLOUD_DAEMON_URL` is set. |
+| `SMALLCLOUD_API_TOKEN` | Require auth on all HTTP endpoints (`/healthz`, `/readyz`, and the HMAC-verified `/webhooks/github` stay open). Accepts `Authorization: Bearer <token>` or HTTP Basic auth with the token as the password — the browser prompt covers the Web UI, and Prometheus can scrape `/metrics` via `basic_auth`. The CLI attaches the token when `SMALLCLOUD_DAEMON_URL` is set. |
 | `SMALLCLOUD_CADDY_ADMIN_URL` | Caddy Admin API URL used when syncing live Blue/Green routes. |
 | `SMALLCLOUD_RUNTIME` | Container/process runtime backend selection for `smallcloud` deployments (e.g., `dockerfile`). |
 | `SMALLCLOUD_WEBHOOK_URL` | Target HTTP endpoint for signed budget/alert webhook deliveries. |

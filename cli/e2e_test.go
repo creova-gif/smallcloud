@@ -26,7 +26,12 @@ func TestEndToEndFullProductLifecycle(t *testing.T) {
 	client1 := NewDaemonClient(srv1.URL, token)
 
 	for _, endpoint := range []string{"/healthz", "/readyz", "/metrics", "/ui"} {
-		resp, err := srv1.Client().Get(srv1.URL + endpoint)
+		req, err := http.NewRequest(http.MethodGet, srv1.URL+endpoint, nil)
+		if err != nil {
+			t.Fatalf("GET %s request build failed: %v", endpoint, err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := srv1.Client().Do(req)
 		if err != nil {
 			t.Fatalf("GET %s failed: %v", endpoint, err)
 		}
