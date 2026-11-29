@@ -516,6 +516,9 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 	// minutes on a large fleet and must not block the listener.
 	go d.ReconcileContainers(context.Background())
 	go d.ReconcileReplicas()
+	if d.CloudLinkState() != nil {
+		go d.StartTunnel(ctx)
+	}
 
 	// Daemon-owned metering: runtime-hours aggregation is the spend signal
 	// — caller-supplied delta_usd is only a manual adjustment (EXP-G).
@@ -641,7 +644,7 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 
 func Run(args []string, stateDir string, stdout io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: smallcloud <init|doctor|package|deploy|rollback|status|budget|org-quota|meter|rollover|list|destroy|events|logs|canary|canary-reconcile|previews|preview-delete|bind|unbind|bindings|drill|token|prune|verify-snapshot|backup|restore-bundle|nodes|serve|open|costs|config|completion|version|eval> [args]")
+		return errors.New("usage: smallcloud <init|doctor|package|deploy|rollback|status|budget|org-quota|meter|rollover|list|destroy|events|logs|canary|canary-reconcile|previews|preview-delete|bind|unbind|bindings|drill|token|cloud|prune|verify-snapshot|backup|restore-bundle|nodes|serve|open|costs|config|completion|version|eval> [args]")
 	}
 
 	cmd := args[0]
@@ -904,6 +907,41 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 		}
 		stage("done")
 		return writeJSON(stdout, map[string]any{"deleted": pid})
+
+	case "cloud":
+		// smallcloud cloud link <cp-url> <code> [label]
+		// smallcloud cloud unlink | cloud status
+		if len(args) < 2 {
+			return errors.New("usage: smallcloud cloud link <cp-url> <code> [label] | unlink | status")
+		}
+		switch args[1] {
+		case "link":
+			if len(args) < 4 {
+				return errors.New("usage: smallcloud cloud link <cp-url> <code> [label]")
+			}
+			label := ""
+			if len(args) > 4 {
+				label = args[4]
+			}
+			link, err := d.CloudRegister(context.Background(), args[2], args[3], label)
+			if err != nil {
+				return err
+			}
+			if err := d.SaveState(statePath); err != nil {
+				return err
+			}
+			return writeJSON(stdout, map[string]any{"linked": true, "daemon_id": link.DaemonID, "cp_url": link.CPURL})
+		case "unlink":
+			d.CloudUnlink()
+			if err := d.SaveState(statePath); err != nil {
+				return err
+			}
+			return writeJSON(stdout, map[string]any{"linked": false})
+		case "status":
+			link := d.CloudLinkState()
+			return writeJSON(stdout, map[string]any{"link": link})
+		}
+		return fmt.Errorf("unknown cloud subcommand %q", args[1])
 
 	case "token":
 		// smallcloud token create <label> [org_scope] [app_scope]

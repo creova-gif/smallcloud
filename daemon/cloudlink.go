@@ -1,0 +1,240 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"time"
+)
+
+// CloudLink is the daemon's registration into the control plane — a
+// pairing-code exchange produces the sc_cp_* credential, then the tunnel
+// client long-polls for relayed work (hosted-control-plane.md §2).
+type CloudLink struct {
+	CPURL    string `json:"cp_url"`
+	DaemonID string `json:"daemon_id"`
+	Secret   string `json:"secret"` // daemon-side only; CP stores only the hash
+	LinkedAt string `json:"linked_at"`
+}
+
+// cpTask mirrors cp.TunnelTask without importing the cp package (the
+// daemon must not depend on the control plane).
+type cpTask struct {
+	ID      string            `json:"id"`
+	Method  string            `json:"method"`
+	Path    string            `json:"path"`
+	Headers map[string]string `json:"headers"`
+	Body    []byte            `json:"body"`
+}
+
+type cpResult struct {
+	ID      string            `json:"id"`
+	Status  int               `json:"status"`
+	Headers map[string]string `json:"headers"`
+	Body    []byte            `json:"body"`
+	Error   string            `json:"error,omitempty"`
+}
+
+// CloudRegister exchanges a one-time pairing code for a link credential.
+func (d *Daemon) CloudRegister(ctx context.Context, cpURL, code, label string) (*CloudLink, error) {
+	cpURL = strings.TrimRight(strings.TrimSpace(cpURL), "/")
+	if cpURL == "" || strings.TrimSpace(code) == "" {
+		return nil, errors.New("cp_url and pairing code are required")
+	}
+	body, _ := json.Marshal(map[string]string{"code": code, "label": label})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cpURL+"/v1/daemons/register", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("register with control plane: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return nil, fmt.Errorf("register failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	var out struct {
+		Daemon struct {
+			ID string `json:"id"`
+		} `json:"daemon"`
+		Secret string `json:"secret"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.Secret == "" {
+		return nil, fmt.Errorf("bad register response: %v", err)
+	}
+	link := &CloudLink{CPURL: cpURL, DaemonID: out.Daemon.ID, Secret: out.Secret,
+		LinkedAt: time.Now().UTC().Format(time.RFC3339)}
+	d.cloudMu.Lock()
+	d.cloudLink = link
+	d.cloudMu.Unlock()
+	d.persistNow()
+	d.audit.Record(AuditEvent{Type: "cloud_linked", Detail: "daemon_id=" + link.DaemonID})
+	return link, nil
+}
+
+// CloudUnlink forgets the link and stops the tunnel loop.
+func (d *Daemon) CloudUnlink() {
+	d.cloudMu.Lock()
+	d.cloudLink = nil
+	d.cloudMu.Unlock()
+	d.StopTunnel()
+	d.persistNow()
+	d.audit.Record(AuditEvent{Type: "cloud_unlinked"})
+}
+
+// CloudLinkState reports link status for `cloud status`.
+func (d *Daemon) CloudLinkState() *CloudLink {
+	d.cloudMu.Lock()
+	defer d.cloudMu.Unlock()
+	return d.cloudLink
+}
+
+// StartTunnel runs the long-poll relay loop in the background. Idempotent
+// — a second call while running is a no-op.
+func (d *Daemon) StartTunnel(ctx context.Context) {
+	if !d.tunnelRunning.CompareAndSwap(false, true) {
+		return
+	}
+	go d.tunnelLoop(ctx)
+}
+
+// StopTunnel cancels the running tunnel loop (poll waits out its interval).
+func (d *Daemon) StopTunnel() {
+	if cancel := d.tunnelCancel.Swap(nil); cancel != nil {
+		(*cancel)()
+	}
+	d.tunnelRunning.Store(false)
+}
+
+func (d *Daemon) tunnelLoop(ctx context.Context) {
+	defer d.tunnelRunning.Store(false)
+	d.cloudMu.Lock()
+	link := d.cloudLink
+	d.cloudMu.Unlock()
+	if link == nil {
+		return
+	}
+	inner, cancel := context.WithCancel(ctx)
+	defer cancel()
+	d.tunnelCancel.Store(&cancel)
+	defer d.tunnelCancel.CompareAndSwap(&cancel, nil)
+
+	client := &http.Client{Timeout: 40 * time.Second}
+	handler := d.Handler()
+	backoff := time.Second
+
+	for {
+		if inner.Err() != nil {
+			return
+		}
+		d.cloudMu.Lock()
+		cur := d.cloudLink
+		d.cloudMu.Unlock()
+		if cur == nil {
+			return // unlinked mid-run
+		}
+
+		task, err := pollTask(inner, client, cur)
+		if err != nil {
+			if inner.Err() != nil {
+				return
+			}
+			d.audit.Record(AuditEvent{Type: "tunnel_error", Detail: err.Error()})
+			select {
+			case <-inner.Done():
+				return
+			case <-time.After(backoff):
+			}
+			if backoff < 30*time.Second {
+				backoff *= 2
+			}
+			continue
+		}
+		backoff = time.Second
+		if task == nil {
+			continue // long-poll timeout — poll again
+		}
+		res := d.executeTask(handler, task)
+		if err := postResult(inner, client, cur, res); err != nil && inner.Err() == nil {
+			d.audit.Record(AuditEvent{Type: "tunnel_error",
+				Detail: "respond " + task.ID + ": " + err.Error()})
+		}
+	}
+}
+
+func pollTask(ctx context.Context, client *http.Client, link *CloudLink) (*cpTask, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		link.CPURL+"/v1/tunnel/poll?wait_ms=25000", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+link.DaemonID+":"+link.Secret)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNoContent {
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("poll status %d", resp.StatusCode)
+	}
+	var task cpTask
+	if err := json.NewDecoder(resp.Body).Decode(&task); err != nil {
+		return nil, err
+	}
+	return &task, nil
+}
+
+// executeTask runs the relayed request through the daemon's own handler —
+// the daemon sees an ordinary local request; scope enforcement inside the
+// handler applies to the CP-minted token the task may carry.
+func (d *Daemon) executeTask(handler http.Handler, task *cpTask) cpResult {
+	res := cpResult{ID: task.ID, Headers: map[string]string{}}
+	req, err := http.NewRequest(task.Method, task.Path, bytes.NewReader(task.Body))
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	for k, v := range task.Headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	res.Status = rec.Code
+	for k := range rec.Header() {
+		res.Headers[k] = rec.Header().Get(k)
+	}
+	res.Body = rec.Body.Bytes()
+	return res
+}
+
+func postResult(ctx context.Context, client *http.Client, link *CloudLink, res cpResult) error {
+	body, _ := json.Marshal(res)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		link.CPURL+"/v1/tunnel/respond", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+link.DaemonID+":"+link.Secret)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("respond status %d", resp.StatusCode)
+	}
+	return nil
+}

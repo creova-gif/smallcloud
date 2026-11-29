@@ -67,6 +67,7 @@ type DaemonState struct {
 	WorkerNodes []WorkerNode                 `json:"worker_nodes,omitempty"`
 	Bindings    map[string]RepoBinding       `json:"bindings,omitempty"`
 	Tokens      map[string]TokenRecord       `json:"tokens,omitempty"`
+	CloudLink   *CloudLink                   `json:"cloud_link,omitempty"`
 }
 
 type DeploymentResult struct {
@@ -113,6 +114,10 @@ type Daemon struct {
 	litestream    atomic.Pointer[LitestreamSupervisor]
 	tokensMu      sync.RWMutex
 	tokens        map[string]TokenRecord
+	cloudMu       sync.Mutex
+	cloudLink     *CloudLink
+	tunnelRunning atomic.Bool
+	tunnelCancel  atomic.Pointer[context.CancelFunc]
 }
 
 // SetStateDir binds the daemon's state dir: where state.json, the builds
@@ -1361,6 +1366,9 @@ func (d *Daemon) LoadState(path string) error {
 		d.tokens[k] = v
 	}
 	d.tokensMu.Unlock()
+	d.cloudMu.Lock()
+	d.cloudLink = st.CloudLink
+	d.cloudMu.Unlock()
 	d.bindingsMu.Lock()
 	d.bindings = make(map[string]RepoBinding, len(st.Bindings))
 	for k, v := range st.Bindings {
@@ -1431,6 +1439,7 @@ func (d *Daemon) SaveState(path string) error {
 		WorkerNodes: d.WorkerPool().ListNodes(),
 		Bindings:    bindingsCopy,
 		Tokens:      tokensCopy,
+		CloudLink:   d.cloudLink,
 	}
 
 	data, err := json.MarshalIndent(st, "", "  ")
