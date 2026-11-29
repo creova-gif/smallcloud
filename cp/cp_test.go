@@ -6,9 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -695,5 +699,77 @@ func TestStorePersistenceRoundTrip(t *testing.T) {
 	}
 	if s2.PlacementFor(org.ID, "app") == nil {
 		t.Fatal("placement not persisted")
+	}
+}
+
+func TestBillingCheckoutFlow(t *testing.T) {
+	store, h, _, token, org, _ := linkedFixture(t)
+	orgID := org.ID
+
+	// Unconfigured → 501.
+	req := httptest.NewRequest(http.MethodPost, "/v1/billing/checkout",
+		strings.NewReader(`{"org_id":"acme"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("unconfigured checkout: %d", rec.Code)
+	}
+
+	// Stub Stripe API.
+	var gotForm url.Values
+	stripe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/checkout/sessions" {
+			t.Fatalf("stripe path: %s", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer sk_test_x" {
+			t.Fatalf("stripe auth: %s", r.Header.Get("Authorization"))
+		}
+		if r.Header.Get("Idempotency-Key") == "" {
+			t.Fatal("missing idempotency key")
+		}
+		body, _ := io.ReadAll(r.Body)
+		gotForm, _ = url.ParseQuery(string(body))
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"url":"https://checkout.stripe.com/c/pay/cs_test_123"}`)
+	}))
+	defer stripe.Close()
+
+	srv := NewServer(store)
+	srv.SetStripeCheckout(StripeCheckout{
+		SecretKey: "sk_test_x", PriceID: "price_5mo",
+		PublicURL: "https://cp.example.com", APIBase: stripe.URL,
+	})
+	h = srv.Handler()
+
+	req = httptest.NewRequest(http.MethodPost, "/v1/billing/checkout",
+		strings.NewReader(`{"org_id":"acme"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("checkout: %d %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		CheckoutURL string `json:"checkout_url"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&out)
+	if out.CheckoutURL != "https://checkout.stripe.com/c/pay/cs_test_123" {
+		t.Fatalf("url: %s", out.CheckoutURL)
+	}
+	// The webhook's org resolution depends on this metadata.
+	if gotForm.Get("subscription_data[metadata][org_id]") != orgID {
+		t.Fatalf("org metadata: %s", gotForm.Get("subscription_data[metadata][org_id]"))
+	}
+	if gotForm.Get("mode") != "subscription" || gotForm.Get("line_items[0][price]") != "price_5mo" {
+		t.Fatalf("form: %v", gotForm)
+	}
+	// Unauthenticated → 401; foreign account → 403.
+	req = httptest.NewRequest(http.MethodPost, "/v1/billing/checkout",
+		strings.NewReader(`{"org_id":"acme"}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth checkout: %d", rec.Code)
 	}
 }

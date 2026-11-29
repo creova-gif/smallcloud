@@ -106,6 +106,14 @@ function show(p){
   document.querySelectorAll('nav a').forEach(e=>e.classList.toggle('active', e.dataset.p===p));
   document.getElementById('p-'+p).classList.add('active');
 }
+async function subscribe(org){
+  const r = await fetch('/v1/billing/checkout',{method:'POST',
+    headers:{Authorization:'Bearer '+T.get(),'Content-Type':'application/json'},
+    body:JSON.stringify({org_id:org})});
+  if(r.status===401){ logout(); return; }
+  if(!r.ok){ alert('Checkout unavailable: '+await r.text()); return; }
+  const j = await r.json(); location.href = j.checkout_url;
+}
 function esc(s){ return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 function pill(s){
   const m={active:'healthy',trialing:'warn',running:'healthy',online:'healthy',worker:'healthy',byo:'off',
@@ -146,9 +154,12 @@ async function render(){
       try{ sub=(await api('/v1/subscription?org_id='+encodeURIComponent(o.name))).subscription; }catch(e){}
       try{ meter=(await api('/v1/metering?org_id='+encodeURIComponent(o.name))).metering||[]; }catch(e){}
       const tot = meter.reduce((a,m)=>a+m.delta_usd,0);
+      const subAction = (!sub || sub.status==='canceled' || sub.status==='unpaid')
+        ? `<button onclick="subscribe('${esc(o.name)}')">Subscribe — $5/app/mo</button>` : '';
       bgh.push(`<div class="card"><div class="row"><h3>${esc(o.name)}</h3>${pill(sub?sub.status:'no subscription')}</div>
         <div class="row" style="margin-top:8px"><span class="mono">$${tot.toFixed(4)} metered</span>
-        <span class="mono" style="color:var(--ink-secondary)">${meter.length} entries</span></div></div>`);
+        <span class="mono" style="color:var(--ink-secondary)">${meter.length} entries</span></div>
+        ${subAction}</div>`);
     }
     document.getElementById('bg-list').innerHTML = bgh.join('') || '<div class="empty">No billing state.</div>';
     // infra page

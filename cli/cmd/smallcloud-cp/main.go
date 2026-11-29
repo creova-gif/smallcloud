@@ -6,6 +6,8 @@
 //	SMALLCLOUD_CP_ADDR        listen address (default 127.0.0.1:9100)
 //	SMALLCLOUD_CP_STATE       state file path (default ~/.smallcloud-cp/state.json)
 //	SMALLCLOUD_STRIPE_WEBHOOK_SECRET  whsec_ for /v1/webhooks/stripe
+//	STRIPE_SECRET_KEY / STRIPE_PRICE_ID   subscription checkout (POST /v1/billing/checkout)
+//	SMALLCLOUD_CP_PUBLIC_URL  base URL for checkout redirects (default http://addr)
 //	SMALLCLOUD_HOSTED_COMPUTE "true" flips the THREAT_MODEL §4.2 hosted gate —
 //	                        only set once compute isolation actually exists
 //	SMALLCLOUD_TLS_CERT / SMALLCLOUD_TLS_KEY  serve TLS (pair, or neither)
@@ -49,6 +51,14 @@ func run() int {
 	srv := cp.NewServer(cp.NewStore(statePath))
 	if secret := strings.TrimSpace(os.Getenv("SMALLCLOUD_STRIPE_WEBHOOK_SECRET")); secret != "" {
 		srv.SetStripeSecret(secret)
+	}
+	if key := strings.TrimSpace(os.Getenv("STRIPE_SECRET_KEY")); key != "" {
+		price := strings.TrimSpace(os.Getenv("STRIPE_PRICE_ID"))
+		pub := strings.TrimSpace(os.Getenv("SMALLCLOUD_CP_PUBLIC_URL"))
+		if pub == "" {
+			pub = "http://" + addr
+		}
+		srv.SetStripeCheckout(cp.StripeCheckout{SecretKey: key, PriceID: price, PublicURL: pub})
 	}
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("SMALLCLOUD_HOSTED_COMPUTE")), "true") {
 		srv.SetHostedEnabled(true)

@@ -18,9 +18,10 @@ const (
 
 // Server is the control-plane HTTP surface.
 type Server struct {
-	store         *Store
-	stripeSecret  string // whsec_ endpoint secret for /v1/webhooks/stripe
-	hostedEnabled bool   // §4.2 gate: hosted compute sells only behind compute isolation
+	store          *Store
+	stripeSecret   string          // whsec_ endpoint secret for /v1/webhooks/stripe
+	stripeCheckout *StripeCheckout // subscription-creation config
+	hostedEnabled  bool            // §4.2 gate: hosted compute sells only behind compute isolation
 }
 
 func NewServer(store *Store) *Server { return &Server{store: store} }
@@ -78,6 +79,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /console", s.handleConsole)
 	mux.HandleFunc("GET /console/", s.handleConsole)
 	mux.HandleFunc("GET /v1/orgs", s.handleListOrgs)
+	mux.HandleFunc("POST /v1/billing/checkout", s.handleBillingCheckout)
 	return mux
 }
 
