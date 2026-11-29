@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SmallCloud Console</title>
+<style>
+:root{
+  --cloud:#EEF4EA; --mist:#D7E2D3; --sage:#81978C; --ink:#1A2420;
+  --ink-secondary:#5A6B60; --forest:#12251F; --pine:#1B332A;
+  --mint:#B7F3AC; --mint-deep:#3E7C4F; --evergreen:#26543B;
+  --azure-deep:#11698A; --amber-deep:#8A5410; --red-deep:#B3261E;
+  --tint-healthy:#E4F2DC; --tint-warn:#FFF3E0; --tint-fail:#FBEAEA;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"Space Grotesk","Inter",system-ui,sans-serif;background:var(--cloud);color:var(--ink);display:flex;min-height:100vh}
+aside{width:220px;background:var(--forest);color:#E9F3E4;padding:28px 0;flex-shrink:0;display:flex;flex-direction:column}
+aside h1{font-family:"Space Grotesk",sans-serif;font-size:19px;font-weight:600;padding:0 24px 24px;letter-spacing:.02em}
+aside h1 span{color:var(--mint)}
+nav a{display:block;padding:11px 24px;color:#A9BFAE;text-decoration:none;font-size:14px;border-left:3px solid transparent}
+nav a.active,nav a:hover{color:var(--mint);border-left-color:var(--mint);background:var(--pine)}
+main{flex:1;padding:32px 40px;max-width:1100px}
+.page{display:none}.page.active{display:block}
+h2{font-size:22px;font-weight:600;margin-bottom:6px}
+.sub{color:var(--ink-secondary);font-size:13px;margin-bottom:24px}
+.card{background:#fff;border:1px solid var(--mist);border-radius:10px;padding:20px 22px;margin-bottom:14px}
+.card h3{font-size:14px;font-weight:600;margin-bottom:4px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.mono{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:12.5px}
+.pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:11.5px;font-weight:600}
+.pill.healthy{background:var(--tint-healthy);color:var(--mint-deep)}
+.pill.warn{background:var(--tint-warn);color:var(--amber-deep)}
+.pill.fail{background:var(--tint-fail);color:var(--red-deep)}
+.pill.off{background:var(--cloud);color:var(--sage)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;padding:8px 10px;color:var(--ink-secondary);font-weight:600;font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;border-bottom:1px solid var(--mist)}
+td{padding:9px 10px;border-bottom:1px solid var(--cloud)}
+.stat{font-size:26px;font-weight:600;font-family:"Space Grotesk",sans-serif}
+.statlabel{font-size:11.5px;color:var(--ink-secondary);text-transform:uppercase;letter-spacing:.05em}
+#login{max-width:420px;margin:14vh auto;background:#fff;border:1px solid var(--mist);border-radius:12px;padding:36px}
+#login input{width:100%;padding:10px 12px;border:1px solid var(--mist);border-radius:8px;font-family:"JetBrains Mono",monospace;font-size:13px;margin:14px 0}
+#login button{width:100%;padding:11px;border:0;border-radius:8px;background:var(--evergreen);color:#fff;font-weight:600;font-size:14px;cursor:pointer}
+#login button:hover{background:var(--mint-deep)}
+.err{color:var(--red-deep);font-size:12.5px;margin-top:8px}
+.row{display:flex;justify-content:space-between;align-items:center}
+.empty{color:var(--sage);font-size:13px;padding:24px;text-align:center}
+</style>
+</head>
+<body>
+<div id="login">
+  <h1 style="font-size:20px">Small<span style="color:var(--mint-deep)">Cloud</span> Console</h1>
+  <p class="sub" style="margin:10px 0 0">Paste your <span class="mono">sc_acct_*</span> account token.</p>
+  <input id="token" placeholder="sc_acct_…" autocomplete="off">
+  <button onclick="saveToken()">Open console</button>
+  <div class="err" id="loginerr"></div>
+</div>
+<div id="app" style="display:none;flex:1;min-height:100vh;display:none">
+<aside>
+  <h1>Small<span>Cloud</span></h1>
+  <nav>
+    <a href="#" data-p="overview" class="active" onclick="show('overview');return false">Overview</a>
+    <a href="#" data-p="deploy" onclick="show('deploy');return false">Deployment</a>
+    <a href="#" data-p="budget" onclick="show('budget');return false">Budget</a>
+    <a href="#" data-p="infra" onclick="show('infra');return false">Infrastructure</a>
+  </nav>
+  <div style="margin-top:auto;padding:0 24px;font-size:11.5px;color:var(--sage)">
+    <a href="#" onclick="logout();return false" style="color:var(--sage)">sign out</a>
+  </div>
+</aside>
+<main>
+  <div class="page active" id="p-overview">
+    <h2>Overview</h2><div class="sub">Orgs, linked daemons, and current spend.</div>
+    <div class="grid" id="ov-stats"></div>
+    <div id="ov-orgs" style="margin-top:18px"></div>
+  </div>
+  <div class="page" id="p-deploy">
+    <h2>Deployment</h2><div class="sub">Last deploy placement per app.</div>
+    <div id="dp-list"></div>
+  </div>
+  <div class="page" id="p-budget">
+    <h2>Budget</h2><div class="sub">Subscriptions and metered spend by org.</div>
+    <div id="bg-list"></div>
+  </div>
+  <div class="page" id="p-infra">
+    <h2>Infrastructure</h2><div class="sub">Linked daemons and liveness.</div>
+    <div id="if-list"></div>
+  </div>
+</main>
+</div>
+<script>
+const T = { get(){ return localStorage.getItem('sc_token')||'' } };
+async function api(path){
+  const r = await fetch(path, {headers:{Authorization:'Bearer '+T.get()}});
+  if(r.status===401){ logout(); throw new Error('unauthorized'); }
+  if(!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+function saveToken(){
+  const v = document.getElementById('token').value.trim();
+  if(!v.startsWith('sc_acct_')){ document.getElementById('loginerr').textContent='Expected an sc_acct_* token'; return; }
+  localStorage.setItem('sc_token', v); boot();
+}
+function logout(){ localStorage.removeItem('sc_token'); location.reload(); }
+function show(p){
+  document.querySelectorAll('.page').forEach(e=>e.classList.remove('active'));
+  document.querySelectorAll('nav a').forEach(e=>e.classList.toggle('active', e.dataset.p===p));
+  document.getElementById('p-'+p).classList.add('active');
+}
+function esc(s){ return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function pill(s){
+  const m={active:'healthy',trialing:'warn',running:'healthy',online:'healthy',worker:'healthy',byo:'off',
+    past_due:'warn',incomplete:'warn',canceled:'fail',unpaid:'fail',stopped:'off',offline:'off'};
+  return `<span class="pill ${m[s]||'off'}">${esc(s||'—')}</span>`;
+}
+function liveClass(ts){
+  if(!ts) return 'offline';
+  const age = Date.now()-new Date(ts).getTime();
+  return age < 90e3 ? 'online' : 'offline';
+}
+let ORGS=[];
+async function render(){
+  try{
+    const [orgs,daemons] = await Promise.all([api('/v1/orgs'),api('/v1/daemons')]);
+    ORGS = orgs.orgs||[];
+    const ds = (daemons.daemons||[]);
+    document.getElementById('ov-stats').innerHTML =
+      `<div class="card"><div class="stat">${ORGS.length}</div><div class="statlabel">orgs</div></div>`+
+      `<div class="card"><div class="stat">${ds.length}</div><div class="statlabel">daemons</div></div>`+
+      `<div class="card"><div class="stat">${ds.filter(d=>liveClass(d.last_seen_at)==='online').length}</div><div class="statlabel">online</div></div>`;
+    document.getElementById('ov-orgs').innerHTML = ORGS.map(o=>{
+      const d = ds.find(x=>x.org_id===o.id);
+      return `<div class="card"><div class="row"><h3>${esc(o.name)}</h3><div>${pill(o.compute)} ${d?pill(liveClass(d.last_seen_at)):'<span class="pill off">unlinked</span>'}</div></div>
+        <div class="mono" style="color:var(--ink-secondary);margin-top:6px">${esc(o.id)}${d?' · '+esc(d.role||'byo')+' · '+(d.label||''):''}</div></div>`;
+    }).join('') || '<div class="empty">No orgs yet — create one via the API.</div>';
+    // deployment page
+    const dph = [];
+    for(const o of ORGS){
+      let p=null; try{ p=(await api('/v1/placement?org_id='+encodeURIComponent(o.name)+'&app_name=')).placement; }catch(e){}
+      dph.push(`<div class="card"><h3>${esc(o.name)}</h3><div class="mono" style="color:var(--ink-secondary)">${o.compute}${p?' · '+esc(p.daemon_id)+' · '+esc(p.release_id):' · no deploys yet'}</div></div>`);
+    }
+    document.getElementById('dp-list').innerHTML = dph.join('') || '<div class="empty">No deployments.</div>';
+    // budget page
+    const bgh = [];
+    for(const o of ORGS){
+      let sub=null,meter=[];
+      try{ sub=(await api('/v1/subscription?org_id='+encodeURIComponent(o.name))).subscription; }catch(e){}
+      try{ meter=(await api('/v1/metering?org_id='+encodeURIComponent(o.name))).metering||[]; }catch(e){}
+      const tot = meter.reduce((a,m)=>a+m.delta_usd,0);
+      bgh.push(`<div class="card"><div class="row"><h3>${esc(o.name)}</h3>${pill(sub?sub.status:'no subscription')}</div>
+        <div class="row" style="margin-top:8px"><span class="mono">$${tot.toFixed(4)} metered</span>
+        <span class="mono" style="color:var(--ink-secondary)">${meter.length} entries</span></div></div>`);
+    }
+    document.getElementById('bg-list').innerHTML = bgh.join('') || '<div class="empty">No billing state.</div>';
+    // infra page
+    document.getElementById('if-list').innerHTML = `<div class="card"><table><tr><th>daemon</th><th>role</th><th>label</th><th>last seen</th><th>state</th></tr>`+
+      ds.map(d=>`<tr><td class="mono">${esc(d.id)}</td><td>${esc(d.role)}</td><td>${esc(d.label||'')}</td>
+        <td class="mono">${esc((d.last_seen_at||'').slice(0,19))}</td><td>${pill(liveClass(d.last_seen_at))}</td></tr>`).join('')+
+      `</table></div>`;
+  }catch(e){ console.error(e); }
+}
+async function boot(){
+  if(!T.get()) return;
+  document.getElementById('login').style.display='none';
+  const app=document.getElementById('app'); app.style.display='flex';
+  await render(); setInterval(render, 15000);
+}
+boot();
+</script>
+</body>
+</html>

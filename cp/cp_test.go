@@ -596,3 +596,48 @@ func TestWorkerLinkEndpoint(t *testing.T) {
 		t.Fatalf("expected 403, got %d", rec.Code)
 	}
 }
+
+func TestConsoleAndOrgsSurface(t *testing.T) {
+	store, h, _, token, _, _ := linkedFixture(t)
+
+	// Console serves HTML unauthenticated (it auths via token in JS).
+	req := httptest.NewRequest(http.MethodGet, "/console", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("SmallCloud")) {
+		t.Fatalf("console: %d", rec.Code)
+	}
+
+	// Orgs list is account-authed and scoped.
+	req = httptest.NewRequest(http.MethodGet, "/v1/orgs", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("orgs unauth: %d", rec.Code)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/v1/orgs", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("orgs: %d", rec.Code)
+	}
+	var out struct {
+		Orgs []Org `json:"orgs"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&out)
+	if len(out.Orgs) != 1 || out.Orgs[0].Name != "acme" {
+		t.Fatalf("orgs: %+v", out.Orgs)
+	}
+
+	// Other account sees nothing.
+	_, otherTok := store.CreateAccount("other@x.io")
+	req = httptest.NewRequest(http.MethodGet, "/v1/orgs", nil)
+	req.Header.Set("Authorization", "Bearer "+otherTok)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	_ = json.NewDecoder(rec.Body).Decode(&out)
+	if len(out.Orgs) != 0 {
+		t.Fatalf("cross-account leak: %+v", out.Orgs)
+	}
+}

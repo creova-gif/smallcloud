@@ -74,6 +74,10 @@ func (s *Server) Handler() http.Handler {
 	// CP-3: hosted worker provisioning + placement surface.
 	mux.HandleFunc("POST /v1/orgs/{id}/worker-link", s.handleWorkerLink)
 	mux.HandleFunc("GET /v1/placement", s.handlePlacement)
+	// CP-4: console + its orgs feed.
+	mux.HandleFunc("GET /console", s.handleConsole)
+	mux.HandleFunc("GET /console/", s.handleConsole)
+	mux.HandleFunc("GET /v1/orgs", s.handleListOrgs)
 	return mux
 }
 
