@@ -299,9 +299,10 @@ func (s *Store) TrackBinding(daemonID, repo, action string) {
 	defer s.mu.Unlock()
 	if action == "remove" {
 		delete(s.repoIndex, repo)
-		return
+	} else {
+		s.repoIndex[repo] = daemonID
 	}
-	s.repoIndex[repo] = daemonID
+	s.persistLocked()
 }
 
 // OrgByID returns the org or nil.
