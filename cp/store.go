@@ -98,6 +98,9 @@ type Store struct {
 	// repoIndex maps repo full_name → daemonID — populated by daemon
 	// binding events so the webhook relay can route deliveries.
 	repoIndex map[string]string
+	subs      map[string]Subscription
+	metering  []MeteredSpend
+	buckets   map[string]ManagedBucket
 }
 
 func NewStore(path string) *Store {
@@ -111,6 +114,8 @@ func NewStore(path string) *Store {
 		queues:    make(map[string][]TunnelTask),
 		results:   make(map[string]TunnelResult),
 		repoIndex: make(map[string]string),
+		subs:      make(map[string]Subscription),
+		buckets:   make(map[string]ManagedBucket),
 	}
 }
 
@@ -206,6 +211,18 @@ func (s *Store) TrackBinding(daemonID, repo, action string) {
 		return
 	}
 	s.repoIndex[repo] = daemonID
+}
+
+// OrgByID returns the org or nil.
+func (s *Store) OrgByID(orgID string) *Org {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.Orgs[orgID]
+	if !ok {
+		return nil
+	}
+	org := o
+	return &org
 }
 
 // DaemonByID returns a registered daemon or nil.

@@ -2,6 +2,10 @@ package cp
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"strconv"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -359,5 +363,144 @@ func TestTunnelEventsDriveRepoIndex(t *testing.T) {
 	}
 	if store.DaemonForRepo("acme/repo") != nil {
 		t.Fatal("repo index not cleared")
+	}
+}
+
+func stripeSig(body []byte, secret string, ts int64) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(strconv.FormatInt(ts, 10)))
+	mac.Write([]byte("."))
+	mac.Write(body)
+	return "t=" + strconv.FormatInt(ts, 10) + ",v1=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+func TestStripeWebhookLifecycle(t *testing.T) {
+	store := NewStore(t.TempDir() + "/state.json")
+	srv := NewServer(store)
+	srv.SetStripeSecret("whsec_test")
+	h := srv.Handler()
+
+	orgID := "org_1"
+	payload := `{"type":"customer.subscription.created","data":{"object":{"id":"sub_1","customer":"cus_1","status":"active","metadata":{"org_id":"` + orgID + `"}}}}`
+	sig := stripeSig([]byte(payload), "whsec_test", time.Now().Unix())
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/stripe", bytes.NewReader([]byte(payload)))
+	req.Header.Set("Stripe-Signature", sig)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stripe webhook: %d %s", rec.Code, rec.Body)
+	}
+	sub := store.SubscriptionFor(orgID)
+	if sub == nil || sub.Status != "active" || sub.StripeSubID != "sub_1" {
+		t.Fatalf("sub not recorded: %+v", sub)
+	}
+
+	// Tampered body → 401.
+	req = httptest.NewRequest(http.MethodPost, "/v1/webhooks/stripe", bytes.NewReader([]byte(payload+"x")))
+	req.Header.Set("Stripe-Signature", sig)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("tampered: %d", rec.Code)
+	}
+
+	// Expired timestamp → 401.
+	stale := stripeSig([]byte(payload), "whsec_test", time.Now().Unix()-600)
+	req = httptest.NewRequest(http.MethodPost, "/v1/webhooks/stripe", bytes.NewReader([]byte(payload)))
+	req.Header.Set("Stripe-Signature", stale)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("stale: %d", rec.Code)
+	}
+
+	// Cancellation flips to canceled → blocks deploys.
+	payload = `{"type":"customer.subscription.deleted","data":{"object":{"id":"sub_1","customer":"cus_1","metadata":{"org_id":"` + orgID + `"}}}}`
+	req = httptest.NewRequest(http.MethodPost, "/v1/webhooks/stripe", bytes.NewReader([]byte(payload)))
+	req.Header.Set("Stripe-Signature", stripeSig([]byte(payload), "whsec_test", time.Now().Unix()))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete: %d", rec.Code)
+	}
+	if !store.SubscriptionBlocks(orgID) {
+		t.Fatal("canceled sub should block deploys")
+	}
+}
+
+func TestDeployBlockedBySubscription(t *testing.T) {
+	store, h, _, token, org, reg := linkedFixture(t)
+	store.NoteSeen(reg.Daemon.ID)
+	store.UpsertSubscription(org.ID, Subscription{Status: "canceled", Plan: "app_monthly"})
+
+	body := `{"config":{"app":{"org_id":"acme","name":"demo"}},"release_id":"v1"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/deploy", bytes.NewReader([]byte(body)))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusPaymentRequired {
+		t.Fatalf("expected 402, got %d: %s", rec.Code, rec.Body)
+	}
+}
+
+func TestMeteringIngress(t *testing.T) {
+	store, h, _, _, org, reg := linkedFixture(t)
+	auth := "Bearer " + reg.Daemon.ID + ":" + reg.Secret
+
+	body, _ := json.Marshal(map[string]any{
+		"kind": "metering",
+		"extra": map[string]string{
+			"org": "acme", "app": "demo", "delta_usd": "0.42", "month": "2026-11",
+		},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/tunnel/events", bytes.NewReader(body))
+	req.Header.Set("Authorization", auth)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("metering event: %d", rec.Code)
+	}
+	got := store.MeteringFor(org.ID)
+	if len(got) != 1 || got[0].DeltaUSD != 0.42 || got[0].Month != "2026-11" {
+		t.Fatalf("metering: %+v", got)
+	}
+}
+
+func TestDaemonBucketProvisioning(t *testing.T) {
+	_, h, _, _, _, reg := linkedFixture(t)
+	auth := "Bearer " + reg.Daemon.ID + ":" + reg.Secret
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/daemons/bucket", nil)
+	req.Header.Set("Authorization", auth)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bucket: %d %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Bucket    ManagedBucket `json:"bucket"`
+		OrgName   string        `json:"org_name"`
+		URLTmpl   string        `json:"replica_url_template"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&out)
+	if out.Bucket.Bucket != "sc-managed" || out.Bucket.AccessKey == "" || out.OrgName != "acme" {
+		t.Fatalf("bucket: %+v", out)
+	}
+	if out.URLTmpl != "s3://sc-managed/acme/{app}" {
+		t.Fatalf("template: %s", out.URLTmpl)
+	}
+
+	// Second call returns the same provisioned bucket.
+	req = httptest.NewRequest(http.MethodGet, "/v1/daemons/bucket", nil)
+	req.Header.Set("Authorization", auth)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var out2 struct {
+		Bucket ManagedBucket `json:"bucket"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&out2)
+	if out2.Bucket.AccessKey != out.Bucket.AccessKey {
+		t.Fatal("bucket re-minted instead of reused")
 	}
 }

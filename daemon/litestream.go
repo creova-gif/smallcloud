@@ -19,6 +19,10 @@ type ReplicaSpec struct {
 	DBPath     string `json:"db_path"`
 	ReplicaURL string `json:"replica_url"`
 	SyncMs     int    `json:"sync_ms"`
+	// Managed-bucket creds (CP-2) — written into the replica's yml, not
+	// the daemon env, so per-org credentials stay scoped to the app.
+	AccessKey string `json:"-"`
+	SecretKey string `json:"-"`
 }
 
 // ReplicaStatus is the declared health state surfaced on AppStatus —
@@ -105,13 +109,18 @@ func (s *LitestreamSupervisor) binary() string {
 // renderLitestreamYML emits the per-app replicate config. s3:// replica
 // URLs get the CAS lease stanza (upstream litestream#617); other schemes
 // get none — GCS leases need generation preconditions, out of scope.
-func renderLitestreamYML(dbPath, replicaURL string, syncMs int) string {
+func renderLitestreamYML(spec ReplicaSpec) string {
+	syncMs := spec.SyncMs
 	if syncMs <= 0 {
 		syncMs = 1000
 	}
 	yml := fmt.Sprintf("dbs:\n  - path: %s\n    replicas:\n      - url: %s\n        sync-interval: %dms\n",
-		dbPath, replicaURL, syncMs)
-	if strings.HasPrefix(replicaURL, "s3://") {
+		spec.DBPath, spec.ReplicaURL, syncMs)
+	if spec.AccessKey != "" {
+		yml += fmt.Sprintf("        access-key-id: %s\n        secret-access-key: %s\n",
+			spec.AccessKey, spec.SecretKey)
+	}
+	if strings.HasPrefix(spec.ReplicaURL, "s3://") {
 		yml += "        lease:\n          type: s3\n"
 	}
 	return yml
@@ -148,7 +157,7 @@ func (s *LitestreamSupervisor) Start(key string, spec ReplicaSpec) ReplicaStatus
 		s.mu.Unlock()
 		return ReplicaStatus{State: "stopped", LastError: err.Error()}
 	}
-	if err := os.WriteFile(ymlPath, []byte(renderLitestreamYML(spec.DBPath, spec.ReplicaURL, spec.SyncMs)), 0o600); err != nil {
+	if err := os.WriteFile(ymlPath, []byte(renderLitestreamYML(spec)), 0o600); err != nil {
 		s.mu.Unlock()
 		return ReplicaStatus{State: "stopped", LastError: err.Error()}
 	}

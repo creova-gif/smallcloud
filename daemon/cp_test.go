@@ -183,3 +183,52 @@ func TestBindingEventsReachCP(t *testing.T) {
 		t.Fatal("remove event never cleared repo index")
 	}
 }
+
+func TestManagedBucketPull(t *testing.T) {
+	srv, _, code := newCPFixture(t)
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	if _, err := d.CloudRegister(context.Background(), srv.URL, code, "home"); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if got := d.managedReplicaURL("acme", "demo"); got != "" {
+		t.Fatalf("replica url before pull: %q", got)
+	}
+	d.fetchManagedBucket()
+	if got := d.managedReplicaURL("acme", "demo"); got != "s3://sc-managed/acme/demo" {
+		t.Fatalf("managed replica url: %q", got)
+	}
+	access, secret := d.managedReplicaCreds()
+	if access == "" || secret == "" {
+		t.Fatal("no managed creds")
+	}
+}
+
+func TestMeteringEventSent(t *testing.T) {
+	srv, store, code := newCPFixture(t)
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	if _, err := d.CloudRegister(context.Background(), srv.URL, code, "home"); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if err := d.budget.RegisterApp("acme", "demo", 10.0, 80.0); err != nil {
+		t.Fatalf("register app: %v", err)
+	}
+	if _, err := d.RecordSpend("acme", "demo", 0.5); err != nil {
+		t.Fatalf("record spend: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var got []cp.MeteredSpend
+	for time.Now().Before(deadline) {
+		var orgID string
+		if dm := store.DaemonByID(d.CloudLinkState().DaemonID); dm != nil {
+			orgID = dm.OrgID
+		}
+		got = store.MeteringFor(orgID)
+		if len(got) > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(got) == 0 || got[0].DeltaUSD != 0.5 {
+		t.Fatalf("metering not received: %+v", got)
+	}
+}

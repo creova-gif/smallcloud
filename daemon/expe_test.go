@@ -228,7 +228,7 @@ func TestReplicaStatusSurfacedOnStatus(t *testing.T) {
 }
 
 func TestRenderYMLSyncDefault(t *testing.T) {
-	yml := renderLitestreamYML("/data/app.db", "s3://b/x", 0)
+	yml := renderLitestreamYML(ReplicaSpec{DBPath: "/data/app.db", ReplicaURL: "s3://b/x"})
 	if !contains(yml, "sync-interval: 1000ms") {
 		t.Fatalf("zero sync should default 1000ms:\n%s", yml)
 	}

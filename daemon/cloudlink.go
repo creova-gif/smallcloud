@@ -21,6 +21,19 @@ type CloudLink struct {
 	DaemonID string `json:"daemon_id"`
 	Secret   string `json:"secret"` // daemon-side only; CP stores only the hash
 	LinkedAt string `json:"linked_at"`
+	// ManagedBucket is the org's CP-provisioned replica destination —
+	// pulled at tunnel start, applied at deploy when config doesn't set
+	// its own replica_url.
+	ManagedBucket *ManagedBucketCreds `json:"managed_bucket,omitempty"`
+}
+
+// ManagedBucketCreds is the daemon-side view of the org's managed
+// Litestream bucket (cp.ManagedBucket).
+type ManagedBucketCreds struct {
+	Bucket    string `json:"bucket"`
+	OrgName   string `json:"org_name"`
+	AccessKey string `json:"access_key"`
+	SecretKey string `json:"secret_key"`
 }
 
 // cpTask mirrors cp.TunnelTask without importing the cp package (the
@@ -152,6 +165,7 @@ func (d *Daemon) tunnelLoop(ctx context.Context) {
 	handler := d.Handler()
 	backoff := time.Second
 	go d.resyncBindings()
+	go d.fetchManagedBucket()
 
 	for {
 		if inner.Err() != nil {
@@ -248,6 +262,81 @@ func (d *Daemon) reportEvent(kind string, payload map[string]string) {
 // webhook relay's repo index.
 func (d *Daemon) reportBinding(repo, action string) {
 	go d.reportEvent("binding", map[string]string{"repo": repo, "action": action})
+}
+
+// fetchManagedBucket pulls the org's CP-provisioned replica bucket once
+// per link — applied at deploy when the config doesn't set replica_url.
+func (d *Daemon) fetchManagedBucket() {
+	d.cloudMu.Lock()
+	link := d.cloudLink
+	d.cloudMu.Unlock()
+	if link == nil {
+		return
+	}
+	req, err := http.NewRequest(http.MethodGet, link.CPURL+"/v1/daemons/bucket", nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+link.DaemonID+":"+link.Secret)
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Bucket struct {
+			Bucket    string `json:"bucket"`
+			AccessKey string `json:"access_key"`
+			SecretKey string `json:"secret_key"`
+		} `json:"bucket"`
+		OrgName string `json:"org_name"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.Bucket.Bucket == "" {
+		return
+	}
+	d.cloudMu.Lock()
+	if d.cloudLink != nil {
+		d.cloudLink.ManagedBucket = &ManagedBucketCreds{
+			Bucket:    out.Bucket.Bucket,
+			OrgName:   out.OrgName,
+			AccessKey: out.Bucket.AccessKey,
+			SecretKey: out.Bucket.SecretKey,
+		}
+	}
+	d.cloudMu.Unlock()
+	d.persistNow()
+	d.audit.Record(AuditEvent{Type: "managed_bucket_provisioned", Detail: out.Bucket.Bucket})
+}
+
+// managedReplicaURL renders the managed-bucket replica destination for
+// an app, or "" when no managed bucket is provisioned.
+func (d *Daemon) managedReplicaURL(orgID, appName string) string {
+	d.cloudMu.Lock()
+	link := d.cloudLink
+	d.cloudMu.Unlock()
+	if link == nil || link.ManagedBucket == nil {
+		return ""
+	}
+	org := link.ManagedBucket.OrgName
+	if org == "" {
+		org = orgID
+	}
+	return fmt.Sprintf("s3://%s/%s/%s", link.ManagedBucket.Bucket, org, appName)
+}
+
+// managedReplicaCreds returns the managed-bucket credential pair for the
+// replica's yml, or empty strings.
+func (d *Daemon) managedReplicaCreds() (access, secret string) {
+	d.cloudMu.Lock()
+	defer d.cloudMu.Unlock()
+	if d.cloudLink == nil || d.cloudLink.ManagedBucket == nil {
+		return "", ""
+	}
+	return d.cloudLink.ManagedBucket.AccessKey, d.cloudLink.ManagedBucket.SecretKey
 }
 
 // resyncBindings re-reports all repo bindings to CP (called on tunnel

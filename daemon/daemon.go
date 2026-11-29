@@ -174,10 +174,25 @@ func (d *Daemon) startReplica(cfg *config.Config) {
 	}
 	key := tenantKey(cfg.App.OrgID, cfg.App.Name)
 	dbPath := d.resolveHostSQLitePath(cfg.App.OrgID, cfg.App.Name, cfg.Storage.SQLitePath)
+	// The meta's ReplicaURL is authoritative — it may carry the managed
+	// bucket URL injected at deploy when config left it unset.
+	d.metaMu.RLock()
+	meta, hasMeta := d.appMeta[key]
+	d.metaMu.RUnlock()
+	replicaURL := cfg.Storage.ReplicaURL
+	if hasMeta && meta.ReplicaURL != "" {
+		replicaURL = meta.ReplicaURL
+	}
+	var access, secret string
+	if strings.HasPrefix(replicaURL, "s3://sc-managed/") {
+		access, secret = d.managedReplicaCreds()
+	}
 	st := r.Start(key, ReplicaSpec{
 		DBPath:     dbPath,
-		ReplicaURL: cfg.Storage.ReplicaURL,
+		ReplicaURL: replicaURL,
 		SyncMs:     cfg.Storage.SyncMs,
+		AccessKey:  access,
+		SecretKey:  secret,
 	})
 	if st.State == "missing_binary" || st.State == "backoff" {
 		d.audit.Record(AuditEvent{Type: "litestream_degraded", OrgID: cfg.App.OrgID,
@@ -209,10 +224,16 @@ func (d *Daemon) ReconcileReplicas() {
 		if m.ReplicaURL == "" {
 			continue
 		}
+		var access, secret string
+		if strings.HasPrefix(m.ReplicaURL, "s3://sc-managed/") {
+			access, secret = d.managedReplicaCreds()
+		}
 		r.Start(tenantKey(m.OrgID, m.AppName), ReplicaSpec{
 			DBPath:     d.resolveHostSQLitePath(m.OrgID, m.AppName, m.SQLitePath),
 			ReplicaURL: m.ReplicaURL,
 			SyncMs:     m.SyncMs,
+			AccessKey:  access,
+			SecretKey:  secret,
 		})
 	}
 }
@@ -824,13 +845,17 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 		}
 	}
 	prevMeta, hadMeta := d.appMeta[key]
+	replicaURL := cfg.Storage.ReplicaURL
+	if replicaURL == "" {
+		replicaURL = d.managedReplicaURL(cfg.App.OrgID, cfg.App.Name)
+	}
 	d.appMeta[key] = AppMeta{
 		OrgID:       cfg.App.OrgID,
 		AppName:     cfg.App.Name,
 		Domain:      cfg.App.Domain,
 		Healthcheck: cfg.App.Healthcheck,
 		SQLitePath:  cfg.Storage.SQLitePath,
-		ReplicaURL:  cfg.Storage.ReplicaURL,
+		ReplicaURL:  replicaURL,
 		SyncMs:      cfg.Storage.SyncMs,
 		AppDir: func() string {
 			p, err := filepath.Abs(buildDir)
@@ -1000,6 +1025,12 @@ func (d *Daemon) RecordSpend(orgID, appName string, deltaUSD float64) (AppBudget
 		}
 	}
 	d.persistNow()
+	// Metering ingress (CP-2): ledger deltas flow UP to the control plane
+	// when linked — one direction only, CP never writes this ledger.
+	go d.reportEvent("metering", map[string]string{
+		"org": orgID, "app": appName,
+		"delta_usd": fmt.Sprintf("%.6f", deltaUSD),
+	})
 	return st, nil
 }
 

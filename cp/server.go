@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -17,10 +18,14 @@ const (
 
 // Server is the control-plane HTTP surface.
 type Server struct {
-	store *Store
+	store        *Store
+	stripeSecret string // whsec_ endpoint secret for /v1/webhooks/stripe
 }
 
 func NewServer(store *Store) *Server { return &Server{store: store} }
+
+// SetStripeSecret configures the Stripe webhook endpoint secret.
+func (s *Server) SetStripeSecret(secret string) { s.stripeSecret = secret }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -54,6 +59,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/apps/{org}/{app}/source", s.handleUploadSource)
 	mux.HandleFunc("POST /v1/webhooks/github", s.handleGitHubWebhook)
 	mux.HandleFunc("POST /v1/tunnel/events", s.handleTunnelEvents)
+	// CP-2: Stripe webhook (own signature verify), subscription +
+	// metering console surfaces, managed-bucket pull.
+	mux.HandleFunc("POST /v1/webhooks/stripe", s.handleStripeWebhook)
+	mux.HandleFunc("GET /v1/subscription", s.handleGetSubscription)
+	mux.HandleFunc("GET /v1/metering", s.handleMetering)
+	mux.HandleFunc("GET /v1/daemons/bucket", s.handleDaemonBucket)
 	return mux
 }
 
@@ -313,6 +324,10 @@ func (s *Server) relayOrgRequest(w http.ResponseWriter, r *http.Request,
 		writeErr(w, http.StatusNotImplemented, "hosted compute ships in CP-3")
 		return
 	}
+	if method == "POST" && daemonPath == "/v1/deploy" && s.store.SubscriptionBlocks(org.ID) {
+		writeErr(w, http.StatusPaymentRequired, "org subscription is not active")
+		return
+	}
 	daemon := s.store.OnlineDaemonForOrg(org.ID)
 	if daemon == nil {
 		writeErr(w, http.StatusServiceUnavailable, "no online daemon linked to org")
@@ -395,9 +410,10 @@ func (s *Server) handleTunnelEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ev struct {
-		Kind   string `json:"kind"`
-		Repo   string `json:"repo,omitempty"`
-		Action string `json:"action,omitempty"`
+		Kind   string            `json:"kind"`
+		Repo   string            `json:"repo,omitempty"`
+		Action string            `json:"action,omitempty"`
+		Extra  map[string]string `json:"extra,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&ev); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -406,6 +422,11 @@ func (s *Server) handleTunnelEvents(w http.ResponseWriter, r *http.Request) {
 	switch ev.Kind {
 	case "binding":
 		s.store.TrackBinding(d.ID, ev.Repo, ev.Action)
+	case "metering":
+		usd, _ := strconv.ParseFloat(ev.Extra["delta_usd"], 64)
+		if usd > 0 {
+			s.store.RecordMetering(d.OrgID, ev.Extra["app"], ev.Extra["month"], usd)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
