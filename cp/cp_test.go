@@ -153,11 +153,11 @@ func TestRelayEndToEnd(t *testing.T) {
 	s := NewServer(store)
 	h := s.Handler()
 
-	acct, _ := store.CreateAccount("dev@x.io")
+	acct, acctToken := store.CreateAccount("dev@x.io")
 	org, _ := store.CreateOrg(acct.ID, "acme", "linked")
 	link, _ := store.CreateLink(org.ID)
 	reg, _ := store.RegisterDaemon(link.Code, "home")
-	d, secret := reg.Daemon, reg.Secret
+	d := reg.Daemon
 
 	// Simulate the daemon side: poll → answer with a canned response.
 	go func() {
@@ -174,7 +174,7 @@ func TestRelayEndToEnd(t *testing.T) {
 	}()
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/relay/"+d.ID+"/v1/status?org_id=acme&app_name=x", nil)
-	req.Header.Set("Authorization", "Bearer "+d.ID+":"+secret)
+	req.Header.Set("Authorization", "Bearer "+acctToken)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -186,10 +186,21 @@ func TestRelayEndToEnd(t *testing.T) {
 }
 
 func TestRelayUnknownDaemon(t *testing.T) {
-	s := NewServer(NewStore(t.TempDir() + "/state.json"))
+	store := NewStore(t.TempDir() + "/state.json")
+	s := NewServer(store)
 	h := s.Handler()
+	// No auth → 401 (relay was an unauthenticated org-scoped hole).
 	req := httptest.NewRequest(http.MethodGet, "/v1/relay/daemon_nope/v1/apps", nil)
 	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rec.Code)
+	}
+	// Authed but unknown daemon → 404.
+	_, tok := store.CreateAccount("dev@x.io")
+	req = httptest.NewRequest(http.MethodGet, "/v1/relay/daemon_nope/v1/apps", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404, got %d", rec.Code)

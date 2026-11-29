@@ -14,13 +14,13 @@ import (
 	"github.com/creova-gif/smallcloud/cp"
 )
 
-func newCPFixture(t *testing.T) (*httptest.Server, *cp.Store, string) {
+func newCPFixture(t *testing.T) (*httptest.Server, *cp.Store, string, string) {
 	t.Helper()
 	store := cp.NewStore(t.TempDir() + "/cp-state.json")
 	srv := httptest.NewServer(cp.NewServer(store).Handler())
 	t.Cleanup(srv.Close)
 
-	acct, _ := store.CreateAccount("dev@x.io")
+	acct, acctToken := store.CreateAccount("dev@x.io")
 	org, err := store.CreateOrg(acct.ID, "acme", "linked")
 	if err != nil {
 		t.Fatalf("org: %v", err)
@@ -29,11 +29,11 @@ func newCPFixture(t *testing.T) (*httptest.Server, *cp.Store, string) {
 	if err != nil {
 		t.Fatalf("link: %v", err)
 	}
-	return srv, store, link.Code
+	return srv, store, link.Code, acctToken
 }
 
 func TestCloudRegister(t *testing.T) {
-	srv, _, code := newCPFixture(t)
+	srv, _, code, _ := newCPFixture(t)
 	d := NewDaemon(t.TempDir(), t.TempDir())
 
 	link, err := d.CloudRegister(context.Background(), srv.URL, code, "home-box")
@@ -66,7 +66,7 @@ func TestCloudRegister(t *testing.T) {
 }
 
 func TestCloudLinkPersists(t *testing.T) {
-	srv, _, code := newCPFixture(t)
+	srv, _, code, _ := newCPFixture(t)
 	dir, appDir := t.TempDir(), t.TempDir()
 	d := NewDaemon(dir, appDir)
 	if _, err := d.CloudRegister(context.Background(), srv.URL, code, "home"); err != nil {
@@ -92,7 +92,7 @@ func TestCloudLinkPersists(t *testing.T) {
 }
 
 func TestTunnelExecutesAgainstDaemon(t *testing.T) {
-	srv, store, code := newCPFixture(t)
+	srv, store, code, acctToken := newCPFixture(t)
 	d := NewDaemon(t.TempDir(), t.TempDir())
 	link, err := d.CloudRegister(context.Background(), srv.URL, code, "home")
 	if err != nil {
@@ -118,7 +118,8 @@ func TestTunnelExecutesAgainstDaemon(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		req, _ := http.NewRequest(http.MethodGet,
 			fmt.Sprintf("%s/v1/relay/%s/v1/apps", srv.URL, link.DaemonID), nil)
-		req.Header.Set("Authorization", "Bearer "+link.DaemonID+":"+link.Secret)
+		// /v1/relay is account-authed — the tunnel credential must be rejected.
+		req.Header.Set("Authorization", "Bearer "+acctToken)
 		resp, err = http.DefaultClient.Do(req)
 		if err == nil {
 			break
@@ -148,7 +149,7 @@ func TestTunnelExecutesAgainstDaemon(t *testing.T) {
 }
 
 func TestBindingEventsReachCP(t *testing.T) {
-	srv, store, code := newCPFixture(t)
+	srv, store, code, _ := newCPFixture(t)
 	d := NewDaemon(t.TempDir(), t.TempDir())
 	if _, err := d.CloudRegister(context.Background(), srv.URL, code, "home"); err != nil {
 		t.Fatalf("register: %v", err)
@@ -185,7 +186,7 @@ func TestBindingEventsReachCP(t *testing.T) {
 }
 
 func TestManagedBucketPull(t *testing.T) {
-	srv, _, code := newCPFixture(t)
+	srv, _, code, _ := newCPFixture(t)
 	d := NewDaemon(t.TempDir(), t.TempDir())
 	if _, err := d.CloudRegister(context.Background(), srv.URL, code, "home"); err != nil {
 		t.Fatalf("register: %v", err)
@@ -204,7 +205,7 @@ func TestManagedBucketPull(t *testing.T) {
 }
 
 func TestMeteringEventSent(t *testing.T) {
-	srv, store, code := newCPFixture(t)
+	srv, store, code, _ := newCPFixture(t)
 	d := NewDaemon(t.TempDir(), t.TempDir())
 	if _, err := d.CloudRegister(context.Background(), srv.URL, code, "home"); err != nil {
 		t.Fatalf("register: %v", err)

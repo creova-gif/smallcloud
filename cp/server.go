@@ -224,10 +224,26 @@ func (s *Server) handleTunnelRespond(w http.ResponseWriter, r *http.Request) {
 // tunnel and writes the daemon's response back.
 func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 	// /v1/relay/{daemonID}/<daemon path>
+	// Account-authed + org-scoped: without this, anyone who learns a
+	// daemon ID could relay org-scoped requests through the tunnel.
+	acct := s.accountAuth(r)
+	if acct == nil {
+		writeErr(w, http.StatusUnauthorized, "account token required")
+		return
+	}
 	rest := strings.TrimPrefix(r.URL.Path, "/v1/relay/")
 	daemonID, daemonPath, _ := strings.Cut(rest, "/")
 	if daemonID == "" {
 		writeErr(w, http.StatusBadRequest, "daemon id required")
+		return
+	}
+	daemon := s.store.DaemonByID(daemonID)
+	if daemon == nil {
+		writeErr(w, http.StatusNotFound, "daemon not found")
+		return
+	}
+	if s.store.OrgOwnedBy(acct.ID, daemon.OrgID) == nil {
+		writeErr(w, http.StatusForbidden, "daemon not owned by account")
 		return
 	}
 	daemonPath = "/" + daemonPath
@@ -246,9 +262,7 @@ func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 	// sees an ordinary scoped request. Never forward the caller's
 	// Authorization: it's a CP-side credential (tunnel or account),
 	// meaningless to the daemon.
-	if daemon := s.store.DaemonByID(daemonID); daemon != nil {
-		task.Headers["Authorization"] = "Bearer " + daemon.RelaySecret
-	}
+	task.Headers["Authorization"] = "Bearer " + daemon.RelaySecret
 	ch, err := s.store.Enqueue(daemonID, task)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err.Error())
