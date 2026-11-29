@@ -109,6 +109,7 @@ type Daemon struct {
 	appMeta       map[string]AppMeta
 	snapshots     map[string]*SnapshotMetadata
 	stateDir      atomic.Pointer[string]
+	stateMtime    time.Time
 	sources       *SourceStore
 	meterCfg      atomic.Pointer[MeteringConfig]
 	meterMu       sync.Mutex
@@ -1454,6 +1455,9 @@ func (d *Daemon) LoadState(path string) error {
 	}
 	d.metaMu.Unlock()
 
+	if info, err := os.Stat(path); err == nil {
+		d.stateMtime = info.ModTime()
+	}
 	return nil
 }
 
@@ -1496,6 +1500,17 @@ func (d *Daemon) SaveState(path string) error {
 	}
 	d.tokensMu.RUnlock()
 
+	// External-write detection: another process sharing this state dir
+	// (e.g. a second serve) silently clobbers our writes — and ours
+	// theirs. Last-writer-wins is the semantic; the audit event makes it
+	// loud instead of silent.
+	if !d.stateMtime.IsZero() {
+		if info, err := os.Stat(path); err == nil && info.ModTime().After(d.stateMtime) {
+			d.audit.Record(AuditEvent{Type: "state_external_write",
+				Detail: "state.json modified by another process since this daemon's last save"})
+		}
+	}
+
 	st := DaemonState{
 		Seq:         d.seq,
 		Budgets:     d.budget.SnapshotStates(),
@@ -1523,6 +1538,9 @@ func (d *Daemon) SaveState(path string) error {
 	_, hexSum, err := writeFileAtomicFromReader(path, bytes.NewReader(data), 0o600)
 	if err != nil {
 		return err
+	}
+	if info, err := os.Stat(path); err == nil {
+		d.stateMtime = info.ModTime()
 	}
 	return writeFileAtomic(path+".sha256", []byte(hexSum+"\n"), 0o600)
 }

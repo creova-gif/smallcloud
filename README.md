@@ -92,7 +92,12 @@ docker compose up -d
 | `init` | Scaffold a `smallcloud.toml` starter (`fastapi`, `node`, or `go`) | `smallcloud init --template fastapi ./my-app` |
 | `doctor` | Run local or live (`--live`) preflight checks | `smallcloud doctor --live ./templates/fastapi-sqlite` |
 | `package` | Build bundle manifest (`Dockerfile`, `Caddyfile`, `litestream.yml`) | `smallcloud package ./templates/fastapi-sqlite` |
-| `deploy` | Deploy an application release with cgroups, storage, and Blue/Green swap | `smallcloud deploy ./templates/fastapi-sqlite v1.0.0` |
+| `deploy` | Deploy an application release with cgroups, storage, and Blue/Green swap. `--preview` deploys a TTL-bound preview; `--cloud` routes through a linked `smallcloud-cp` | `smallcloud deploy ./templates/fastapi-sqlite v1.0.0` |
+| `previews` / `preview-delete` | List or delete preview environments for an app | `smallcloud previews ./my-app` |
+| `bind` / `unbind` / `bindings` | Bind a GitHub repo to an app for push/PR webhook deploys, or inspect bindings | `smallcloud bind acme/my-app ./my-app main` |
+| `drill` | Run a replica restore drill and record an RPO receipt | `smallcloud drill ./my-app` |
+| `token` | Mint, list, and revoke org/app-scoped `sc_*` API tokens | `smallcloud token create ci acme` |
+| `cloud` | Link this daemon to a `smallcloud-cp` control plane (`link`/`unlink`/`status`) | `smallcloud cloud link http://cp:9100 <code>` |
 | `rollback` | Roll back an application to its previous active release | `smallcloud rollback ./templates/fastapi-sqlite` |
 | `canary` | Shift a percentage of traffic to the canary upstream | `smallcloud canary ./templates/fastapi-sqlite 20` |
 | `canary-reconcile` | Evaluate canary health and promote or roll back automatically | `smallcloud canary-reconcile ./templates/fastapi-sqlite` |
@@ -155,6 +160,22 @@ LOG_LEVEL = "info"
 - **`[storage]`**: `sqlite_path` (default `/data/app.db`), `replica_url`, `sync_ms` (default `1000`).
 - **`[env]`**: Key-value pairs injected securely into the container runtime.
 
+## Hosted Control Plane (`smallcloud-cp`)
+
+An optional second binary turns a fleet of `smallcloud serve` daemons into a multi-tenant PaaS: accounts, orgs, Stripe-gated deployments, metering, a web console, and a long-poll tunnel that reaches daemons behind NAT (daemons dial out — no inbound exposure).
+
+```bash
+smallcloud-cp   # envs below; serves :9100 by default, console at /console
+# on each daemon host:
+smallcloud cloud link http://cp:9100 <one-time code from POST /v1/links>
+smallcloud serve --addr 127.0.0.1:7420   # tunnel auto-starts when linked
+# from any client:
+SMALLCLOUD_CP_URL=http://cp:9100 SMALLCLOUD_CP_TOKEN=sc_acct_... \
+  smallcloud deploy --cloud ./my-app v1.0.0
+```
+
+CP env vars: `SMALLCLOUD_CP_ADDR` (listen), `SMALLCLOUD_CP_STATE` (state.json path), `SMALLCLOUD_HOSTED_COMPUTE=true` (lifts the THREAT_MODEL §4.2 hosted-compute gate), `SMALLCLOUD_STRIPE_API_KEY` + `SMALLCLOUD_STRIPE_PRICE_ID` + `SMALLCLOUD_STRIPE_WEBHOOK_SECRET` + `SMALLCLOUD_CP_PUBLIC_URL` (billing), `SMALLCLOUD_TLS_CERT`/`SMALLCLOUD_TLS_KEY`. Full design: [docs/designs/hosted-control-plane.md](docs/designs/hosted-control-plane.md) and [ADR-010](docs/adr/010-hosted-control-plane.md).
+
 ## Environment Variables
 
 | Variable | Description |
@@ -162,7 +183,7 @@ LOG_LEVEL = "info"
 | `SMALLCLOUD_DAEMON_URL` | Base URL of a running `smallcloud serve` daemon (e.g., `http://127.0.0.1:7420`) so CLI commands talk to the daemon over HTTP instead of local state files. |
 | `SMALLCLOUD_API_TOKEN` | Require auth on all HTTP endpoints (`/healthz`, `/readyz`, and the HMAC-verified `/webhooks/github` stay open). Accepts `Authorization: Bearer <token>` or HTTP Basic auth with the token as the password — the browser prompt covers the Web UI, and Prometheus can scrape `/metrics` via `basic_auth`. The CLI attaches the token when `SMALLCLOUD_DAEMON_URL` is set. |
 | `SMALLCLOUD_CADDY_ADMIN_URL` | Caddy Admin API URL used when syncing live Blue/Green routes. |
-| `SMALLCLOUD_RUNTIME` | Container/process runtime backend selection for `smallcloud` deployments (e.g., `dockerfile`). |
+| `SMALLCLOUD_RUNTIME` | Container runtime for `smallcloud serve` (`docker` enables real containers; unset deploys to the noop runtime — routes register but nothing runs). |
 | `SMALLCLOUD_WEBHOOK_URL` | Target HTTP endpoint for signed budget/alert webhook deliveries. |
 | `SMALLCLOUD_WEBHOOK_SECRET` | HMAC-SHA256 signing secret for `X-SmallCloud-Signature-256` webhook headers. |
 | `SMALLCLOUD_HEALTH_PROBE_TIMEOUT` | Timeout duration for HTTP readiness probes (e.g., `2s`). |
@@ -172,6 +193,9 @@ LOG_LEVEL = "info"
 | `SMALLCLOUD_ACCESS_LOG` | Log structured JSON HTTP access records to stderr (default `true`). |
 | `SMALLCLOUD_WORKER_TTL` | Stale worker-node reaper TTL in `smallcloud serve` (default `5m`). |
 | `SMALLCLOUD_MAX_INFLIGHT` | Maximum concurrent in-flight HTTP requests before `503` load shedding (default `256`). |
+| `SMALLCLOUD_TLS_CERT` / `SMALLCLOUD_TLS_KEY` | TLS certificate/key pair for `smallcloud serve` and `smallcloud-cp`; both required to enable HTTPS. |
+| `SMALLCLOUD_CADDY_ACCESS_LOG_DIR` | Per-site Caddy JSON access-log directory; enables request/egress usage metering (EXP-G2). |
+| `SMALLCLOUD_CP_URL` / `SMALLCLOUD_CP_TOKEN` | Control-plane URL and `sc_acct_*` account token for `deploy --cloud` and `cloud` subcommands. |
 
 ## Benchmark Results
 

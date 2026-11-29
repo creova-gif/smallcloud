@@ -839,3 +839,52 @@ func TestDaemonSyncAllWAL(t *testing.T) {
 		t.Fatalf("unexpected statusB snapshot: %+v", statusB.LastSnapshot)
 	}
 }
+
+func TestSaveStateDetectsExternalWriter(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	d1 := NewDaemon(t.TempDir(), t.TempDir())
+	if err := d1.SaveState(path); err != nil {
+		t.Fatalf("initial save: %v", err)
+	}
+	if err := d1.LoadState(path); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+
+	// Another process writes the file — later mtime than our load.
+	external := `{"seq":999}`
+	if err := os.WriteFile(path, []byte(external), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(path, future, future); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := d1.SaveState(path); err != nil {
+		t.Fatalf("save after external write: %v", err)
+	}
+	found := false
+	for _, ev := range d1.audit.Snapshot() {
+		if ev.Type == "state_external_write" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("expected state_external_write audit event")
+	}
+
+	// Clean subsequent save must not re-warn (mtime now ours).
+	if err := d1.SaveState(path); err != nil {
+		t.Fatalf("second save: %v", err)
+	}
+	count := 0
+	for _, ev := range d1.audit.Snapshot() {
+		if ev.Type == "state_external_write" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("expected exactly one external-write event, got %d", count)
+	}
+}
