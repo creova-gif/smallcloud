@@ -160,6 +160,13 @@ func extractTargetOrgApp(r *http.Request) (orgID, appName string) {
 	if orgID != "" {
 		return
 	}
+	// Path-scoped routes (/v1/apps/{org}/{app}/...): PathValue is empty
+	// when this runs in middleware outside mux dispatch — parse
+	// positionally. Org names are slugs, so the segments are safe.
+	if segs := strings.Split(strings.Trim(r.URL.Path, "/"), "/"); len(segs) >= 4 && segs[0] == "v1" && segs[1] == "apps" {
+		orgID, appName = segs[2], segs[3]
+		return
+	}
 	q := r.URL.Query()
 	orgID = q.Get("org_id")
 	appName = q.Get("app_name")

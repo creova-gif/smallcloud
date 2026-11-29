@@ -182,3 +182,49 @@ func TestPresentedCredential(t *testing.T) {
 		t.Fatalf("basic: %q", got)
 	}
 }
+
+func TestScopedTokenPathRouteAuthorize(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	d.SetStateDir(t.TempDir(), 1<<20)
+	h := d.HandlerWithAuth("admin-token")
+
+	_, orgSecret, err := d.MintToken("relay", "org-alpha", "")
+	if err != nil {
+		t.Fatalf("mint org: %v", err)
+	}
+	_, appSecret, err := d.MintToken("app", "org-alpha", "micro-crm")
+	if err != nil {
+		t.Fatalf("mint app: %v", err)
+	}
+
+	call := func(secret, path string) *httptest.ResponseRecorder {
+		// Path-scoped route with a non-JSON body — the regression shape:
+		// authorize() runs outside mux dispatch so PathValue is empty and
+		// extraction must fall back to the positional path parse.
+		req := httptest.NewRequest(http.MethodPut, path, strings.NewReader("tar-bytes"))
+		req.Header.Set("Content-Type", "application/x-tar")
+		if secret != "" {
+			req.Header.Set("Authorization", "Bearer "+secret)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Org-scoped token reaches the handler (any non-403 outcome — the app
+	// needn't exist; we assert the scope check passed).
+	if rec := call(orgSecret, "/v1/apps/org-alpha/micro-crm/source"); rec.Code == http.StatusForbidden {
+		t.Fatalf("org token wrongly denied on path route: %d %s", rec.Code, rec.Body)
+	}
+	// Foreign org → 403.
+	if rec := call(orgSecret, "/v1/apps/org-beta/micro-crm/source"); rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-org should 403: %d", rec.Code)
+	}
+	// App-scoped token: own app OK, sibling denied.
+	if rec := call(appSecret, "/v1/apps/org-alpha/micro-crm/source"); rec.Code == http.StatusForbidden {
+		t.Fatalf("app token wrongly denied: %d", rec.Code)
+	}
+	if rec := call(appSecret, "/v1/apps/org-alpha/other-app/source"); rec.Code != http.StatusForbidden {
+		t.Fatalf("sibling app should 403: %d", rec.Code)
+	}
+}

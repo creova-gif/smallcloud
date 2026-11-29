@@ -18,17 +18,25 @@ import (
 )
 
 func post(t *testing.T, h http.Handler, path string, body any) *httptest.ResponseRecorder {
+	return postAuth(t, h, path, body, "")
+}
+
+func postAuth(t *testing.T, h http.Handler, path string, body any, token string) *httptest.ResponseRecorder {
 	t.Helper()
 	b, _ := json.Marshal(body)
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(b))
 	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
 }
 
 func TestAccountOrgLinkRegister(t *testing.T) {
-	s := NewServer(NewStore(t.TempDir() + "/state.json"))
+	store := NewStore(t.TempDir() + "/state.json")
+	s := NewServer(store)
 	h := s.Handler()
 
 	rec := post(t, h, "/v1/accounts", map[string]string{"email": "dev@x.io"})
@@ -45,14 +53,34 @@ func TestAccountOrgLinkRegister(t *testing.T) {
 		t.Fatal("no account token returned")
 	}
 
-	rec = post(t, h, "/v1/orgs", map[string]string{"account_id": acct.ID, "name": "acme", "compute": "linked"})
+	// Org + link creation require the account credential — an open
+	// endpoint let anyone mint a pairing code on a known account and
+	// register a daemon into the victim's org (receives relayed deploys).
+	rec = post(t, h, "/v1/orgs", map[string]string{"name": "nope"})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthed org create: %d", rec.Code)
+	}
+	rec = postAuth(t, h, "/v1/orgs", map[string]string{"name": "acme", "compute": "linked"}, acctOut.Token)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("org: %d %s", rec.Code, rec.Body)
 	}
 	var org Org
 	_ = json.NewDecoder(rec.Body).Decode(&org)
+	if org.AccountID != acct.ID {
+		t.Fatalf("org owner: %s", org.AccountID)
+	}
 
 	rec = post(t, h, "/v1/links", map[string]string{"org_id": org.ID})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthed link create: %d", rec.Code)
+	}
+	// A different account can't mint a pairing code on this org.
+	_, otherTok := store.CreateAccount("mallory@x.io")
+	rec = postAuth(t, h, "/v1/links", map[string]string{"org_id": org.ID}, otherTok)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("foreign link create: %d", rec.Code)
+	}
+	rec = postAuth(t, h, "/v1/links", map[string]string{"org_id": org.ID}, acctOut.Token)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("link: %d %s", rec.Code, rec.Body)
 	}

@@ -99,16 +99,21 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateOrg(w http.ResponseWriter, r *http.Request) {
+	acct := s.accountAuth(r)
+	if acct == nil {
+		writeErr(w, http.StatusUnauthorized, "account token required")
+		return
+	}
 	var req struct {
-		AccountID string `json:"account_id"`
-		Name      string `json:"name"`
-		Compute   string `json:"compute"`
+		Name    string `json:"name"`
+		Compute string `json:"compute"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Name) == "" {
 		writeErr(w, http.StatusBadRequest, "name required")
 		return
 	}
-	org, err := s.store.CreateOrg(req.AccountID, strings.TrimSpace(req.Name), req.Compute)
+	// AccountID comes from the credential — never the request body.
+	org, err := s.store.CreateOrg(acct.ID, strings.TrimSpace(req.Name), req.Compute)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -117,11 +122,20 @@ func (s *Server) handleCreateOrg(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request) {
+	acct := s.accountAuth(r)
+	if acct == nil {
+		writeErr(w, http.StatusUnauthorized, "account token required")
+		return
+	}
 	var req struct {
 		OrgID string `json:"org_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, "org_id required")
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.store.OrgOwnedBy(acct.ID, req.OrgID) == nil {
+		writeErr(w, http.StatusForbidden, "org not found for account")
 		return
 	}
 	link, err := s.store.CreateLink(req.OrgID)
