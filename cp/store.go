@@ -49,6 +49,8 @@ type Link struct {
 type LinkedDaemon struct {
 	ID           string `json:"id"`
 	OrgID        string `json:"org_id"`
+	Role         string `json:"role"` // "byo" (user's daemon) | "worker" (CP-launched, hosted orgs)
+	Region       string `json:"region,omitempty"`
 	SecretSHA256 string `json:"secret_sha256"`
 	RelaySecret  string `json:"relay_secret"` // sc_cp_* token CP presents on relayed tasks
 	Label        string `json:"label,omitempty"`
@@ -101,6 +103,9 @@ type Store struct {
 	subs      map[string]Subscription
 	metering  []MeteredSpend
 	buckets   map[string]ManagedBucket
+	// placements records where each org/app was last deployed —
+	// the CP-3 "App.placement" equivalent until CP grows app records.
+	placements map[string]Placement
 }
 
 func NewStore(path string) *Store {
@@ -116,6 +121,7 @@ func NewStore(path string) *Store {
 		repoIndex: make(map[string]string),
 		subs:      make(map[string]Subscription),
 		buckets:   make(map[string]ManagedBucket),
+		placements: make(map[string]Placement),
 	}
 }
 
@@ -335,8 +341,12 @@ func (s *Store) RegisterDaemon(code, label string) (Registration, error) {
 	if err != nil {
 		return Registration{}, err
 	}
+	role := "byo"
+	if org.Compute == "hosted" {
+		role = "worker"
+	}
 	d := LinkedDaemon{ID: newID("daemon"), OrgID: l.OrgID, Label: label,
-		SecretSHA256: hashSecret(secret), RelaySecret: relaySecret}
+		Role: role, SecretSHA256: hashSecret(secret), RelaySecret: relaySecret}
 	s.Daemons[d.ID] = d
 	delete(s.Links, code) // one-time use
 	return Registration{
@@ -452,4 +462,34 @@ func mintSecretWithPrefix(prefix string) (string, error) {
 func hashSecret(secret string) string {
 	sum := sha256.Sum256([]byte(secret))
 	return hex.EncodeToString(sum[:])
+}
+
+// Placement is where an org/app was last deployed (CP-3).
+type Placement struct {
+	OrgID     string `json:"org_id"`
+	AppName   string `json:"app_name"`
+	DaemonID  string `json:"daemon_id"`
+	Role      string `json:"role"`
+	ReleaseID string `json:"release_id"`
+	At        string `json:"at"`
+}
+
+// RecordPlacement stores the latest deploy placement for an org/app.
+func (s *Store) RecordPlacement(p Placement) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p.At = time.Now().UTC().Format(time.RFC3339)
+	s.placements[p.OrgID+"/"+p.AppName] = p
+}
+
+// PlacementFor returns the last placement for an org/app.
+func (s *Store) PlacementFor(orgID, appName string) *Placement {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.placements[orgID+"/"+appName]
+	if !ok {
+		return nil
+	}
+	out := p
+	return &out
 }

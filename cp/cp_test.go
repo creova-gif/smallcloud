@@ -504,3 +504,95 @@ func TestDaemonBucketProvisioning(t *testing.T) {
 		t.Fatal("bucket re-minted instead of reused")
 	}
 }
+
+func TestHostedDeployGated(t *testing.T) {
+	store := NewStore(t.TempDir() + "/state.json")
+	srv := NewServer(store)
+	h := srv.Handler()
+	acct, token := store.CreateAccount("dev@x.io")
+	org, _ := store.CreateOrg(acct.ID, "hosted-org", "hosted")
+	link, _ := store.CreateLink(org.ID)
+	reg, _ := store.RegisterDaemon(link.Code, "worker-1")
+	if reg.Daemon.Role != "worker" {
+		t.Fatalf("hosted org daemon should be role=worker, got %q", reg.Daemon.Role)
+	}
+	store.NoteSeen(reg.Daemon.ID)
+
+	body := `{"config":{"app":{"org_id":"hosted-org","name":"demo"}},"release_id":"v1"}`
+
+	// Gate closed → 501.
+	req := httptest.NewRequest(http.MethodPost, "/v1/deploy", bytes.NewReader([]byte(body)))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501 gated, got %d: %s", rec.Code, rec.Body)
+	}
+
+	// Gate open → relayed to the worker daemon.
+	srv.SetHostedEnabled(true)
+	go func() {
+		for i := 0; i < 200; i++ {
+			if task := store.Poll(reg.Daemon.ID, 50*time.Millisecond); task != nil {
+				_ = store.Resolve(reg.Daemon.ID, TunnelResult{
+					ID: task.ID, Status: 200,
+					Headers: map[string]string{"Content-Type": "application/json"},
+					Body:    []byte(`{"url":"https://demo.hosted-org.example.com"}`),
+				})
+				return
+			}
+		}
+	}()
+	req = httptest.NewRequest(http.MethodPost, "/v1/deploy", bytes.NewReader([]byte(body)))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("hosted deploy: %d %s", rec.Code, rec.Body)
+	}
+
+	// Placement recorded on the worker.
+	p := store.PlacementFor(org.ID, "demo")
+	if p == nil || p.DaemonID != reg.Daemon.ID || p.Role != "worker" || p.ReleaseID != "v1" {
+		t.Fatalf("placement: %+v", p)
+	}
+}
+
+func TestWorkerLinkEndpoint(t *testing.T) {
+	store, h, acct, token, org, _ := linkedFixture(t)
+
+	// Linked org → not a hosted worker target.
+	req := httptest.NewRequest(http.MethodPost, "/v1/orgs/"+org.ID+"/worker-link", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("linked org worker-link: %d", rec.Code)
+	}
+
+	// Hosted org → mint link, register → role=worker.
+	hosted, _ := store.CreateOrg(acct.ID, "hosted-org", "hosted")
+	req = httptest.NewRequest(http.MethodPost, "/v1/orgs/"+hosted.ID+"/worker-link", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("worker-link: %d %s", rec.Code, rec.Body)
+	}
+	var wl Link
+	_ = json.NewDecoder(rec.Body).Decode(&wl)
+	reg, _ := store.RegisterDaemon(wl.Code, "worker-2")
+	if reg.Daemon.Role != "worker" {
+		t.Fatalf("role: %q", reg.Daemon.Role)
+	}
+
+	// Wrong account → 403.
+	_, otherTok := store.CreateAccount("other@x.io")
+	req = httptest.NewRequest(http.MethodPost, "/v1/orgs/"+hosted.ID+"/worker-link", nil)
+	req.Header.Set("Authorization", "Bearer "+otherTok)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", rec.Code)
+	}
+}

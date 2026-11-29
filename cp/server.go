@@ -18,14 +18,20 @@ const (
 
 // Server is the control-plane HTTP surface.
 type Server struct {
-	store        *Store
-	stripeSecret string // whsec_ endpoint secret for /v1/webhooks/stripe
+	store         *Store
+	stripeSecret  string // whsec_ endpoint secret for /v1/webhooks/stripe
+	hostedEnabled bool   // §4.2 gate: hosted compute sells only behind compute isolation
 }
 
 func NewServer(store *Store) *Server { return &Server{store: store} }
 
 // SetStripeSecret configures the Stripe webhook endpoint secret.
 func (s *Server) SetStripeSecret(secret string) { s.stripeSecret = secret }
+
+// SetHostedEnabled flips the CP-3 hosted-compute gate. Hard prerequisite
+// per THREAT_MODEL §4.2: do not enable without compute isolation
+// (rootless builds / microVM) — linked mode is unaffected.
+func (s *Server) SetHostedEnabled(on bool) { s.hostedEnabled = on }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -65,6 +71,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/subscription", s.handleGetSubscription)
 	mux.HandleFunc("GET /v1/metering", s.handleMetering)
 	mux.HandleFunc("GET /v1/daemons/bucket", s.handleDaemonBucket)
+	// CP-3: hosted worker provisioning + placement surface.
+	mux.HandleFunc("POST /v1/orgs/{id}/worker-link", s.handleWorkerLink)
+	mux.HandleFunc("GET /v1/placement", s.handlePlacement)
 	return mux
 }
 
@@ -134,11 +143,23 @@ func (s *Server) handleRegisterDaemon(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, reg)
 }
 
-func (s *Server) handleListDaemons(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleListDaemons(w http.ResponseWriter, r *http.Request) {
+	acct := s.accountAuth(r)
+	if acct == nil {
+		writeErr(w, http.StatusUnauthorized, "account token required")
+		return
+	}
+	s.store.mu.Lock()
 	out := make([]LinkedDaemon, 0, len(s.store.Daemons))
 	for _, d := range s.store.Daemons {
+		if org := s.store.Orgs[d.OrgID]; org.AccountID != acct.ID {
+			continue
+		}
+		d.SecretSHA256 = ""
+		d.RelaySecret = "" // never serialize live credentials
 		out = append(out, d)
 	}
+	s.store.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"daemons": out})
 }
 
@@ -320,8 +341,9 @@ func (s *Server) relayOrgRequest(w http.ResponseWriter, r *http.Request,
 		writeErr(w, http.StatusForbidden, "org not found for account")
 		return
 	}
-	if org.Compute == "hosted" {
-		writeErr(w, http.StatusNotImplemented, "hosted compute ships in CP-3")
+	if org.Compute == "hosted" && !s.hostedEnabled {
+		writeErr(w, http.StatusNotImplemented,
+			"hosted compute requires compute isolation (THREAT_MODEL §4.2) — gate not lifted")
 		return
 	}
 	if method == "POST" && daemonPath == "/v1/deploy" && s.store.SubscriptionBlocks(org.ID) {
@@ -348,12 +370,72 @@ func (s *Server) relayOrgRequest(w http.ResponseWriter, r *http.Request,
 		for k, v := range res.Headers {
 			w.Header().Set(k, v)
 		}
+		if res.Status == http.StatusOK && daemonPath == "/v1/deploy" {
+			var peek struct {
+				ReleaseID string `json:"release_id"`
+				Config    struct {
+					App struct {
+						Name string `json:"name"`
+					} `json:"app"`
+				} `json:"config"`
+			}
+			if json.Unmarshal(body, &peek) == nil && peek.Config.App.Name != "" {
+				s.store.RecordPlacement(Placement{
+					OrgID: org.ID, AppName: peek.Config.App.Name,
+					DaemonID: daemon.ID, Role: daemon.Role, ReleaseID: peek.ReleaseID,
+				})
+			}
+		}
 		w.WriteHeader(res.Status)
 		_, _ = w.Write(res.Body)
 	case <-time.After(time.Duration(defaultRelayMs) * time.Millisecond):
 		writeErr(w, http.StatusGatewayTimeout, ErrTaskTimeout.Error())
 	case <-r.Context().Done():
 	}
+}
+
+// handleWorkerLink mints a pairing code for provisioning a hosted worker
+// daemon — the operator-side launcher feeds it to `smallcloud cloud link`
+// on the worker instance (same daemon binary, compute=hosted).
+func (s *Server) handleWorkerLink(w http.ResponseWriter, r *http.Request) {
+	acct := s.accountAuth(r)
+	if acct == nil {
+		writeErr(w, http.StatusUnauthorized, "account token required")
+		return
+	}
+	orgID := r.PathValue("id")
+	if s.store.OrgOwnedBy(acct.ID, orgID) == nil {
+		writeErr(w, http.StatusForbidden, "org not found for account")
+		return
+	}
+	org := s.store.OrgByID(orgID)
+	if org == nil || org.Compute != "hosted" {
+		writeErr(w, http.StatusBadRequest, "org is not compute=hosted")
+		return
+	}
+	link, err := s.store.CreateLink(orgID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, link)
+}
+
+// handlePlacement reports where an app was last deployed (CP-3).
+func (s *Server) handlePlacement(w http.ResponseWriter, r *http.Request) {
+	acct := s.accountAuth(r)
+	if acct == nil {
+		writeErr(w, http.StatusUnauthorized, "account token required")
+		return
+	}
+	org := s.store.OrgByNameForAccount(acct.ID, r.URL.Query().Get("org_id"))
+	if org == nil {
+		writeErr(w, http.StatusForbidden, "org not found for account")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"placement": s.store.PlacementFor(org.ID, r.URL.Query().Get("app_name")),
+	})
 }
 
 // handleGitHubWebhook relays a raw GitHub delivery to the daemon that
