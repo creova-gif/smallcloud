@@ -53,6 +53,14 @@ type AppStatus struct {
 	LastSnapshot  *SnapshotMetadata `json:"last_snapshot,omitempty"`
 	MeteringStale bool              `json:"metering_stale,omitempty"`
 	Litestream    *ReplicaStatus    `json:"litestream,omitempty"`
+	Usage         *AppUsage         `json:"usage,omitempty"`
+}
+
+// AppUsage is the since-boot request/egress counter diagnostic surfaced
+// alongside budget state (EXP-G2). Billing truth stays AppBudgetState.
+type AppUsage struct {
+	Requests int64 `json:"requests"`
+	BytesOut int64 `json:"bytes_out"`
 }
 
 type DaemonState struct {
@@ -106,6 +114,7 @@ type Daemon struct {
 	meterMu       sync.Mutex
 	meterLedger   map[string]*meterLedger
 	lastMeterTick atomic.Int64
+	accessLogSrc  atomic.Pointer[accessLogSource]
 	fetcher       SourceFetcher
 	bindingsMu    sync.RWMutex
 	bindings      map[string]RepoBinding
@@ -151,6 +160,32 @@ func (d *Daemon) persistNow() {
 	if err := d.SaveState(filepath.Join(*dir, "state.json")); err != nil {
 		d.audit.Record(AuditEvent{Type: "state_persist_failed", Detail: err.Error()})
 	}
+}
+
+// EnableRequestMetering registers the Caddy access-log usage source and
+// points route rendering at dir so site blocks emit per-site JSON logs
+// (EXP-G2). Reapply makes existing routes start logging immediately.
+func (d *Daemon) EnableRequestMetering(dir string) error {
+	if strings.TrimSpace(dir) == "" {
+		return errors.New("access log dir required")
+	}
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	d.accessLogSrc.Store(newAccessLogSource(dir))
+	d.router.SetAccessLogDir(dir)
+	return d.router.Reapply()
+}
+
+// usageFor returns the since-boot request/egress counters for an app.
+func (d *Daemon) usageFor(orgID, appName string) *AppUsage {
+	d.meterMu.Lock()
+	defer d.meterMu.Unlock()
+	l, ok := d.meterLedger[tenantKey(orgID, appName)]
+	if !ok || (l.requests == 0 && l.bytesOut == 0) {
+		return nil
+	}
+	return &AppUsage{Requests: l.requests, BytesOut: l.bytesOut}
 }
 
 // replicas returns the litestream supervisor, or nil until SetStateDir runs.
@@ -1220,6 +1255,7 @@ func (d *Daemon) Status(orgID, appName string) (AppStatus, error) {
 		MeteringStale: d.MeteringStale(),
 		LastSnapshot:  snapCopy,
 		Litestream:    d.replicaStatus(tenantKey(orgID, appName)),
+		Usage:         d.usageFor(orgID, appName),
 	}, nil
 }
 

@@ -113,6 +113,7 @@ type CaddyRouter struct {
 	applier      ProxyApplier
 	healthPathFn func(orgID, appName string) string
 	lastGoodFn   func(caddyfile string)
+	accessLogDir string
 }
 
 func NewCaddyRouter() *CaddyRouter {
@@ -156,6 +157,23 @@ func (r *CaddyRouter) SetLastGoodWriter(fn func(caddyfile string)) {
 	r.lastGoodFn = fn
 }
 
+// SetAccessLogDir enables per-site JSON access logs in rendered blocks
+// (EXP-G2). Takes effect on the next apply; pair with Reapply for immediate.
+func (r *CaddyRouter) SetAccessLogDir(dir string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.accessLogDir = dir
+}
+
+// Reapply re-renders and applies the current route table — used after
+// config-affecting changes (access-log dir) so they take effect without
+// waiting for the next route mutation.
+func (r *CaddyRouter) Reapply() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.applyTableLocked()
+}
+
 // applyTableLocked renders the complete route table and applies it atomically.
 // /load replaces Caddy's whole config, so applying a single entry would wipe
 // every other app's routes. Caller holds r.mu; applies serialize under it.
@@ -170,7 +188,7 @@ func (r *CaddyRouter) applyTableLocked() error {
 			}
 		}
 	}
-	table := RenderRouteTable(entries, healthPaths)
+	table := renderRouteTable(entries, healthPaths, r.accessLogDir)
 	if err := r.applier.ApplyConfig("", table); err != nil {
 		return err
 	}
@@ -423,29 +441,55 @@ func (r *CaddyRouter) RestoreRoutes(routes map[string]*RouteEntry) {
 // every /load replaces Caddy's whole config, so a per-entry POST wipes all
 // other apps. Entries are sorted by domain for deterministic output.
 func RenderRouteTable(entries []RouteEntry, healthPaths map[string]string) string {
+	return renderRouteTable(entries, healthPaths, "")
+}
+
+func renderRouteTable(entries []RouteEntry, healthPaths map[string]string, accessLogDir string) string {
 	sorted := make([]RouteEntry, len(entries))
 	copy(sorted, entries)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Domain < sorted[j].Domain })
 	var b strings.Builder
 	for _, e := range sorted {
-		b.WriteString(RenderCaddyfile(e, healthPaths[tenantKey(e.OrgID, e.AppName)]))
+		b.WriteString(renderCaddyfile(e, healthPaths[tenantKey(e.OrgID, e.AppName)], accessLogDir))
 	}
 	return b.String()
 }
 
 func RenderCaddyfile(entry RouteEntry, healthPath string) string {
+	return renderCaddyfile(entry, healthPath, "")
+}
+
+// writeAccessLog emits the per-site `log` directive sending JSON access
+// records to <dir>/<domain>.access.log (EXP-G2). Per-site files keep Caddy
+// writers from interleaving lines.
+func writeAccessLog(b *strings.Builder, domain, dir string) {
+	if dir == "" {
+		return
+	}
+	b.WriteString("\tlog {\n\t\toutput file ")
+	b.WriteString(dir)
+	b.WriteByte('/')
+	b.WriteString(domain)
+	b.WriteString(".access.log\n\t\tformat json\n\t}\n")
+}
+
+func renderCaddyfile(entry RouteEntry, healthPath, accessLogDir string) string {
 	var b strings.Builder
 	b.Grow(512)
 	if entry.Halted {
 		b.WriteString(entry.Domain)
-		b.WriteString(" {\n\theader Retry-After 3600\n\trespond \"402 Payment Required: SmallCloud monthly spend cap reached\" 402\n}\n")
+		b.WriteString(" {\n")
+		writeAccessLog(&b, entry.Domain, accessLogDir)
+		b.WriteString("\theader Retry-After 3600\n\trespond \"402 Payment Required: SmallCloud monthly spend cap reached\" 402\n}\n")
 		return b.String()
 	}
 	if healthPath == "" {
 		healthPath = "/healthz"
 	}
 	b.WriteString(entry.Domain)
-	b.WriteString(" {\n\tencode zstd gzip\n\treverse_proxy ")
+	b.WriteString(" {\n")
+	writeAccessLog(&b, entry.Domain, accessLogDir)
+	b.WriteString("\tencode zstd gzip\n\treverse_proxy ")
 	b.WriteString(entry.ActiveUpstream)
 	if entry.CanaryWeight > 0 && entry.StandbyUpstream != "" {
 		activeWeight := 100 - entry.CanaryWeight

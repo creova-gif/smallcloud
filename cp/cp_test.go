@@ -5,10 +5,10 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"strconv"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -479,9 +479,9 @@ func TestDaemonBucketProvisioning(t *testing.T) {
 		t.Fatalf("bucket: %d %s", rec.Code, rec.Body)
 	}
 	var out struct {
-		Bucket    ManagedBucket `json:"bucket"`
-		OrgName   string        `json:"org_name"`
-		URLTmpl   string        `json:"replica_url_template"`
+		Bucket  ManagedBucket `json:"bucket"`
+		OrgName string        `json:"org_name"`
+		URLTmpl string        `json:"replica_url_template"`
 	}
 	_ = json.NewDecoder(rec.Body).Decode(&out)
 	if out.Bucket.Bucket != "sc-managed" || out.Bucket.AccessKey == "" || out.OrgName != "acme" {

@@ -522,6 +522,13 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 
 	// Daemon-owned metering: runtime-hours aggregation is the spend signal
 	// — caller-supplied delta_usd is only a manual adjustment (EXP-G).
+	// EXP-G2: per-site Caddy access logs add request/egress metering when
+	// SMALLCLOUD_CADDY_ACCESS_LOG_DIR is set.
+	if logDir := strings.TrimSpace(os.Getenv("SMALLCLOUD_CADDY_ACCESS_LOG_DIR")); logDir != "" {
+		if err := d.EnableRequestMetering(logDir); err != nil {
+			return fmt.Errorf("enable request metering: %w", err)
+		}
+	}
 	go d.StartMetering(context.Background())
 	go d.StartPreviewReaper(context.Background(), 0)
 
