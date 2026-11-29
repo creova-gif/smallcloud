@@ -164,7 +164,7 @@ func (d *Daemon) tunnelLoop(ctx context.Context) {
 	client := &http.Client{Timeout: 40 * time.Second}
 	handler := d.Handler()
 	backoff := time.Second
-	go d.resyncBindings()
+	go d.resyncBindingsLoop(inner)
 	go d.fetchManagedBucket()
 
 	for {
@@ -339,17 +339,59 @@ func (d *Daemon) managedReplicaCreds() (access, secret string) {
 	return d.cloudLink.ManagedBucket.AccessKey, d.cloudLink.ManagedBucket.SecretKey
 }
 
-// resyncBindings re-reports all repo bindings to CP (called on tunnel
-// start so the repo index survives CP restarts).
-func (d *Daemon) resyncBindings() {
-	d.bindingsMu.RLock()
-	repos := make([]string, 0, len(d.bindings))
-	for repo := range d.bindings {
-		repos = append(repos, repo)
+// resyncBindingsLoop re-reports the daemon's repo bindings to CP on tunnel
+// start and every resyncBindingsInterval — per-event reports are best-effort
+// and a missed one previously lasted until the next StartTunnel. The
+// snapshot carries the full set so CP can drop stale entries for this
+// daemon too (a binding removed while CP was unreachable).
+func (d *Daemon) resyncBindingsLoop(ctx context.Context) {
+	report := func() {
+		d.bindingsMu.RLock()
+		repos := make([]string, 0, len(d.bindings))
+		for repo := range d.bindings {
+			repos = append(repos, repo)
+		}
+		d.bindingsMu.RUnlock()
+		d.reportBindingsSnapshot(repos)
 	}
-	d.bindingsMu.RUnlock()
-	for _, repo := range repos {
-		d.reportBinding(repo, "add")
+	report()
+	ticker := time.NewTicker(resyncBindingsInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			report()
+		}
+	}
+}
+
+const resyncBindingsInterval = 2 * time.Minute
+
+// reportBindingsSnapshot posts the daemon's full repo set; CP replaces
+// this daemon's repo-index entries wholesale.
+func (d *Daemon) reportBindingsSnapshot(repos []string) {
+	d.cloudMu.Lock()
+	link := d.cloudLink
+	d.cloudMu.Unlock()
+	if link == nil {
+		return
+	}
+	body, _ := json.Marshal(struct {
+		Kind  string   `json:"kind"`
+		Repos []string `json:"repos"`
+	}{Kind: "bindings_snapshot", Repos: repos})
+	req, err := http.NewRequest(http.MethodPost, link.CPURL+"/v1/tunnel/events", bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+link.DaemonID+":"+link.Secret)
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err == nil {
+		resp.Body.Close()
 	}
 }
 

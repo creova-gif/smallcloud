@@ -560,6 +560,7 @@ func (s *Server) handleTunnelEvents(w http.ResponseWriter, r *http.Request) {
 		Kind   string            `json:"kind"`
 		Repo   string            `json:"repo,omitempty"`
 		Action string            `json:"action,omitempty"`
+		Repos  []string          `json:"repos,omitempty"`
 		Extra  map[string]string `json:"extra,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&ev); err != nil {
@@ -569,6 +570,8 @@ func (s *Server) handleTunnelEvents(w http.ResponseWriter, r *http.Request) {
 	switch ev.Kind {
 	case "binding":
 		s.store.TrackBinding(d.ID, ev.Repo, ev.Action)
+	case "bindings_snapshot":
+		s.store.ReplaceBindingsFor(d.ID, ev.Repos)
 	case "metering":
 		usd, _ := strconv.ParseFloat(ev.Extra["delta_usd"], 64)
 		if usd > 0 {

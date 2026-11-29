@@ -409,6 +409,35 @@ func TestTunnelEventsDriveRepoIndex(t *testing.T) {
 	}
 }
 
+func TestBindingsSnapshotReplacesDaemonEntries(t *testing.T) {
+	store, h, _, _, _, reg := linkedFixture(t)
+	auth := "Bearer " + reg.Daemon.ID + ":" + reg.Secret
+
+	store.TrackBinding(reg.Daemon.ID, "acme/stale", "add")
+	store.TrackBinding(reg.Daemon.ID, "acme/keep", "add")
+
+	body, _ := json.Marshal(map[string]any{
+		"kind": "bindings_snapshot", "repos": []string{"acme/keep", "acme/new"},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/tunnel/events", bytes.NewReader(body))
+	req.Header.Set("Authorization", auth)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("snapshot: %d", rec.Code)
+	}
+
+	if d := store.DaemonForRepo("acme/stale"); d != nil {
+		t.Fatal("stale entry survived snapshot")
+	}
+	for _, repo := range []string{"acme/keep", "acme/new"} {
+		if d := store.DaemonForRepo(repo); d == nil || d.ID != reg.Daemon.ID {
+			t.Fatalf("%s not indexed to daemon", repo)
+		}
+	}
+}
+
 func stripeSig(body []byte, secret string, ts int64) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(strconv.FormatInt(ts, 10)))

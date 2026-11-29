@@ -305,6 +305,22 @@ func (s *Store) TrackBinding(daemonID, repo, action string) {
 	s.persistLocked()
 }
 
+// ReplaceBindingsFor swaps a daemon's repo-index entries for the reported
+// set — heals both missed adds and missed removes after a CP outage.
+func (s *Store) ReplaceBindingsFor(daemonID string, repos []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for repo, id := range s.repoIndex {
+		if id == daemonID {
+			delete(s.repoIndex, repo)
+		}
+	}
+	for _, repo := range repos {
+		s.repoIndex[repo] = daemonID
+	}
+	s.persistLocked()
+}
+
 // OrgByID returns the org or nil.
 func (s *Store) OrgByID(orgID string) *Org {
 	s.mu.Lock()
