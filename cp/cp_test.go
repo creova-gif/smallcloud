@@ -27,8 +27,15 @@ func TestAccountOrgLinkRegister(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("account: %d %s", rec.Code, rec.Body)
 	}
-	var acct Account
-	_ = json.NewDecoder(rec.Body).Decode(&acct)
+	var acctOut struct {
+		Account Account `json:"account"`
+		Token   string  `json:"token"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&acctOut)
+	acct := acctOut.Account
+	if acctOut.Token == "" {
+		t.Fatal("no account token returned")
+	}
 
 	rec = post(t, h, "/v1/orgs", map[string]string{"account_id": acct.ID, "name": "acme", "compute": "linked"})
 	if rec.Code != http.StatusOK {
@@ -48,13 +55,13 @@ func TestAccountOrgLinkRegister(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("register: %d %s", rec.Code, rec.Body)
 	}
-	var out struct {
-		Daemon LinkedDaemon `json:"daemon"`
-		Secret string       `json:"secret"`
+	var reg Registration
+	_ = json.NewDecoder(rec.Body).Decode(&reg)
+	if reg.Daemon.ID == "" || reg.Secret == "" || reg.Daemon.OrgID != org.ID {
+		t.Fatalf("bad register: %+v", reg)
 	}
-	_ = json.NewDecoder(rec.Body).Decode(&out)
-	if out.Daemon.ID == "" || out.Secret == "" || out.Daemon.OrgID != org.ID {
-		t.Fatalf("bad register: %+v", out)
+	if reg.Relay.Secret == "" || reg.Relay.Record.OrgScope != "acme" {
+		t.Fatalf("no relay token minted: %+v", reg.Relay)
 	}
 
 	// One-time use — second register with same code fails.
@@ -69,10 +76,11 @@ func TestTunnelPollRespond(t *testing.T) {
 	s := NewServer(store)
 	h := s.Handler()
 
-	acct := store.CreateAccount("dev@x.io")
+	acct, _ := store.CreateAccount("dev@x.io")
 	org, _ := store.CreateOrg(acct.ID, "acme", "linked")
 	link, _ := store.CreateLink(org.ID)
-	d, secret, _ := store.RegisterDaemon(link.Code, "home")
+	reg, _ := store.RegisterDaemon(link.Code, "home")
+	d, secret := reg.Daemon, reg.Secret
 	auth := "Bearer " + d.ID + ":" + secret
 
 	// Poll with no work → 204 quickly.
@@ -137,10 +145,11 @@ func TestRelayEndToEnd(t *testing.T) {
 	s := NewServer(store)
 	h := s.Handler()
 
-	acct := store.CreateAccount("dev@x.io")
+	acct, _ := store.CreateAccount("dev@x.io")
 	org, _ := store.CreateOrg(acct.ID, "acme", "linked")
 	link, _ := store.CreateLink(org.ID)
-	d, secret, _ := store.RegisterDaemon(link.Code, "home")
+	reg, _ := store.RegisterDaemon(link.Code, "home")
+	d, secret := reg.Daemon, reg.Secret
 
 	// Simulate the daemon side: poll → answer with a canned response.
 	go func() {
@@ -176,5 +185,179 @@ func TestRelayUnknownDaemon(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404, got %d", rec.Code)
+	}
+}
+
+func linkedFixture(t *testing.T) (*Store, http.Handler, Account, string, Org, Registration) {
+	t.Helper()
+	store := NewStore(t.TempDir() + "/state.json")
+	h := NewServer(store).Handler()
+	acct, token := store.CreateAccount("dev@x.io")
+	org, _ := store.CreateOrg(acct.ID, "acme", "linked")
+	link, _ := store.CreateLink(org.ID)
+	reg, _ := store.RegisterDaemon(link.Code, "home")
+	return store, h, acct, token, org, reg
+}
+
+func TestDeployRelayAccountScoped(t *testing.T) {
+	store, h, acct, token, org, reg := linkedFixture(t)
+
+	// No online daemon yet → 503.
+	body := `{"config":{"app":{"org_id":"acme","name":"demo"}},"release_id":"v1"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/deploy", bytes.NewReader([]byte(body)))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 offline, got %d: %s", rec.Code, rec.Body)
+	}
+
+	// Wrong account → 403.
+	other, otherTok := store.CreateAccount("other@x.io")
+	_ = other
+	req = httptest.NewRequest(http.MethodPost, "/v1/deploy", bytes.NewReader([]byte(body)))
+	req.Header.Set("Authorization", "Bearer "+otherTok)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", rec.Code)
+	}
+
+	// Hosted org → 501.
+	hosted, _ := store.CreateOrg(acct.ID, "hosted-org", "hosted")
+	_ = hosted
+	hbody := `{"config":{"app":{"org_id":"hosted-org","name":"demo"}},"release_id":"v1"}`
+	req = httptest.NewRequest(http.MethodPost, "/v1/deploy", bytes.NewReader([]byte(hbody)))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501, got %d", rec.Code)
+	}
+
+	// Daemon online: mark seen + answer the relayed task.
+	store.NoteSeen(reg.Daemon.ID)
+	go func() {
+		for i := 0; i < 200; i++ {
+			if task := store.Poll(reg.Daemon.ID, 50*time.Millisecond); task != nil {
+				if task.Headers["Authorization"] != "Bearer "+reg.Relay.Secret {
+					t.Errorf("task missing relay auth: %v", task.Headers)
+				}
+				if task.Path != "/v1/deploy" || task.Method != "POST" {
+					t.Errorf("bad task: %s %s", task.Method, task.Path)
+				}
+				_ = store.Resolve(reg.Daemon.ID, TunnelResult{
+					ID: task.ID, Status: 200,
+					Headers: map[string]string{"Content-Type": "application/json"},
+					Body:    []byte(`{"url":"https://demo.acme.example.com"}`),
+				})
+				return
+			}
+		}
+		t.Error("deploy task never reached tunnel queue")
+	}()
+
+	req = httptest.NewRequest(http.MethodPost, "/v1/deploy", bytes.NewReader([]byte(body)))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("deploy: %d %s", rec.Code, rec.Body)
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte("demo.acme.example.com")) {
+		t.Fatalf("deploy body: %s", rec.Body)
+	}
+	_ = org
+}
+
+func TestWebhookRelayVerbatim(t *testing.T) {
+	store, h, _, _, _, reg := linkedFixture(t)
+	store.TrackBinding(reg.Daemon.ID, "acme/app-repo", "add")
+
+	payload := `{"repository":{"full_name":"acme/app-repo"},"ref":"refs/heads/main"}`
+	go func() {
+		for i := 0; i < 200; i++ {
+			if task := store.Poll(reg.Daemon.ID, 50*time.Millisecond); task != nil {
+				if task.Path != "/webhooks/github" {
+					t.Errorf("wrong path: %s", task.Path)
+				}
+				if task.Headers["X-Hub-Signature-256"] != "sha256=abc" ||
+					task.Headers["X-GitHub-Event"] != "push" {
+					t.Errorf("headers not verbatim: %v", task.Headers)
+				}
+				if !bytes.Equal(task.Body, []byte(payload)) {
+					t.Errorf("body not verbatim")
+				}
+				_ = store.Resolve(reg.Daemon.ID, TunnelResult{
+					ID: task.ID, Status: 202,
+					Headers: map[string]string{"Content-Type": "application/json"},
+					Body:    []byte(`{"outcome":"deploy"}`),
+				})
+				return
+			}
+		}
+		t.Error("webhook task never reached tunnel queue")
+	}()
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/github", bytes.NewReader([]byte(payload)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Hub-Signature-256", "sha256=abc")
+	req.Header.Set("X-GitHub-Event", "push")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("webhook relay: %d %s", rec.Code, rec.Body)
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte(`"outcome":"deploy"`)) {
+		t.Fatalf("webhook body: %s", rec.Body)
+	}
+}
+
+func TestWebhookUnboundRepo(t *testing.T) {
+	_, h, _, _, _, _ := linkedFixture(t)
+	req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/github",
+		bytes.NewReader([]byte(`{"repository":{"full_name":"nobody/repo"}}`)))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", rec.Code)
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte("unbound_repo")) {
+		t.Fatalf("body: %s", rec.Body)
+	}
+}
+
+func TestTunnelEventsDriveRepoIndex(t *testing.T) {
+	store, h, _, _, _, reg := linkedFixture(t)
+	auth := "Bearer " + reg.Daemon.ID + ":" + reg.Secret
+
+	body, _ := json.Marshal(map[string]string{
+		"kind": "binding", "repo": "acme/repo", "action": "add",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/tunnel/events", bytes.NewReader(body))
+	req.Header.Set("Authorization", auth)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("events: %d", rec.Code)
+	}
+	if d := store.DaemonForRepo("acme/repo"); d == nil || d.ID != reg.Daemon.ID {
+		t.Fatal("repo index not populated")
+	}
+
+	body, _ = json.Marshal(map[string]string{
+		"kind": "binding", "repo": "acme/repo", "action": "remove",
+	})
+	req = httptest.NewRequest(http.MethodPost, "/v1/tunnel/events", bytes.NewReader(body))
+	req.Header.Set("Authorization", auth)
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("remove event: %d", rec.Code)
+	}
+	if store.DaemonForRepo("acme/repo") != nil {
+		t.Fatal("repo index not cleared")
 	}
 }

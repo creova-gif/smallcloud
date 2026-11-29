@@ -67,6 +67,10 @@ func (d *Daemon) CloudRegister(ctx context.Context, cpURL, code, label string) (
 			ID string `json:"id"`
 		} `json:"daemon"`
 		Secret string `json:"secret"`
+		Relay  struct {
+			Record TokenRecord `json:"record"`
+			Secret string      `json:"secret"`
+		} `json:"relay"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.Secret == "" {
 		return nil, fmt.Errorf("bad register response: %v", err)
@@ -76,9 +80,25 @@ func (d *Daemon) CloudRegister(ctx context.Context, cpURL, code, label string) (
 	d.cloudMu.Lock()
 	d.cloudLink = link
 	d.cloudMu.Unlock()
+	// Install the CP-minted org-scoped relay token — relayed requests
+	// present it, so CP traffic is real scoped traffic on this daemon.
+	if out.Relay.Record.ID != "" {
+		d.installScopedToken(out.Relay.Record)
+	}
 	d.persistNow()
 	d.audit.Record(AuditEvent{Type: "cloud_linked", Detail: "daemon_id=" + link.DaemonID})
 	return link, nil
+}
+
+// installScopedToken inserts a CP-pushed TokenRecord (already hashed —
+// the daemon never sees the plaintext relay secret).
+func (d *Daemon) installScopedToken(rec TokenRecord) {
+	d.tokensMu.Lock()
+	if d.tokens == nil {
+		d.tokens = make(map[string]TokenRecord)
+	}
+	d.tokens[rec.ID] = rec
+	d.tokensMu.Unlock()
 }
 
 // CloudUnlink forgets the link and stops the tunnel loop.
@@ -131,6 +151,7 @@ func (d *Daemon) tunnelLoop(ctx context.Context) {
 	client := &http.Client{Timeout: 40 * time.Second}
 	handler := d.Handler()
 	backoff := time.Second
+	go d.resyncBindings()
 
 	for {
 		if inner.Err() != nil {
@@ -194,6 +215,53 @@ func pollTask(ctx context.Context, client *http.Client, link *CloudLink) (*cpTas
 		return nil, err
 	}
 	return &task, nil
+}
+
+// reportEvent posts a daemon→CP event (best-effort, drop on failure).
+func (d *Daemon) reportEvent(kind string, payload map[string]string) {
+	d.cloudMu.Lock()
+	link := d.cloudLink
+	d.cloudMu.Unlock()
+	if link == nil {
+		return
+	}
+	body, _ := json.Marshal(struct {
+		Kind   string            `json:"kind"`
+		Repo   string            `json:"repo,omitempty"`
+		Action string            `json:"action,omitempty"`
+		Extra  map[string]string `json:"extra,omitempty"`
+	}{Kind: kind, Repo: payload["repo"], Action: payload["action"], Extra: payload})
+	req, err := http.NewRequest(http.MethodPost, link.CPURL+"/v1/tunnel/events", bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+link.DaemonID+":"+link.Secret)
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err == nil {
+		resp.Body.Close()
+	}
+}
+
+// reportBinding notifies CP of a repo binding change — drives the CP
+// webhook relay's repo index.
+func (d *Daemon) reportBinding(repo, action string) {
+	go d.reportEvent("binding", map[string]string{"repo": repo, "action": action})
+}
+
+// resyncBindings re-reports all repo bindings to CP (called on tunnel
+// start so the repo index survives CP restarts).
+func (d *Daemon) resyncBindings() {
+	d.bindingsMu.RLock()
+	repos := make([]string, 0, len(d.bindings))
+	for repo := range d.bindings {
+		repos = append(repos, repo)
+	}
+	d.bindingsMu.RUnlock()
+	for _, repo := range repos {
+		d.reportBinding(repo, "add")
+	}
 }
 
 // executeTask runs the relayed request through the daemon's own handler —

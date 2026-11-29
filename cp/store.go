@@ -23,9 +23,10 @@ var (
 
 // Account is a human identity on the control plane.
 type Account struct {
-	ID        string `json:"id"`
-	Email     string `json:"email"`
-	CreatedAt string `json:"created_at"`
+	ID          string `json:"id"`
+	Email       string `json:"email"`
+	TokenSHA256 string `json:"token_sha256"` // sc_acct_* — shown once at creation
+	CreatedAt   string `json:"created_at"`
 }
 
 // Org groups apps + daemons under billing ownership.
@@ -49,6 +50,7 @@ type LinkedDaemon struct {
 	ID           string `json:"id"`
 	OrgID        string `json:"org_id"`
 	SecretSHA256 string `json:"secret_sha256"`
+	RelaySecret  string `json:"relay_secret"` // sc_cp_* token CP presents on relayed tasks
 	Label        string `json:"label,omitempty"`
 	ConnectedAt  string `json:"connected_at,omitempty"`
 	LastSeenAt   string `json:"last_seen_at,omitempty"`
@@ -93,27 +95,145 @@ type Store struct {
 	tasks   map[string]chan TunnelResult
 	queues  map[string][]TunnelTask // daemonID → pending tasks
 	results map[string]TunnelResult
+	// repoIndex maps repo full_name → daemonID — populated by daemon
+	// binding events so the webhook relay can route deliveries.
+	repoIndex map[string]string
 }
 
 func NewStore(path string) *Store {
 	return &Store{
-		path:     path,
-		Accounts: make(map[string]Account),
-		Orgs:     make(map[string]Org),
-		Links:    make(map[string]Link),
-		Daemons:  make(map[string]LinkedDaemon),
-		tasks:    make(map[string]chan TunnelResult),
-		queues:   make(map[string][]TunnelTask),
-		results:  make(map[string]TunnelResult),
+		path:      path,
+		Accounts:  make(map[string]Account),
+		Orgs:      make(map[string]Org),
+		Links:     make(map[string]Link),
+		Daemons:   make(map[string]LinkedDaemon),
+		tasks:     make(map[string]chan TunnelResult),
+		queues:    make(map[string][]TunnelTask),
+		results:   make(map[string]TunnelResult),
+		repoIndex: make(map[string]string),
 	}
 }
 
-func (s *Store) CreateAccount(email string) Account {
+func (s *Store) CreateAccount(email string) (Account, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	a := Account{ID: newID("acct"), Email: email, CreatedAt: time.Now().UTC().Format(time.RFC3339)}
+	token, err := mintSecretWithPrefix("sc_acct")
+	if err != nil {
+		return Account{}, ""
+	}
+	a := Account{ID: newID("acct"), Email: email,
+		TokenSHA256: hashSecret(token),
+		CreatedAt:   time.Now().UTC().Format(time.RFC3339)}
 	s.Accounts[a.ID] = a
-	return a
+	return a, token
+}
+
+// AuthenticateAccount resolves an sc_acct_* bearer token to its account.
+func (s *Store) AuthenticateAccount(token string) *Account {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := hashSecret(token)
+	for _, a := range s.Accounts {
+		if a.TokenSHA256 == h {
+			acct := a
+			return &acct
+		}
+	}
+	return nil
+}
+
+// OrgOwnedBy returns the org if it belongs to the account.
+func (s *Store) OrgOwnedBy(accountID, orgID string) *Org {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, o := range s.Orgs {
+		if o.ID == orgID && o.AccountID == accountID {
+			org := o
+			return &org
+		}
+	}
+	return nil
+}
+
+// OrgByNameForAccount resolves an org by its name scoped to an account.
+func (s *Store) OrgByNameForAccount(accountID, name string) *Org {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, o := range s.Orgs {
+		if o.Name == name && o.AccountID == accountID {
+			org := o
+			return &org
+		}
+	}
+	return nil
+}
+
+// OnlineDaemonForOrg returns a linked daemon for the org that polled
+// recently (liveness window 90s).
+func (s *Store) OnlineDaemonForOrg(orgID string) *LinkedDaemon {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cutoff := time.Now().Add(-90 * time.Second)
+	for _, d := range s.Daemons {
+		if d.OrgID != orgID {
+			continue
+		}
+		seen, err := time.Parse(time.RFC3339, d.LastSeenAt)
+		if err == nil && seen.After(cutoff) {
+			daemon := d
+			return &daemon
+		}
+	}
+	return nil
+}
+
+// NoteSeen updates a daemon's liveness timestamp (called on tunnel poll).
+func (s *Store) NoteSeen(daemonID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d, ok := s.Daemons[daemonID]; ok {
+		d.LastSeenAt = time.Now().UTC().Format(time.RFC3339)
+		s.Daemons[daemonID] = d
+	}
+}
+
+// TrackBinding records repo→daemon routing learned from daemon events.
+func (s *Store) TrackBinding(daemonID, repo, action string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if action == "remove" {
+		delete(s.repoIndex, repo)
+		return
+	}
+	s.repoIndex[repo] = daemonID
+}
+
+// DaemonByID returns a registered daemon or nil.
+func (s *Store) DaemonByID(daemonID string) *LinkedDaemon {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.Daemons[daemonID]
+	if !ok {
+		return nil
+	}
+	daemon := d
+	return &daemon
+}
+
+// DaemonForRepo resolves a repo full_name to its linked daemon.
+func (s *Store) DaemonForRepo(repo string) *LinkedDaemon {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, ok := s.repoIndex[repo]
+	if !ok {
+		return nil
+	}
+	d, ok := s.Daemons[id]
+	if !ok {
+		return nil
+	}
+	daemon := d
+	return &daemon
 }
 
 func (s *Store) CreateOrg(accountID, name, compute string) (Org, error) {
@@ -149,28 +269,73 @@ func (s *Store) CreateLink(orgID string) (Link, error) {
 	return l, nil
 }
 
-// RegisterDaemon exchanges a pairing code for a daemon credential. The
-// plaintext secret returns once; only its hash persists.
-func (s *Store) RegisterDaemon(code, label string) (LinkedDaemon, string, error) {
+// RelayToken is the CP-minted org-scoped credential pushed to the daemon
+// at link time — relayed requests present it, so CP traffic gets real
+// tenant isolation rather than a god-mode side channel.
+type RelayToken struct {
+	Record RelayTokenRecord `json:"record"`
+	Secret string           `json:"secret"` // plaintext — daemon stores only its sha
+}
+
+// RelayTokenRecord mirrors the daemon's TokenRecord (daemon/tokens.go).
+type RelayTokenRecord struct {
+	ID           string `json:"id"`
+	Label        string `json:"label,omitempty"`
+	OrgScope     string `json:"org_scope"`
+	SecretSHA256 string `json:"secret_sha256"`
+	CreatedAt    string `json:"created_at"`
+}
+
+// Registration is what a daemon receives for a pairing code.
+type Registration struct {
+	Daemon LinkedDaemon `json:"daemon"`
+	Secret string       `json:"secret"`
+	Relay  RelayToken   `json:"relay"`
+}
+
+// RegisterDaemon exchanges a pairing code for a daemon credential plus a
+// CP-minted relay token. Plaintext secrets return once; hashes persist.
+func (s *Store) RegisterDaemon(code, label string) (Registration, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	l, ok := s.Links[code]
 	if !ok {
-		return LinkedDaemon{}, "", ErrPairingExpired
+		return Registration{}, ErrPairingExpired
 	}
 	exp, err := time.Parse(time.RFC3339, l.ExpiresAt)
 	if err != nil || time.Now().UTC().After(exp) {
-		return LinkedDaemon{}, "", ErrPairingExpired
+		return Registration{}, ErrPairingExpired
+	}
+	org, ok := s.Orgs[l.OrgID]
+	if !ok {
+		return Registration{}, ErrDaemonMissing
 	}
 	secret, err := mintSecret()
 	if err != nil {
-		return LinkedDaemon{}, "", err
+		return Registration{}, err
+	}
+	relaySecret, err := mintSecret()
+	if err != nil {
+		return Registration{}, err
 	}
 	d := LinkedDaemon{ID: newID("daemon"), OrgID: l.OrgID, Label: label,
-		SecretSHA256: hashSecret(secret)}
+		SecretSHA256: hashSecret(secret), RelaySecret: relaySecret}
 	s.Daemons[d.ID] = d
 	delete(s.Links, code) // one-time use
-	return d, secret, nil
+	return Registration{
+		Daemon: d,
+		Secret: secret,
+		Relay: RelayToken{
+			Secret: relaySecret,
+			Record: RelayTokenRecord{
+				ID:           newID("tok"),
+				Label:        "cp-relay",
+				OrgScope:     org.Name,
+				SecretSHA256: hashSecret(relaySecret),
+				CreatedAt:    time.Now().UTC().Format(time.RFC3339),
+			},
+		},
+	}, nil
 }
 
 // Authenticate resolves a daemon's presented credential.
@@ -256,11 +421,15 @@ func (s *Store) CancelWaiters(daemonID string) {
 }
 
 func mintSecret() (string, error) {
+	return mintSecretWithPrefix("sc_cp")
+}
+
+func mintSecretWithPrefix(prefix string) (string, error) {
 	buf := make([]byte, 24)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
 	}
-	return "sc_cp_" + hex.EncodeToString(buf), nil
+	return prefix + "_" + hex.EncodeToString(buf), nil
 }
 
 func hashSecret(secret string) string {

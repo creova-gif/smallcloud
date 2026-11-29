@@ -20,7 +20,7 @@ func newCPFixture(t *testing.T) (*httptest.Server, *cp.Store, string) {
 	srv := httptest.NewServer(cp.NewServer(store).Handler())
 	t.Cleanup(srv.Close)
 
-	acct := store.CreateAccount("dev@x.io")
+	acct, _ := store.CreateAccount("dev@x.io")
 	org, err := store.CreateOrg(acct.ID, "acme", "linked")
 	if err != nil {
 		t.Fatalf("org: %v", err)
@@ -45,6 +45,17 @@ func TestCloudRegister(t *testing.T) {
 	}
 	if got := d.CloudLinkState(); got == nil || got.DaemonID != link.DaemonID {
 		t.Fatalf("state: %+v", got)
+	}
+	// The CP-minted relay token is installed as an ordinary scoped token.
+	var relay *TokenRecord
+	for _, tok := range d.ListTokens() {
+		if tok.Label == "cp-relay" {
+			t := tok
+			relay = &t
+		}
+	}
+	if relay == nil || relay.OrgScope != "acme" {
+		t.Fatalf("relay token not installed: %+v", d.ListTokens())
 	}
 
 	// Bad code → error.
@@ -133,5 +144,42 @@ func TestTunnelExecutesAgainstDaemon(t *testing.T) {
 	// Linked daemon authenticates against CP.
 	if _, err := store.Authenticate(link.DaemonID, link.Secret); err != nil {
 		t.Fatalf("daemon auth: %v", err)
+	}
+}
+
+func TestBindingEventsReachCP(t *testing.T) {
+	srv, store, code := newCPFixture(t)
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	if _, err := d.CloudRegister(context.Background(), srv.URL, code, "home"); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if _, err := d.AddBinding("acme/repo", "acme", "demo", "main"); err != nil {
+		t.Fatalf("bind: %v", err)
+	}
+
+	// Event is fire-and-forget — poll the repo index briefly.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := store.DaemonForRepo("acme/repo"); got != nil && got.ID == d.CloudLinkState().DaemonID {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := store.DaemonForRepo("acme/repo"); got == nil || got.ID != d.CloudLinkState().DaemonID {
+		t.Fatal("binding event never reached CP repo index")
+	}
+
+	if err := d.RemoveBinding("acme/repo"); err != nil {
+		t.Fatalf("unbind: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if store.DaemonForRepo("acme/repo") == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if store.DaemonForRepo("acme/repo") != nil {
+		t.Fatal("remove event never cleared repo index")
 	}
 }

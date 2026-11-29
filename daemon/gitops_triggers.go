@@ -125,6 +125,7 @@ func (d *Daemon) AddBinding(repo, orgID, appName, branch string) (RepoBinding, e
 	// persistNow must run after bindingsMu releases — SaveState reads
 	// bindings under the same lock.
 	d.persistNow()
+	d.reportBinding(key, "add") // no-op when unlinked
 	return b, nil
 }
 
@@ -141,6 +142,7 @@ func (d *Daemon) RemoveBinding(repo string) error {
 	delete(d.bindings, key)
 	d.bindingsMu.Unlock()
 	d.persistNow()
+	d.reportBinding(key, "remove") // no-op when unlinked
 	return nil
 }
 

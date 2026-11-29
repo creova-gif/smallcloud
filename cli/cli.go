@@ -769,11 +769,14 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 		dir := "."
 		rel := "v1.0.0"
 		preview := false
+		cloud := false
 		positional := args[1:]
 		for i := 0; i < len(positional); i++ {
 			switch positional[i] {
 			case "--preview":
 				preview = true
+			case "--cloud":
+				cloud = true
 			default:
 				if dir == "." {
 					dir = positional[i]
@@ -805,6 +808,17 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 			d.SetStateDir(stateDir, 0)
 			ref, _, err := d.Sources().StageUpload(manifest.Config.App.OrgID, manifest.Config.App.Name, "", srcTar)
 			return ref, err
+		}
+		if cloud {
+			if preview {
+				return errors.New("deploy --cloud --preview: previews deploy via the linked daemon directly")
+			}
+			res, err := cloudDeploy(context.Background(), manifest.Config, rel, srcTar)
+			if err != nil {
+				return err
+			}
+			stage("done")
+			return writeJSON(stdout, res)
 		}
 		if preview {
 			ref, err := uploaded()
@@ -1533,4 +1547,74 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 	default:
 		return fmt.Errorf("unknown command %q", cmd)
 	}
+}
+
+// cloudDeploy routes a deploy through the control plane: uploads the
+// source tar to CP (relayed to the org's linked daemon) then POSTs the
+// deploy body to /v1/deploy. CP auth: SMALLCLOUD_CP_URL + SMALLCLOUD_CP_TOKEN.
+func cloudDeploy(ctx context.Context, cfg *config.Config, releaseID string, srcTar io.Reader) (*daemon.DeploymentResult, error) {
+	cpURL := strings.TrimRight(strings.TrimSpace(os.Getenv("SMALLCLOUD_CP_URL")), "/")
+	cpToken := strings.TrimSpace(os.Getenv("SMALLCLOUD_CP_TOKEN"))
+	if cpURL == "" || cpToken == "" {
+		return nil, errors.New("deploy --cloud requires SMALLCLOUD_CP_URL and SMALLCLOUD_CP_TOKEN")
+	}
+	do := func(method, path, contentType string, body []byte) ([]byte, int, error) {
+		req, err := http.NewRequestWithContext(ctx, method, cpURL+path, bytes.NewReader(body))
+		if err != nil {
+			return nil, 0, err
+		}
+		req.Header.Set("Authorization", "Bearer "+cpToken)
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return nil, 0, err
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		return b, resp.StatusCode, nil
+	}
+
+	tar, err := io.ReadAll(io.LimitReader(srcTar, 1<<20+1))
+	if err != nil {
+		return nil, fmt.Errorf("cloud upload read: %w", err)
+	}
+	if len(tar) > 1<<20 {
+		return nil, errors.New("cloud upload exceeds the 1MiB tunnel body bound")
+	}
+
+	// 1. upload source through CP → daemon staging
+	upBody, code, err := do(http.MethodPut,
+		fmt.Sprintf("/v1/apps/%s/%s/source", cfg.App.OrgID, cfg.App.Name),
+		"application/x-tar", tar)
+	if err != nil {
+		return nil, fmt.Errorf("cloud upload: %w", err)
+	}
+	if code != http.StatusOK {
+		return nil, fmt.Errorf("cloud upload (%d): %s", code, strings.TrimSpace(string(upBody)))
+	}
+	var up struct {
+		SourceRef string `json:"source_ref"`
+	}
+	if err := json.Unmarshal(upBody, &up); err != nil {
+		return nil, fmt.Errorf("cloud upload response: %w", err)
+	}
+
+	// 2. deploy through CP → daemon
+	deployBody, _ := json.Marshal(map[string]any{
+		"config": cfg, "release_id": releaseID, "source_ref": up.SourceRef,
+	})
+	resBody, code, err := do(http.MethodPost, "/v1/deploy", "application/json", deployBody)
+	if err != nil {
+		return nil, fmt.Errorf("cloud deploy: %w", err)
+	}
+	if code != http.StatusOK {
+		return nil, fmt.Errorf("cloud deploy (%d): %s", code, strings.TrimSpace(string(resBody)))
+	}
+	var out daemon.DeploymentResult
+	if err := json.Unmarshal(resBody, &out); err != nil {
+		return nil, fmt.Errorf("cloud deploy response: %w", err)
+	}
+	return &out, nil
 }

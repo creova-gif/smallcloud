@@ -48,6 +48,12 @@ func (s *Server) Handler() http.Handler {
 	// Relay: any CP client request forwarded to a linked daemon over the
 	// tunnel. Path is /v1/relay/{daemonID}/<daemon path>.
 	mux.HandleFunc("/v1/relay/", s.handleRelay)
+	// CP-1: human-facing deploy route (account-authed, org-resolved) and
+	// the GitHub webhook ingress that relays verbatim to the bound daemon.
+	mux.HandleFunc("POST /v1/deploy", s.handleDeploy)
+	mux.HandleFunc("PUT /v1/apps/{org}/{app}/source", s.handleUploadSource)
+	mux.HandleFunc("POST /v1/webhooks/github", s.handleGitHubWebhook)
+	mux.HandleFunc("POST /v1/tunnel/events", s.handleTunnelEvents)
 	return mux
 }
 
@@ -59,7 +65,11 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "email required")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.store.CreateAccount(strings.TrimSpace(req.Email)))
+	acct, token := s.store.CreateAccount(strings.TrimSpace(req.Email))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"account": acct,
+		"token":   token, // shown once — like daemon sc_* mints
+	})
 }
 
 func (s *Server) handleCreateOrg(w http.ResponseWriter, r *http.Request) {
@@ -105,15 +115,12 @@ func (s *Server) handleRegisterDaemon(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "code required")
 		return
 	}
-	d, secret, err := s.store.RegisterDaemon(req.Code, req.Label)
+	reg, err := s.store.RegisterDaemon(req.Code, req.Label)
 	if err != nil {
 		writeErr(w, http.StatusUnauthorized, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"daemon": d,
-		"secret": secret, // shown once — daemon stores it
-	})
+	writeJSON(w, http.StatusOK, reg)
 }
 
 func (s *Server) handleListDaemons(w http.ResponseWriter, _ *http.Request) {
@@ -148,6 +155,7 @@ func (s *Server) handleTunnelPoll(w http.ResponseWriter, r *http.Request) {
 			wait = time.Duration(ms) * time.Millisecond
 		}
 	}
+	s.store.NoteSeen(d.ID)
 	task := s.store.PollCtx(r.Context(), d.ID, wait)
 	if task == nil {
 		w.WriteHeader(http.StatusNoContent)
@@ -193,12 +201,15 @@ func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	task := TunnelTask{
-		ID:      newID("task"),
-		Method:  r.Method,
-		Path:    daemonPath,
-		Headers: map[string]string{"Content-Type": r.Header.Get("Content-Type")},
-		Body:    body,
+	headers := map[string]string{"Content-Type": r.Header.Get("Content-Type")}
+	task := TunnelTask{ID: newID("task"), Method: r.Method, Path: daemonPath,
+		Headers: headers, Body: body}
+	// Always inject the CP-minted org-scoped relay token — the daemon
+	// sees an ordinary scoped request. Never forward the caller's
+	// Authorization: it's a CP-side credential (tunnel or account),
+	// meaningless to the daemon.
+	if daemon := s.store.DaemonByID(daemonID); daemon != nil {
+		task.Headers["Authorization"] = "Bearer " + daemon.RelaySecret
 	}
 	ch, err := s.store.Enqueue(daemonID, task)
 	if err != nil {
@@ -221,4 +232,180 @@ func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 	case <-r.Context().Done():
 		return
 	}
+}
+
+// accountAuth resolves Authorization: Bearer sc_acct_* to the account.
+func (s *Server) accountAuth(r *http.Request) *Account {
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if token == "" || !strings.HasPrefix(token, "sc_acct_") {
+		return nil
+	}
+	return s.store.AuthenticateAccount(token)
+}
+
+// handleDeploy is the human-facing CP deploy: account-authed, resolved to
+// the org's online linked daemon, then relayed verbatim over the tunnel.
+// compute=hosted orgs return 501 until CP-3.
+func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
+	acct := s.accountAuth(r)
+	if acct == nil {
+		writeErr(w, http.StatusUnauthorized, "account token required")
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// The deploy body nests org under config.app — same peek the daemon
+	// uses for scope extraction.
+	var peek struct {
+		Config struct {
+			App struct {
+				OrgID string `json:"org_id"`
+			} `json:"app"`
+		} `json:"config"`
+		OrgID string `json:"org_id"`
+	}
+	if err := json.Unmarshal(body, &peek); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid deploy body")
+		return
+	}
+	orgName := peek.OrgID
+	if orgName == "" {
+		orgName = peek.Config.App.OrgID
+	}
+	s.relayOrgRequest(w, r, acct.ID, orgName, "POST", "/v1/deploy", body, "application/json")
+}
+
+// handleUploadSource relays a source tar to the org's linked daemon —
+// the org/app path values resolve the same way the daemon expects.
+func (s *Server) handleUploadSource(w http.ResponseWriter, r *http.Request) {
+	acct := s.accountAuth(r)
+	if acct == nil {
+		writeErr(w, http.StatusUnauthorized, "account token required")
+		return
+	}
+	orgName := r.PathValue("org")
+	appName := r.PathValue("app")
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	path := "/v1/apps/" + orgName + "/" + appName + "/source"
+	if q := r.URL.RawQuery; q != "" {
+		path += "?" + q
+	}
+	s.relayOrgRequest(w, r, acct.ID, orgName, "PUT", path, body, "application/x-tar")
+}
+
+// relayOrgRequest resolves org→online daemon and relays the request
+// verbatim, injecting the CP-minted org-scoped relay token.
+func (s *Server) relayOrgRequest(w http.ResponseWriter, r *http.Request,
+	accountID, orgName, method, daemonPath string, body []byte, contentType string) {
+	org := s.store.OrgByNameForAccount(accountID, orgName)
+	if org == nil {
+		writeErr(w, http.StatusForbidden, "org not found for account")
+		return
+	}
+	if org.Compute == "hosted" {
+		writeErr(w, http.StatusNotImplemented, "hosted compute ships in CP-3")
+		return
+	}
+	daemon := s.store.OnlineDaemonForOrg(org.ID)
+	if daemon == nil {
+		writeErr(w, http.StatusServiceUnavailable, "no online daemon linked to org")
+		return
+	}
+	task := TunnelTask{ID: newID("task"), Method: method, Path: daemonPath,
+		Headers: map[string]string{
+			"Content-Type":  contentType,
+			"Authorization": "Bearer " + daemon.RelaySecret,
+		}, Body: body}
+	ch, err := s.store.Enqueue(daemon.ID, task)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	select {
+	case res := <-ch:
+		for k, v := range res.Headers {
+			w.Header().Set(k, v)
+		}
+		w.WriteHeader(res.Status)
+		_, _ = w.Write(res.Body)
+	case <-time.After(time.Duration(defaultRelayMs) * time.Millisecond):
+		writeErr(w, http.StatusGatewayTimeout, ErrTaskTimeout.Error())
+	case <-r.Context().Done():
+	}
+}
+
+// handleGitHubWebhook relays a raw GitHub delivery to the daemon that
+// owns the repo binding — verbatim body + signature headers so the
+// daemon's own HMAC check stays end-to-end.
+func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var peek struct {
+		Repository struct {
+			FullName string `json:"full_name"`
+		} `json:"repository"`
+	}
+	_ = json.Unmarshal(body, &peek)
+	daemon := s.store.DaemonForRepo(peek.Repository.FullName)
+	if daemon == nil {
+		writeJSON(w, http.StatusAccepted, map[string]string{"outcome": "unbound_repo"})
+		return
+	}
+	task := TunnelTask{ID: newID("task"), Method: "POST", Path: "/webhooks/github",
+		Headers: map[string]string{
+			"Content-Type":        r.Header.Get("Content-Type"),
+			"X-Hub-Signature-256": r.Header.Get("X-Hub-Signature-256"),
+			"X-GitHub-Event":      r.Header.Get("X-GitHub-Event"),
+			"X-GitHub-Delivery":   r.Header.Get("X-GitHub-Delivery"),
+		}, Body: body}
+	ch, err := s.store.Enqueue(daemon.ID, task)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	select {
+	case res := <-ch:
+		for k, v := range res.Headers {
+			w.Header().Set(k, v)
+		}
+		w.WriteHeader(res.Status)
+		_, _ = w.Write(res.Body)
+	case <-time.After(time.Duration(defaultRelayMs) * time.Millisecond):
+		writeErr(w, http.StatusGatewayTimeout, ErrTaskTimeout.Error())
+	case <-r.Context().Done():
+	}
+}
+
+// handleTunnelEvents ingests daemon→CP events (binding reports drive the
+// webhook relay's repo index).
+func (s *Server) handleTunnelEvents(w http.ResponseWriter, r *http.Request) {
+	d, err := s.daemonAuth(r)
+	if err != nil {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var ev struct {
+		Kind   string `json:"kind"`
+		Repo   string `json:"repo,omitempty"`
+		Action string `json:"action,omitempty"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&ev); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	switch ev.Kind {
+	case "binding":
+		s.store.TrackBinding(d.ID, ev.Repo, ev.Action)
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
