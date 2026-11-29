@@ -855,3 +855,18 @@ func TestPreviewDeployRelay(t *testing.T) {
 		t.Fatalf("preview body: %s", rec.Body)
 	}
 }
+
+func TestOrgNameUniquePerAccount(t *testing.T) {
+	store := NewStore("")
+	acct, _ := store.CreateAccount("a@x.io")
+	other, _ := store.CreateAccount("b@x.io")
+	if _, err := store.CreateOrg(acct.ID, "acme", "linked"); err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	if _, err := store.CreateOrg(acct.ID, "acme", "linked"); err == nil {
+		t.Fatal("duplicate name in same account should fail")
+	}
+	if _, err := store.CreateOrg(other.ID, "acme", "linked"); err != nil {
+		t.Fatalf("same name across accounts must be allowed: %v", err)
+	}
+}

@@ -356,6 +356,11 @@ func (s *Store) CreateOrg(accountID, name, compute string) (Org, error) {
 	if _, ok := s.Accounts[accountID]; !ok {
 		return Org{}, fmt.Errorf("account %s not found", accountID)
 	}
+	for _, o := range s.Orgs {
+		if o.AccountID == accountID && o.Name == name {
+			return Org{}, fmt.Errorf("org name %q already exists for account", name)
+		}
+	}
 	o := Org{ID: newID("org"), Name: name, AccountID: accountID, Compute: compute,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339)}
 	s.Orgs[o.ID] = o
