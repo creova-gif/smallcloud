@@ -58,11 +58,12 @@ Daemon dials OUT to CP — works behind NAT/CGNAT, no inbound exposure, no
 TLS termination question at the daemon side (tunnel is mTLS'ed or bearer-
 authed WebSocket):
 
-- Transport: WebSocket, `GET /v1/tunnel` upgrade with the `sc_cp_*`
-  credential. Stdlib-only constraint: no gorilla dep — write a minimal WS
-  frame codec (RFC 6455, ~200 lines, we control both ends) OR use
-  HTTP/2 bidirectional streams (Go's `http2` h2c, less code, needs
-  `x/net`). Decide in implementation phase; WS fallback named.
+- Transport: **long-poll request relay** (decided CP-0 — stdlib-only, no
+  WS codec, no new dep): daemon `GET /v1/tunnel/poll` blocks ~25s for a
+  task `{id, method, path, headers, body_b64}`, executes it against its
+  local `Handler()`, and POSTs `{id, status, headers, body_b64}` to
+  `/v1/tunnel/respond`. Streaming bodies buffer (1MiB bound, same as the
+  daemon's request cap). Upgrade path to WS if live-tail latency matters.
 - Framing: the tunnel multiplexes request/response pairs
   (`{id, method, path, headers, body_stream}`). CP relays its `/v1` calls to
   the linked daemon's `Handler()` — the daemon sees an ordinary local
@@ -150,8 +151,7 @@ releases/previews, Infrastructure→nodes/replicas.
 
 ## Open decisions for implementation phase
 
-1. Tunnel transport: hand-rolled minimal WebSocket vs `x/net/http2`
-   streams — prototype both, pick on code size + stdlib-only goal.
+1. ~~Tunnel transport~~ — decided: long-poll relay (stdlib-only).
 2. CP datastore: dogfooded SQLite+Litestream (preferred — proves the
    product) vs Postgres if multi-writer needed on day 1.
 3. Hosted-compute substrate: bare daemon on VMs vs Podman rootless — gate
