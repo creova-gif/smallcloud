@@ -46,3 +46,7 @@ go run ./cli/cmd/smallcloud eval
 2. Complete the [pull request template](.github/pull_request_template.md).
 3. Ensure all CI checks (`gofmt`, `go vet`, `go test -race`, template tests, and `smallcloud eval`) pass.
 4. Update `README.md`, `CHANGELOG.md`, or `docs/adr/` when adding user-facing flags, commands, or architectural changes.
+
+## Code of Conduct
+
+This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
