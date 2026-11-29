@@ -49,4 +49,10 @@ var Registry = []Capability{
 		Description: "list repo bindings"},
 	{ID: "litestream_drill", MCPTool: "litestream_drill", CLI: "drill", Route: "POST /v1/drill",
 		Description: "failover drill — stop app, measure replica lag, emit RPO receipt"},
+	{ID: "token_create", MCPTool: "token_create", CLI: "token", Route: "PUT /v1/tokens",
+		Description: "mint a scoped API token"},
+	{ID: "token_list", MCPTool: "token_list", CLI: "token", Route: "GET /v1/tokens",
+		Description: "list token records"},
+	{ID: "token_revoke", MCPTool: "token_revoke", CLI: "token", Route: "DELETE /v1/tokens",
+		Description: "revoke a token by id"},
 }

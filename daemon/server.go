@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -108,6 +109,9 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 	mux.HandleFunc("GET /v1/bindings", d.handleListBindings)
 	mux.HandleFunc("DELETE /v1/bindings", d.handleDeleteBinding)
 	mux.HandleFunc("POST /v1/drill", d.handleDrill)
+	mux.HandleFunc("PUT /v1/tokens", d.handlePutToken)
+	mux.HandleFunc("GET /v1/tokens", d.handleListTokens)
+	mux.HandleFunc("DELETE /v1/tokens", d.handleDeleteToken)
 	mux.HandleFunc("POST /v1/nodes/register", d.handleNodeRegister)
 	mux.HandleFunc("POST /v1/nodes/heartbeat", d.handleNodeHeartbeat)
 	mux.HandleFunc("GET /v1/nodes", d.handleListNodes)
@@ -118,19 +122,45 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 	mux.HandleFunc("POST /webhooks/github", d.handleGitHubWebhook)
 
 	var handler http.Handler = mux
-	if token != "" {
-		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !isPublicRoute(r.URL.Path) && !hasValidCredentials(r, token) {
-				// Basic challenge lets browsers log into / and /ui natively;
-				// the cached credentials then also authorize the page's /v1
-				// fetches. Prometheus can scrape /metrics via basic_auth.
-				w.Header().Set("WWW-Authenticate", `Basic realm="smallcloud"`)
+	handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isPublicRoute(r.URL.Path) {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		// Credential resolution (EXP-B): env token → admin; scoped token
+		// record → scope in context + per-route authorize. No env token and
+		// no minted tokens = local mode — the fail-closed bind (EXP-0)
+		// already keeps such daemons on loopback.
+		presented := presentedCredential(r)
+		if token == "" && len(d.ListTokens()) == 0 {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		if token != "" && subtle.ConstantTimeCompare([]byte(presented), []byte(token)) == 1 {
+			mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), scopeContextKey{}, &TokenScope{Admin: true})))
+			return
+		}
+		if presented != "" {
+			scope, err := d.LookupToken(presented)
+			if err != nil {
 				writeHTTPError(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}
-			mux.ServeHTTP(w, r)
-		})
-	}
+			if scope != nil {
+				if !authorize(r, scope) {
+					writeHTTPErrorCode(w, http.StatusForbidden, "FORBIDDEN", "token scope does not cover this resource")
+					return
+				}
+				mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), scopeContextKey{}, scope)))
+				return
+			}
+		}
+		// Basic challenge lets browsers log into / and /ui natively;
+		// the cached credentials then also authorize the page's /v1
+		// fetches. Prometheus can scrape /metrics via basic_auth.
+		w.Header().Set("WWW-Authenticate", `Basic realm="smallcloud"`)
+		writeHTTPError(w, http.StatusUnauthorized, "unauthorized")
+	})
 
 	handler = RejectFormContentTypeMiddleware(handler)
 	trustedProxies := ParseTrustedProxies(os.Getenv("SMALLCLOUD_TRUSTED_PROXIES"))
@@ -151,6 +181,19 @@ func isPublicRoute(path string) bool {
 		return true
 	}
 	return false
+}
+
+// presentedCredential returns the bearer token, or the HTTP Basic
+// password (username ignored) — either may carry a scoped sc_* token.
+func presentedCredential(r *http.Request) string {
+	const prefix = "Bearer "
+	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, prefix) {
+		return strings.TrimSpace(strings.TrimPrefix(auth, prefix))
+	}
+	if _, pw, ok := r.BasicAuth(); ok {
+		return pw
+	}
+	return ""
 }
 
 // hasValidCredentials accepts either a Bearer token or HTTP Basic
@@ -394,9 +437,65 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleListApps(w http.ResponseWriter, r *http.Request) {
+	apps := d.ListApps()
+	// Scoped tokens see only their org (and app, when app-scoped).
+	if scope := ScopeFromContext(r); scope != nil && !scope.Admin {
+		filtered := apps[:0]
+		for _, a := range apps {
+			if a.OrgID != scope.OrgID {
+				continue
+			}
+			if scope.AppName != "" && a.AppName != scope.AppName {
+				continue
+			}
+			filtered = append(filtered, a)
+		}
+		apps = filtered
+	}
 	writeHTTPJSON(w, http.StatusOK, map[string]any{
-		"apps": d.ListApps(),
+		"apps": apps,
 	})
+}
+
+// Token management is admin-only by construction: scoped tokens get 403 in
+// authorize() because /v1/tokens names no org. Local-mode callers (no
+// credentials at all) pass through — same trust as every other local route.
+func (d *Daemon) handlePutToken(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Label    string `json:"label"`
+		OrgScope string `json:"org_scope"`
+		AppScope string `json:"app_scope"`
+	}
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	rec, secret, err := d.MintToken(req.Label, req.OrgScope, req.AppScope)
+	if err != nil {
+		if isValidationError(err) || strings.Contains(err.Error(), "org_scope") || strings.Contains(err.Error(), "app_scope") {
+			writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", err.Error())
+		} else {
+			writeHTTPError(w, http.StatusBadGateway, err.Error())
+		}
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, map[string]any{"token": secret, "record": rec})
+}
+
+func (d *Daemon) handleListTokens(w http.ResponseWriter, r *http.Request) {
+	writeHTTPJSON(w, http.StatusOK, map[string]any{"tokens": d.ListTokens()})
+}
+
+func (d *Daemon) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("id")
+	if err := d.RevokeToken(id); err != nil {
+		if errors.Is(err, ErrTokenNotFound) {
+			writeHTTPErrorCode(w, http.StatusNotFound, "NOT_FOUND", err.Error())
+		} else {
+			writeHTTPError(w, http.StatusBadGateway, err.Error())
+		}
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, map[string]any{"revoked": id})
 }
 
 func (d *Daemon) handleDeleteApp(w http.ResponseWriter, r *http.Request) {

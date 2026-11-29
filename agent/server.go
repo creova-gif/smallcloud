@@ -32,6 +32,9 @@ type Backend interface {
 	DeleteBinding(ctx context.Context, repo string) error
 	ListBindings(ctx context.Context) ([]daemon.RepoBinding, error)
 	Drill(ctx context.Context, orgID, appName string) (*daemon.DrillReceipt, error)
+	MintToken(ctx context.Context, label, orgScope, appScope string) (string, *daemon.TokenRecord, error)
+	RevokeToken(ctx context.Context, id string) error
+	ListTokens(ctx context.Context) ([]daemon.TokenRecord, error)
 }
 
 // toolErr surfaces a stable wire code first — agents match on the prefix.
@@ -130,6 +133,36 @@ func NewServer(b Backend) *mcp.Server {
 			}
 			return textResult(fmt.Sprintf("drill %s/%s: rpo_bound=%dms restored=%v", out.OrgID, out.AppName, out.RPOBoundMs, out.RestoredRunning)),
 				map[string]any{"receipt": out, "schema": SchemaVersion}, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "token_create", Description: "mint a scoped API token (secret shown once)"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in TokenCreateInput) (*mcp.CallToolResult, any, error) {
+			secret, rec, err := b.MintToken(ctx, in.Label, in.OrgScope, in.AppScope)
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			return textResult(fmt.Sprintf("minted %s (org=%s)", rec.ID, rec.OrgScope)),
+				map[string]any{"token": secret, "record": rec, "schema": SchemaVersion}, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "token_list", Description: "list token records (secrets are never shown)"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, any, error) {
+			out, err := b.ListTokens(ctx)
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			return textResult(fmt.Sprintf("%d tokens", len(out))), map[string]any{"tokens": out, "schema": SchemaVersion}, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "token_revoke", Description: "revoke a token by id"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in TokenRevokeInput) (*mcp.CallToolResult, any, error) {
+			if strings.TrimSpace(in.ID) == "" {
+				return nil, nil, errors.New(CodeValidation + ": id is required")
+			}
+			if err := b.RevokeToken(ctx, in.ID); err != nil {
+				return nil, nil, toolErr(err)
+			}
+			return textResult("revoked " + in.ID), map[string]any{"revoked": in.ID, "schema": SchemaVersion}, nil
 		})
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "preview_deploy", Description: "create an ephemeral preview app at its own URL (TTL-bound)"},

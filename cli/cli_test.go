@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/creova-gif/smallcloud/agent"
 	"github.com/creova-gif/smallcloud/daemon"
 	"github.com/creova-gif/smallcloud/pkg/config"
 )
@@ -1497,3 +1498,9 @@ func TestCLICanaryReconcileAndEdgeErrors(t *testing.T) {
 		t.Fatal("expected restore-bundle with missing file to fail")
 	}
 }
+
+// The MCP binary boundary (EXP-B): the agent surface must be servable over
+// HTTP alone — *DaemonClient satisfies agent.Backend, so no daemon
+// internals cross the MCP wire. A failed assertion here means the agent
+// gained a dependency on in-process state.
+var _ agent.Backend = (*DaemonClient)(nil)

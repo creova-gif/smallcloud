@@ -80,6 +80,18 @@ func (f *fakeBackend) DeleteBinding(_ context.Context, _ string) error {
 	f.calls = append(f.calls, "gitops_unbind")
 	return nil
 }
+func (f *fakeBackend) MintToken(_ context.Context, _, org, app string) (string, *daemon.TokenRecord, error) {
+	f.calls = append(f.calls, "token_create")
+	return "sc_test", &daemon.TokenRecord{ID: "tok_1", OrgScope: org, AppScope: app}, nil
+}
+func (f *fakeBackend) RevokeToken(_ context.Context, _ string) error {
+	f.calls = append(f.calls, "token_revoke")
+	return nil
+}
+func (f *fakeBackend) ListTokens(_ context.Context) ([]daemon.TokenRecord, error) {
+	f.calls = append(f.calls, "token_list")
+	return nil, nil
+}
 func (f *fakeBackend) Drill(_ context.Context, _, _ string) (*daemon.DrillReceipt, error) {
 	f.calls = append(f.calls, "litestream_drill")
 	return &daemon.DrillReceipt{RPOBoundMs: 12, RestoredRunning: true}, nil

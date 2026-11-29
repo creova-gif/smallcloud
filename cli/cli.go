@@ -539,11 +539,28 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 		fmt.Fprintf(os.Stderr, "generated SMALLCLOUD_API_TOKEN=%s — set it in your environment to reuse\n", generated)
 	}
 
+	// TLS termination (EXP-B): bearer tokens and [env] secrets shouldn't
+	// travel cleartext. A non-loopback bind with a token but no TLS gets a
+	// loud warning — operators may terminate TLS upstream.
+	tlsCert := strings.TrimSpace(os.Getenv("SMALLCLOUD_TLS_CERT"))
+	tlsKey := strings.TrimSpace(os.Getenv("SMALLCLOUD_TLS_KEY"))
+	if (tlsCert == "") != (tlsKey == "") {
+		return errors.New("SMALLCLOUD_TLS_CERT and SMALLCLOUD_TLS_KEY must be set together")
+	}
+	host, _, _ := net.SplitHostPort(addr)
+	if tlsCert == "" && host != "127.0.0.1" && host != "::1" && host != "localhost" {
+		fmt.Fprintln(os.Stderr, "warning: non-loopback bind without TLS — credentials and secrets travel cleartext; set SMALLCLOUD_TLS_CERT/SMALLCLOUD_TLS_KEY or terminate TLS upstream")
+	}
+
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen %q: %w", addr, err)
 	}
-	_ = writeJSON(stdout, map[string]string{"listening": ln.Addr().String(), "state": statePath})
+	scheme := "http"
+	if tlsCert != "" {
+		scheme = "https"
+	}
+	_ = writeJSON(stdout, map[string]string{"listening": ln.Addr().String(), "state": statePath, "scheme": scheme})
 
 	handler := d.HandlerWithAuth(token)
 	accessLogEnv := strings.ToLower(strings.TrimSpace(os.Getenv("SMALLCLOUD_ACCESS_LOG")))
@@ -586,7 +603,13 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 
 	errCh := make(chan error, 1)
 	go func() {
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		var serveErr error
+		if tlsCert != "" {
+			serveErr = srv.ServeTLS(ln, tlsCert, tlsKey)
+		} else {
+			serveErr = srv.Serve(ln)
+		}
+		if err := serveErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 			return
 		}
@@ -618,7 +641,7 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 
 func Run(args []string, stateDir string, stdout io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: smallcloud <init|doctor|package|deploy|rollback|status|budget|org-quota|meter|rollover|list|destroy|events|logs|canary|canary-reconcile|previews|preview-delete|bind|unbind|bindings|drill|prune|verify-snapshot|backup|restore-bundle|nodes|serve|open|costs|config|completion|version|eval> [args]")
+		return errors.New("usage: smallcloud <init|doctor|package|deploy|rollback|status|budget|org-quota|meter|rollover|list|destroy|events|logs|canary|canary-reconcile|previews|preview-delete|bind|unbind|bindings|drill|token|prune|verify-snapshot|backup|restore-bundle|nodes|serve|open|costs|config|completion|version|eval> [args]")
 	}
 
 	cmd := args[0]
@@ -881,6 +904,62 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 		}
 		stage("done")
 		return writeJSON(stdout, map[string]any{"deleted": pid})
+
+	case "token":
+		// smallcloud token create <label> [org_scope] [app_scope]
+		// smallcloud token list | token revoke <id>
+		if len(args) < 2 {
+			return errors.New("usage: smallcloud token create <label> [org] [app] | list | revoke <id>")
+		}
+		switch args[1] {
+		case "create":
+			if len(args) < 3 {
+				return errors.New("usage: smallcloud token create <label> [org] [app]")
+			}
+			orgScope, appScope := "", ""
+			if len(args) > 3 {
+				orgScope = args[3]
+			}
+			if len(args) > 4 {
+				appScope = args[4]
+			}
+			if client != nil {
+				secret, rec, err := client.MintToken(context.Background(), args[2], orgScope, appScope)
+				if err != nil {
+					return err
+				}
+				return writeJSON(stdout, map[string]any{"token": secret, "record": rec})
+			}
+			rec, secret, err := d.MintToken(args[2], orgScope, appScope)
+			if err != nil {
+				return err
+			}
+			return writeJSON(stdout, map[string]any{"token": secret, "record": rec})
+		case "list":
+			if client != nil {
+				out, err := client.ListTokens(context.Background())
+				if err != nil {
+					return err
+				}
+				return writeJSON(stdout, map[string]any{"tokens": out})
+			}
+			return writeJSON(stdout, map[string]any{"tokens": d.ListTokens()})
+		case "revoke":
+			if len(args) < 3 {
+				return errors.New("usage: smallcloud token revoke <id>")
+			}
+			if client != nil {
+				if err := client.RevokeToken(context.Background(), args[2]); err != nil {
+					return err
+				}
+				return writeJSON(stdout, map[string]any{"revoked": args[2]})
+			}
+			if err := d.RevokeToken(args[2]); err != nil {
+				return err
+			}
+			return writeJSON(stdout, map[string]any{"revoked": args[2]})
+		}
+		return fmt.Errorf("unknown token subcommand %q", args[1])
 
 	case "drill":
 		dir := "."

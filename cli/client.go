@@ -189,6 +189,32 @@ func (c *DaemonClient) ListPreviews(ctx context.Context, orgID, appName string) 
 	return out.Previews, nil
 }
 
+func (c *DaemonClient) MintToken(ctx context.Context, label, orgScope, appScope string) (string, *daemon.TokenRecord, error) {
+	var out struct {
+		Token  string             `json:"token"`
+		Record daemon.TokenRecord `json:"record"`
+	}
+	body := map[string]string{"label": label, "org_scope": orgScope, "app_scope": appScope}
+	if err := c.doJSON(ctx, http.MethodPut, "/v1/tokens", body, &out); err != nil {
+		return "", nil, err
+	}
+	return out.Token, &out.Record, nil
+}
+
+func (c *DaemonClient) RevokeToken(ctx context.Context, id string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/v1/tokens?id="+url.QueryEscape(id), nil, nil)
+}
+
+func (c *DaemonClient) ListTokens(ctx context.Context) ([]daemon.TokenRecord, error) {
+	var out struct {
+		Tokens []daemon.TokenRecord `json:"tokens"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/tokens", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Tokens, nil
+}
+
 func (c *DaemonClient) Drill(ctx context.Context, orgID, appName string) (*daemon.DrillReceipt, error) {
 	var out daemon.DrillReceipt
 	body := map[string]string{"org_id": orgID, "app_name": appName}

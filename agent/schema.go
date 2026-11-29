@@ -149,3 +149,15 @@ type BindInput struct {
 type UnbindInput struct {
 	Repo string `json:"repo"`
 }
+
+// TokenCreateInput is the token_create tool's argument contract.
+type TokenCreateInput struct {
+	Label    string `json:"label,omitempty"`
+	OrgScope string `json:"org_scope,omitempty"`
+	AppScope string `json:"app_scope,omitempty"`
+}
+
+// TokenRevokeInput is the token_revoke tool's argument contract.
+type TokenRevokeInput struct {
+	ID string `json:"id"`
+}

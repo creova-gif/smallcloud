@@ -66,6 +66,7 @@ type DaemonState struct {
 	AuditEvents []AuditEvent                 `json:"audit_events,omitempty"`
 	WorkerNodes []WorkerNode                 `json:"worker_nodes,omitempty"`
 	Bindings    map[string]RepoBinding       `json:"bindings,omitempty"`
+	Tokens      map[string]TokenRecord       `json:"tokens,omitempty"`
 }
 
 type DeploymentResult struct {
@@ -110,6 +111,8 @@ type Daemon struct {
 	deliveriesMu  sync.Mutex
 	deliveries    map[string]time.Time
 	litestream    atomic.Pointer[LitestreamSupervisor]
+	tokensMu      sync.RWMutex
+	tokens        map[string]TokenRecord
 }
 
 // SetStateDir binds the daemon's state dir: where state.json, the builds
@@ -467,6 +470,7 @@ func NewDaemon(cgroupRoot, replicaRoot string) *Daemon {
 		pool:       NewWorkerPool(),
 		appMeta:    make(map[string]AppMeta),
 		bindings:   make(map[string]RepoBinding),
+		tokens:     make(map[string]TokenRecord),
 		deliveries: make(map[string]time.Time),
 		snapshots:  make(map[string]*SnapshotMetadata),
 	}
@@ -1351,6 +1355,12 @@ func (d *Daemon) LoadState(path string) error {
 	for k, v := range st.AppMeta {
 		d.appMeta[k] = v
 	}
+	d.tokensMu.Lock()
+	d.tokens = make(map[string]TokenRecord, len(st.Tokens))
+	for k, v := range st.Tokens {
+		d.tokens[k] = v
+	}
+	d.tokensMu.Unlock()
 	d.bindingsMu.Lock()
 	d.bindings = make(map[string]RepoBinding, len(st.Bindings))
 	for k, v := range st.Bindings {
@@ -1402,6 +1412,12 @@ func (d *Daemon) SaveState(path string) error {
 		bindingsCopy[k] = v
 	}
 	d.bindingsMu.RUnlock()
+	d.tokensMu.RLock()
+	tokensCopy := make(map[string]TokenRecord, len(d.tokens))
+	for k, v := range d.tokens {
+		tokensCopy[k] = v
+	}
+	d.tokensMu.RUnlock()
 
 	st := DaemonState{
 		Seq:         d.seq,
@@ -1414,6 +1430,7 @@ func (d *Daemon) SaveState(path string) error {
 		AuditEvents: d.audit.Snapshot(),
 		WorkerNodes: d.WorkerPool().ListNodes(),
 		Bindings:    bindingsCopy,
+		Tokens:      tokensCopy,
 	}
 
 	data, err := json.MarshalIndent(st, "", "  ")
