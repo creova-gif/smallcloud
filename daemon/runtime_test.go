@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -660,5 +661,44 @@ func TestDockerRuntimeSecurityHardeningFlags(t *testing.T) {
 		if !found {
 			t.Fatalf("expected %s %s before image arg in %v", pair[0], pair[1], runArgs)
 		}
+	}
+}
+
+func TestDockerRuntimeStartSQLiteHostPath(t *testing.T) {
+	var calls []recordedCommand
+	rt := DockerRuntime{
+		Binary: "podman",
+		CommandRunner: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			calls = append(calls, recordedCommand{name: name, args: append([]string(nil), args...)})
+			return []byte("ok"), nil
+		},
+	}
+
+	hostDir := t.TempDir()
+	spec := ContainerSpec{
+		OrgID:          "acme",
+		AppName:        "billing",
+		ReleaseID:      "rel-43",
+		AppDir:         "/srv/apps/billing",
+		Port:           18043,
+		CPUMillicores:  500,
+		MemoryMB:       256,
+		SQLitePath:     "/data/app.db",
+		SQLiteHostPath: filepath.Join(hostDir, "app.db"),
+	}
+
+	if _, err := rt.Start(context.Background(), spec); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("expected 2 commands, got %d", len(calls))
+	}
+	runStr := strings.Join(calls[1].args, " ")
+	want := "-v " + hostDir + ":/data"
+	if !strings.Contains(runStr, want) {
+		t.Fatalf("expected mount %q in run args %q", want, runStr)
+	}
+	if !strings.Contains(runStr, "-e SMALLCLOUD_SQLITE_PATH=/data/app.db") {
+		t.Fatalf("container path env missing in %q", runStr)
 	}
 }

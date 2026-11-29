@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -15,16 +16,22 @@ import (
 )
 
 type ContainerSpec struct {
-	OrgID         string            `json:"org_id"`
-	AppName       string            `json:"app_name"`
-	ReleaseID     string            `json:"release_id"`
-	AppDir        string            `json:"app_dir"`
-	Port          int               `json:"port"`
-	CPUMillicores int               `json:"cpu_millicores"`
-	MemoryMB      int               `json:"memory_mb"`
-	SQLitePath    string            `json:"sqlite_path"`
-	Healthcheck   string            `json:"healthcheck"`
-	Env           map[string]string `json:"env,omitempty"`
+	OrgID         string `json:"org_id"`
+	AppName       string `json:"app_name"`
+	ReleaseID     string `json:"release_id"`
+	AppDir        string `json:"app_dir"`
+	Port          int    `json:"port"`
+	CPUMillicores int    `json:"cpu_millicores"`
+	MemoryMB      int    `json:"memory_mb"`
+	SQLitePath    string `json:"sqlite_path"`
+	// SQLiteHostPath is the host-side counterpart of SQLitePath (the
+	// container path). When set, its parent dir is bind-mounted at the
+	// container's SQLitePath parent — the app keeps its configured path
+	// while bytes land somewhere the host can share (e.g. /data is not a
+	// real host path on Docker Desktop).
+	SQLiteHostPath string            `json:"sqlite_host_path,omitempty"`
+	Healthcheck    string            `json:"healthcheck"`
+	Env            map[string]string `json:"env,omitempty"`
 }
 
 type ContainerRuntime interface {
@@ -190,7 +197,14 @@ func (r DockerRuntime) Start(ctx context.Context, spec ContainerSpec) (string, e
 
 	if sqlitePath := strings.TrimSpace(spec.SQLitePath); sqlitePath != "" {
 		sqliteDir := filepath.Dir(sqlitePath)
-		runArgs = append(runArgs, "-v", fmt.Sprintf("%s:%s", sqliteDir, sqliteDir))
+		hostDir := sqliteDir
+		if hostPath := strings.TrimSpace(spec.SQLiteHostPath); hostPath != "" {
+			hostDir = filepath.Dir(hostPath)
+			if err := os.MkdirAll(hostDir, 0o755); err != nil {
+				return "", fmt.Errorf("prepare sqlite host dir %q: %w", hostDir, err)
+			}
+		}
+		runArgs = append(runArgs, "-v", fmt.Sprintf("%s:%s", hostDir, sqliteDir))
 		runArgs = append(runArgs, "-e", "SMALLCLOUD_SQLITE_PATH="+sqlitePath)
 	}
 

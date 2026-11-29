@@ -777,6 +777,7 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 		rel := "v1.0.0"
 		preview := false
 		cloud := false
+		dirSet := false
 		positional := args[1:]
 		for i := 0; i < len(positional); i++ {
 			switch positional[i] {
@@ -785,8 +786,9 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 			case "--cloud":
 				cloud = true
 			default:
-				if dir == "." {
+				if !dirSet {
 					dir = positional[i]
+					dirSet = true
 				} else {
 					rel = positional[i]
 				}

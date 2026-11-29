@@ -470,16 +470,17 @@ func (d *Daemon) ensureReleaseRunning(ctx context.Context, route RouteEntry, rel
 		return false, fmt.Errorf("cannot parse upstream port %q", upstream)
 	}
 	newUpstream, err := rt.Start(ctx, ContainerSpec{
-		OrgID:         route.OrgID,
-		AppName:       route.AppName,
-		ReleaseID:     releaseID,
-		AppDir:        meta.AppDir,
-		Port:          port,
-		CPUMillicores: meta.CPUMillicores,
-		MemoryMB:      meta.MemoryMB,
-		SQLitePath:    meta.SQLitePath,
-		Healthcheck:   meta.Healthcheck,
-		Env:           meta.Env,
+		OrgID:          route.OrgID,
+		AppName:        route.AppName,
+		ReleaseID:      releaseID,
+		AppDir:         meta.AppDir,
+		Port:           port,
+		CPUMillicores:  meta.CPUMillicores,
+		MemoryMB:       meta.MemoryMB,
+		SQLitePath:     meta.SQLitePath,
+		SQLiteHostPath: d.resolveHostSQLitePath(route.OrgID, route.AppName, meta.SQLitePath),
+		Healthcheck:    meta.Healthcheck,
+		Env:            meta.Env,
 	})
 	if err != nil {
 		return false, err
@@ -945,16 +946,17 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 	coldStartBegin := time.Now()
 	rt := d.Runtime()
 	upstream, err := rt.Start(context.Background(), ContainerSpec{
-		OrgID:         cfg.App.OrgID,
-		AppName:       cfg.App.Name,
-		ReleaseID:     releaseID,
-		AppDir:        buildDir,
-		Port:          upstreamPort,
-		CPUMillicores: cfg.Resources.CPUMillicores,
-		MemoryMB:      cfg.Resources.MemoryMB,
-		SQLitePath:    cfg.Storage.SQLitePath,
-		Healthcheck:   cfg.App.Healthcheck,
-		Env:           cfg.Env,
+		OrgID:          cfg.App.OrgID,
+		AppName:        cfg.App.Name,
+		ReleaseID:      releaseID,
+		AppDir:         buildDir,
+		Port:           upstreamPort,
+		CPUMillicores:  cfg.Resources.CPUMillicores,
+		MemoryMB:       cfg.Resources.MemoryMB,
+		SQLitePath:     cfg.Storage.SQLitePath,
+		SQLiteHostPath: d.resolveHostSQLitePath(cfg.App.OrgID, cfg.App.Name, cfg.Storage.SQLitePath),
+		Healthcheck:    cfg.App.Healthcheck,
+		Env:            cfg.Env,
 	})
 	if err != nil {
 		restoreMeta()
