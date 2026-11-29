@@ -44,6 +44,7 @@ func (s *Store) UpsertSubscription(orgID string, sub Subscription) {
 		s.subs = make(map[string]Subscription)
 	}
 	s.subs[orgID] = sub
+	s.persistLocked()
 }
 
 // SubscriptionFor returns the org's subscription, if any.
@@ -85,6 +86,7 @@ func (s *Store) RecordMetering(orgID, appName, month string, deltaUSD float64) {
 		OrgID: orgID, AppName: appName, Month: month,
 		DeltaUSD: deltaUSD, At: time.Now().UTC().Format(time.RFC3339),
 	})
+	s.persistLocked()
 }
 
 // MeteringFor returns recorded deltas for an org (console surface).

@@ -48,6 +48,7 @@ func (s *Store) ProvisionBucket(orgID string) *ManagedBucket {
 		Provisioned: time.Now().UTC().Format(time.RFC3339),
 	}
 	s.buckets[orgID] = b
+	s.persistLocked()
 	out := b
 	return &out
 }

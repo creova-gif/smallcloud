@@ -1,0 +1,102 @@
+// Command smallcloud-cp serves the hosted control plane: accounts, orgs,
+// daemon links, the long-poll tunnel, billing, metering, and the console.
+//
+// Environment:
+//
+//	SMALLCLOUD_CP_ADDR        listen address (default 127.0.0.1:9100)
+//	SMALLCLOUD_CP_STATE       state file path (default ~/.smallcloud-cp/state.json)
+//	SMALLCLOUD_STRIPE_WEBHOOK_SECRET  whsec_ for /v1/webhooks/stripe
+//	SMALLCLOUD_HOSTED_COMPUTE "true" flips the THREAT_MODEL §4.2 hosted gate —
+//	                        only set once compute isolation actually exists
+//	SMALLCLOUD_TLS_CERT / SMALLCLOUD_TLS_KEY  serve TLS (pair, or neither)
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/creova-gif/smallcloud/cp"
+)
+
+func main() {
+	os.Exit(run())
+}
+
+func run() int {
+	addr := strings.TrimSpace(os.Getenv("SMALLCLOUD_CP_ADDR"))
+	if addr == "" {
+		addr = "127.0.0.1:9100"
+	}
+	statePath := strings.TrimSpace(os.Getenv("SMALLCLOUD_CP_STATE"))
+	if statePath == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "smallcloud-cp: %v\n", err)
+			return 1
+		}
+		statePath = filepath.Join(home, ".smallcloud-cp", "state.json")
+	}
+
+	srv := cp.NewServer(cp.NewStore(statePath))
+	if secret := strings.TrimSpace(os.Getenv("SMALLCLOUD_STRIPE_WEBHOOK_SECRET")); secret != "" {
+		srv.SetStripeSecret(secret)
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("SMALLCLOUD_HOSTED_COMPUTE")), "true") {
+		srv.SetHostedEnabled(true)
+		fmt.Fprintln(os.Stderr, "smallcloud-cp: hosted compute ENABLED — ensure THREAT_MODEL §4.2 isolation is in place")
+	} else {
+		fmt.Fprintln(os.Stderr, "smallcloud-cp: hosted compute gated off (SMALLCLOUD_HOSTED_COMPUTE)")
+	}
+
+	tlsCert := strings.TrimSpace(os.Getenv("SMALLCLOUD_TLS_CERT"))
+	tlsKey := strings.TrimSpace(os.Getenv("SMALLCLOUD_TLS_KEY"))
+	if (tlsCert == "") != (tlsKey == "") {
+		fmt.Fprintln(os.Stderr, "smallcloud-cp: SMALLCLOUD_TLS_CERT and SMALLCLOUD_TLS_KEY must be set together")
+		return 1
+	}
+	if host, _, err := net.SplitHostPort(addr); err == nil && host != "127.0.0.1" && host != "::1" && host != "localhost" && tlsCert == "" {
+		fmt.Fprintln(os.Stderr, "warning: non-loopback bind without TLS — account and tunnel credentials travel cleartext; set SMALLCLOUD_TLS_CERT/SMALLCLOUD_TLS_KEY or terminate TLS upstream")
+	}
+
+	httpSrv := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "smallcloud-cp: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(os.Stderr, "smallcloud-cp: listening on %s (state %s, console /console)\n", ln.Addr(), statePath)
+
+	serveErr := make(chan error, 1)
+	go func() {
+		if tlsCert != "" {
+			serveErr <- httpSrv.ServeTLS(ln, tlsCert, tlsKey)
+		} else {
+			serveErr <- httpSrv.Serve(ln)
+		}
+	}()
+
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	select {
+	case <-sig:
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(ctx)
+		return 0
+	case err := <-serveErr:
+		if !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(os.Stderr, "smallcloud-cp: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+}

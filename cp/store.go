@@ -8,8 +8,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -108,21 +111,100 @@ type Store struct {
 	placements map[string]Placement
 }
 
+// persisted is the durable snapshot — everything except the
+// in-memory tunnel machinery (tasks/queues/results).
+type persisted struct {
+	Accounts   map[string]Account       `json:"accounts"`
+	Orgs       map[string]Org           `json:"orgs"`
+	Links      map[string]Link          `json:"links"`
+	Daemons    map[string]LinkedDaemon  `json:"daemons"`
+	RepoIndex  map[string]string        `json:"repo_index"`
+	Subs       map[string]Subscription  `json:"subs"`
+	Metering   []MeteredSpend           `json:"metering"`
+	Buckets    map[string]ManagedBucket `json:"buckets"`
+	Placements map[string]Placement     `json:"placements"`
+}
+
 func NewStore(path string) *Store {
-	return &Store{
-		path:      path,
-		Accounts:  make(map[string]Account),
-		Orgs:      make(map[string]Org),
-		Links:     make(map[string]Link),
-		Daemons:   make(map[string]LinkedDaemon),
-		tasks:     make(map[string]chan TunnelResult),
-		queues:    make(map[string][]TunnelTask),
-		results:   make(map[string]TunnelResult),
-		repoIndex: make(map[string]string),
-		subs:      make(map[string]Subscription),
-		buckets:   make(map[string]ManagedBucket),
+	s := &Store{
+		path:       path,
+		Accounts:   make(map[string]Account),
+		Orgs:       make(map[string]Org),
+		Links:      make(map[string]Link),
+		Daemons:    make(map[string]LinkedDaemon),
+		tasks:      make(map[string]chan TunnelResult),
+		queues:     make(map[string][]TunnelTask),
+		results:    make(map[string]TunnelResult),
+		repoIndex:  make(map[string]string),
+		subs:       make(map[string]Subscription),
+		buckets:    make(map[string]ManagedBucket),
 		placements: make(map[string]Placement),
 	}
+	s.load()
+	return s
+}
+
+// load restores durable state from path (no-op when unset or absent).
+func (s *Store) load() {
+	if s.path == "" {
+		return
+	}
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		return // fresh state
+	}
+	var p persisted
+	if json.Unmarshal(raw, &p) != nil {
+		return // corrupt state file — start clean rather than refuse
+	}
+	if p.Accounts != nil {
+		s.Accounts = p.Accounts
+	}
+	if p.Orgs != nil {
+		s.Orgs = p.Orgs
+	}
+	if p.Links != nil {
+		s.Links = p.Links
+	}
+	if p.Daemons != nil {
+		s.Daemons = p.Daemons
+	}
+	if p.RepoIndex != nil {
+		s.repoIndex = p.RepoIndex
+	}
+	if p.Subs != nil {
+		s.subs = p.Subs
+	}
+	if p.Metering != nil {
+		s.metering = p.Metering
+	}
+	if p.Buckets != nil {
+		s.buckets = p.Buckets
+	}
+	if p.Placements != nil {
+		s.placements = p.Placements
+	}
+}
+
+// persistLocked writes the durable snapshot atomically. Caller holds s.mu.
+func (s *Store) persistLocked() {
+	if s.path == "" {
+		return
+	}
+	raw, err := json.Marshal(persisted{
+		Accounts: s.Accounts, Orgs: s.Orgs, Links: s.Links,
+		Daemons: s.Daemons, RepoIndex: s.repoIndex, Subs: s.subs,
+		Metering: s.metering, Buckets: s.buckets, Placements: s.placements,
+	})
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(s.path), 0o700)
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, s.path)
 }
 
 func (s *Store) CreateAccount(email string) (Account, string) {
@@ -136,6 +218,7 @@ func (s *Store) CreateAccount(email string) (Account, string) {
 		TokenSHA256: hashSecret(token),
 		CreatedAt:   time.Now().UTC().Format(time.RFC3339)}
 	s.Accounts[a.ID] = a
+	s.persistLocked()
 	return a, token
 }
 
@@ -274,6 +357,7 @@ func (s *Store) CreateOrg(accountID, name, compute string) (Org, error) {
 	o := Org{ID: newID("org"), Name: name, AccountID: accountID, Compute: compute,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339)}
 	s.Orgs[o.ID] = o
+	s.persistLocked()
 	return o, nil
 }
 
@@ -289,6 +373,7 @@ func (s *Store) CreateLink(orgID string) (Link, error) {
 	l := Link{Code: hex.EncodeToString(code), OrgID: orgID,
 		ExpiresAt: time.Now().UTC().Add(10 * time.Minute).Format(time.RFC3339)}
 	s.Links[l.Code] = l
+	s.persistLocked()
 	return l, nil
 }
 
@@ -349,6 +434,7 @@ func (s *Store) RegisterDaemon(code, label string) (Registration, error) {
 		Role: role, SecretSHA256: hashSecret(secret), RelaySecret: relaySecret}
 	s.Daemons[d.ID] = d
 	delete(s.Links, code) // one-time use
+	s.persistLocked()
 	return Registration{
 		Daemon: d,
 		Secret: secret,
@@ -480,6 +566,7 @@ func (s *Store) RecordPlacement(p Placement) {
 	defer s.mu.Unlock()
 	p.At = time.Now().UTC().Format(time.RFC3339)
 	s.placements[p.OrgID+"/"+p.AppName] = p
+	s.persistLocked()
 }
 
 // PlacementFor returns the last placement for an org/app.

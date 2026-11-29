@@ -641,3 +641,59 @@ func TestConsoleAndOrgsSurface(t *testing.T) {
 		t.Fatalf("cross-account leak: %+v", out.Orgs)
 	}
 }
+
+func TestStorePersistenceRoundTrip(t *testing.T) {
+	path := t.TempDir() + "/state.json"
+
+	s1 := NewStore(path)
+	acct, _ := s1.CreateAccount("a@x.io")
+	org, err := s1.CreateOrg(acct.ID, "acme", "linked")
+	if err != nil {
+		t.Fatalf("org: %v", err)
+	}
+	link, err := s1.CreateLink(org.ID)
+	if err != nil {
+		t.Fatalf("link: %v", err)
+	}
+	reg, err := s1.RegisterDaemon(link.Code, "prod-1")
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	s1.TrackBinding(reg.Daemon.ID, "acme/app", "add")
+	s1.UpsertSubscription(org.ID, Subscription{OrgID: org.ID, Status: "active"})
+	s1.RecordMetering(org.ID, "app", "2025-01", 1.25)
+	s1.ProvisionBucket(org.ID)
+	s1.RecordPlacement(Placement{OrgID: org.ID, AppName: "app", DaemonID: reg.Daemon.ID, Role: "byo"})
+
+	// New store over the same path sees everything.
+	s2 := NewStore(path)
+	if s2.OrgByID(org.ID) == nil || s2.OrgByID(org.ID).Name != "acme" {
+		t.Fatal("org not persisted")
+	}
+	if s2.DaemonByID(reg.Daemon.ID) == nil {
+		t.Fatal("daemon not persisted")
+	}
+	// Link code consumed at register — must stay consumed across restart.
+	if _, err := s2.RegisterDaemon(link.Code, "again"); err != ErrPairingExpired {
+		t.Fatalf("reused link code: %v", err)
+	}
+	// Daemon credential still authenticates.
+	if _, err := s2.Authenticate(reg.Daemon.ID, reg.Secret); err != nil {
+		t.Fatalf("daemon auth after reload: %v", err)
+	}
+	if s2.DaemonForRepo("acme/app") == nil {
+		t.Fatal("repo index not persisted")
+	}
+	if sub := s2.SubscriptionFor(org.ID); sub == nil || sub.Status != "active" {
+		t.Fatal("subscription not persisted")
+	}
+	if m := s2.MeteringFor(org.ID); len(m) != 1 || m[0].DeltaUSD != 1.25 {
+		t.Fatal("metering not persisted")
+	}
+	if s2.BucketFor(org.ID) == nil {
+		t.Fatal("bucket not persisted")
+	}
+	if s2.PlacementFor(org.ID, "app") == nil {
+		t.Fatal("placement not persisted")
+	}
+}
