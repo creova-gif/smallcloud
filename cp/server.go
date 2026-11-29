@@ -63,6 +63,7 @@ func (s *Server) Handler() http.Handler {
 	// CP-1: human-facing deploy route (account-authed, org-resolved) and
 	// the GitHub webhook ingress that relays verbatim to the bound daemon.
 	mux.HandleFunc("POST /v1/deploy", s.handleDeploy)
+	mux.HandleFunc("POST /v1/preview", s.handlePreviewDeploy)
 	mux.HandleFunc("PUT /v1/apps/{org}/{app}/source", s.handleUploadSource)
 	mux.HandleFunc("POST /v1/webhooks/github", s.handleGitHubWebhook)
 	mux.HandleFunc("POST /v1/tunnel/events", s.handleTunnelEvents)
@@ -344,6 +345,29 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	s.relayOrgRequest(w, r, acct.ID, orgName, "POST", "/v1/deploy", body, "application/json")
 }
 
+// handlePreviewDeploy relays preview deploys the same way — the request
+// carries org_id top-level in PreviewRequest.
+func (s *Server) handlePreviewDeploy(w http.ResponseWriter, r *http.Request) {
+	acct := s.accountAuth(r)
+	if acct == nil {
+		writeErr(w, http.StatusUnauthorized, "account token required")
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var peek struct {
+		OrgID string `json:"org_id"`
+	}
+	if err := json.Unmarshal(body, &peek); err != nil || peek.OrgID == "" {
+		writeErr(w, http.StatusBadRequest, "invalid preview body")
+		return
+	}
+	s.relayOrgRequest(w, r, acct.ID, peek.OrgID, "POST", "/v1/preview", body, "application/json")
+}
+
 // handleUploadSource relays a source tar to the org's linked daemon —
 // the org/app path values resolve the same way the daemon expects.
 func (s *Server) handleUploadSource(w http.ResponseWriter, r *http.Request) {
@@ -380,7 +404,7 @@ func (s *Server) relayOrgRequest(w http.ResponseWriter, r *http.Request,
 			"hosted compute requires compute isolation (THREAT_MODEL §4.2) — gate not lifted")
 		return
 	}
-	if method == "POST" && daemonPath == "/v1/deploy" && s.store.SubscriptionBlocks(org.ID) {
+	if method == "POST" && (daemonPath == "/v1/deploy" || daemonPath == "/v1/preview") && s.store.SubscriptionBlocks(org.ID) {
 		writeErr(w, http.StatusPaymentRequired, "org subscription is not active")
 		return
 	}
@@ -467,8 +491,15 @@ func (s *Server) handlePlacement(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "org not found for account")
 		return
 	}
+	appName := r.URL.Query().Get("app_name")
+	if appName == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"placements": s.store.PlacementsForOrg(org.ID),
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"placement": s.store.PlacementFor(org.ID, r.URL.Query().Get("app_name")),
+		"placement": s.store.PlacementFor(org.ID, appName),
 	})
 }
 

@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -579,4 +581,18 @@ func (s *Store) PlacementFor(orgID, appName string) *Placement {
 	}
 	out := p
 	return &out
+}
+
+// PlacementsForOrg lists every app's latest placement for the org.
+func (s *Store) PlacementsForOrg(orgID string) []Placement {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Placement
+	for k, p := range s.placements {
+		if strings.HasPrefix(k, orgID+"/") {
+			out = append(out, p)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].AppName < out[j].AppName })
+	return out
 }

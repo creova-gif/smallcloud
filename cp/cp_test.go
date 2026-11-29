@@ -812,3 +812,46 @@ func TestBillingCheckoutFlow(t *testing.T) {
 		t.Fatalf("unauth checkout: %d", rec.Code)
 	}
 }
+
+func TestPreviewDeployRelay(t *testing.T) {
+	store, h, _, token, _, reg := linkedFixture(t)
+	store.NoteSeen(reg.Daemon.ID)
+
+	body := `{"org_id":"acme","app_name":"demo","release_id":"v2","config":{"app":{"org_id":"acme","name":"demo"}}}`
+
+	// Unauthenticated → 401.
+	req := httptest.NewRequest(http.MethodPost, "/v1/preview", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rec.Code)
+	}
+
+	go func() {
+		for i := 0; i < 200; i++ {
+			if task := store.Poll(reg.Daemon.ID, 50*time.Millisecond); task != nil {
+				if task.Path != "/v1/preview" {
+					t.Errorf("bad path %q", task.Path)
+				}
+				_ = store.Resolve(reg.Daemon.ID, TunnelResult{
+					ID: task.ID, Status: 200,
+					Headers: map[string]string{"Content-Type": "application/json"},
+					Body:    []byte(`{"preview_id":"prev-1","url":"https://pr-7.demo.acme.example.com"}`),
+				})
+				return
+			}
+		}
+		t.Error("preview task never reached tunnel queue")
+	}()
+
+	req = httptest.NewRequest(http.MethodPost, "/v1/preview", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview: %d %s", rec.Code, rec.Body)
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte("pr-7.demo")) {
+		t.Fatalf("preview body: %s", rec.Body)
+	}
+}

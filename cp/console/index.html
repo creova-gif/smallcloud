@@ -143,8 +143,11 @@ async function render(){
     // deployment page
     const dph = [];
     for(const o of ORGS){
-      let p=null; try{ p=(await api('/v1/placement?org_id='+encodeURIComponent(o.name)+'&app_name=')).placement; }catch(e){}
-      dph.push(`<div class="card"><h3>${esc(o.name)}</h3><div class="mono" style="color:var(--ink-secondary)">${o.compute}${p?' · '+esc(p.daemon_id)+' · '+esc(p.release_id):' · no deploys yet'}</div></div>`);
+      let ps=[]; try{ ps=(await api('/v1/placement?org_id='+encodeURIComponent(o.name))).placements||[]; }catch(e){}
+      const lines = ps.length
+        ? ps.map(p=>`<div class="mono" style="margin-top:4px">${esc(p.app_name)} · ${esc(p.release_id||'')} · ${esc(p.daemon_id)}${p.role?' · '+esc(p.role):''}</div>`).join('')
+        : '<div class="mono" style="color:var(--ink-secondary);margin-top:4px">no deploys yet</div>';
+      dph.push(`<div class="card"><h3>${esc(o.name)}</h3><div class="mono" style="color:var(--ink-secondary)">${o.compute}</div>${lines}</div>`);
     }
     document.getElementById('dp-list').innerHTML = dph.join('') || '<div class="empty">No deployments.</div>';
     // budget page
