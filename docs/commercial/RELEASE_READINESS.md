@@ -78,3 +78,14 @@ Parity status: `cp/console/index.html` is a functional single-file console — *
 6. CP→Postgres, edge reads, GCS CAS leases (scale items)
 7. Template gallery (`pkg/detect` already classifies; needs gallery UI + curated templates)
 8. Held drift: commit `brand/*` + ADR-005..009 when reviewed
+
+## 7. Managed app auth — implementation design (next item)
+
+Goal: `visibility: private` apps gated at the edge so owners can share apps with colleagues.
+
+- `AppMeta` gains `Visibility string` (`""`/`"public"` default, `"private"`) and `ShareHashes []string` (sha256 of minted `sc_share_*` tokens — never store raw).
+- `RouteEntry.Private bool` populated from appMeta during route derivation; `renderCaddyfile` emits, before `reverse_proxy`:
+  `forward_auth <daemon-addr> { uri /v1/gate/{org}/{app} }` — daemon gate addr plumbed into `renderRouteTable` beside `healthPaths`.
+- `GET /v1/gate/{org}/{app}`: 2xx when app is public or token valid (`Authorization: Bearer`, `?key=` query, or `sc_key` cookie); else 401. On a valid `?key=`, respond 302 to the stripped URL + `Set-Cookie` so links stay clean (forward_auth propagates redirects to the client).
+- API surface: `PUT /v1/apps/{org}/{app}` accepts `visibility`; `POST /v1/apps/{org}/{app}/shares` mints (returns token once); `DELETE .../shares/{idx}` revokes; OpenAPI + drift test update; audit `share_minted`/`share_revoked`/`gate_reject`.
+- e2e-smoke step: deploy private app → public fetch 401 → `?key=` fetch 200 → revoke → 401.
