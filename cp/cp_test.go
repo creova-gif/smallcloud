@@ -317,6 +317,74 @@ func TestDeployRelayAccountScoped(t *testing.T) {
 	_ = org
 }
 
+func TestEventsRelay(t *testing.T) {
+	store, h, _, token, org, reg := linkedFixture(t)
+
+	// Unauthed → 401.
+	req := httptest.NewRequest(http.MethodGet, "/v1/events?org_id=acme", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rec.Code)
+	}
+
+	// Missing org_id → 400.
+	req = httptest.NewRequest(http.MethodGet, "/v1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", rec.Code)
+	}
+
+	// Wrong account → 403.
+	_, otherTok := store.CreateAccount("other@x.io")
+	req = httptest.NewRequest(http.MethodGet, "/v1/events?org_id=acme", nil)
+	req.Header.Set("Authorization", "Bearer "+otherTok)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", rec.Code)
+	}
+
+	// Daemon online: the id-form org ref must canonicalize to the tenant
+	// slug, and app/limit filters must pass through to the daemon query.
+	store.NoteSeen(reg.Daemon.ID)
+	go func() {
+		for i := 0; i < 200; i++ {
+			if task := store.Poll(reg.Daemon.ID, 50*time.Millisecond); task != nil {
+				if task.Method != "GET" || !strings.HasPrefix(task.Path, "/v1/events?") {
+					t.Errorf("bad task: %s %s", task.Method, task.Path)
+				}
+				if !strings.Contains(task.Path, "org_id=acme") ||
+					!strings.Contains(task.Path, "app=demo") ||
+					!strings.Contains(task.Path, "limit=5") {
+					t.Errorf("query not canonicalized/forwarded: %s", task.Path)
+				}
+				_ = store.Resolve(reg.Daemon.ID, TunnelResult{
+					ID: task.ID, Status: 200,
+					Headers: map[string]string{"Content-Type": "application/json"},
+					Body:    []byte(`{"events":[{"type":"deploy_succeeded"}]}`),
+				})
+				return
+			}
+		}
+		t.Error("events task never reached tunnel queue")
+	}()
+
+	req = httptest.NewRequest(http.MethodGet,
+		"/v1/events?org_id="+org.ID+"&app=demo&limit=5", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("events: %d %s", rec.Code, rec.Body)
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte("deploy_succeeded")) {
+		t.Fatalf("events body: %s", rec.Body)
+	}
+}
+
 // Deploying with the org_* id (rather than the org name) in the toml
 // must canonicalize to org.Name before relaying — the daemon-side
 // tenant slug and the relay token's scope both key on the name.

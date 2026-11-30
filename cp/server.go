@@ -65,6 +65,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/deploy", s.handleDeploy)
 	mux.HandleFunc("POST /v1/preview", s.handlePreviewDeploy)
 	mux.HandleFunc("PUT /v1/apps/{org}/{app}/source", s.handleUploadSource)
+	mux.HandleFunc("GET /v1/events", s.handleEvents)
 	mux.HandleFunc("POST /v1/webhooks/github", s.handleGitHubWebhook)
 	mux.HandleFunc("POST /v1/tunnel/events", s.handleTunnelEvents)
 	// CP-2: Stripe webhook (own signature verify), subscription +
@@ -388,6 +389,31 @@ func (s *Server) handleUploadSource(w http.ResponseWriter, r *http.Request) {
 		path += "?" + q
 	}
 	s.relayOrgRequest(w, r, acct.ID, orgName, "PUT", path, body, "application/x-tar")
+}
+
+// handleEvents relays the org's audit events from its linked daemon:
+// GET /v1/events?org_id=<id-or-name>&app=&type=&limit=. The daemon-side
+// filter is the tenant slug, so the org ref is canonicalized to org.Name
+// before the query is forwarded.
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	acct := s.accountAuth(r)
+	if acct == nil {
+		writeErr(w, http.StatusUnauthorized, "account token required")
+		return
+	}
+	orgParam := strings.TrimSpace(r.URL.Query().Get("org_id"))
+	if orgParam == "" {
+		writeErr(w, http.StatusBadRequest, "org_id required")
+		return
+	}
+	org := s.store.OrgForAccount(acct.ID, orgParam)
+	if org == nil {
+		writeErr(w, http.StatusForbidden, "org not found for account")
+		return
+	}
+	q := r.URL.Query()
+	q.Set("org_id", org.Name)
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "GET", "/v1/events?"+q.Encode(), nil, "")
 }
 
 // canonicalizeOrgRef rewrites an id-form org reference to the canonical

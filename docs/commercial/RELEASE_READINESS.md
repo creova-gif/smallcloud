@@ -37,7 +37,7 @@ This document is the consolidated answer to the CREOVA commercial-readiness dire
 
 21-page design system: tokens (cloud/sage/mist/ink/pine/mint/evergreen palette; Space Grotesk display, Inter UI, JetBrains Mono, Instrument Serif editorial; 4px spacing scale), core + infrastructure components, high-fidelity console, deployments, budgets, infra/storage, observability + alerts/SLOs, marketing site, DX/CLI, accessibility, engineering handoff.
 
-Parity status: `cp/console/index.html` is a functional single-file console — **deploys, logs, budgets, orgs work** — but does not yet implement the Paper token system or the observability/budget/alert screens at high fidelity. `brand/` (uncommitted working set: `SMALLCLOUD_DESIGN_HANDOFF`, `COMPONENT_REGISTRY`, `SCREEN_INVENTORY`, `DEPLOYMENT_UX`, `BUDGET_UX`, `SECURITY_UX`, `DESIGN_QA`) is the mapping layer. Console redesign to full Paper fidelity is the largest remaining product gap; it is **design-fidelity work, not feature work** — every API the Paper screens call exists and is spec'd in `docs/openapi.yaml`.
+Parity status: `cp/console/index.html` was rebuilt to the Paper Overview artboard (p-B-0): rail nav w/ budget badge, stat cards, dark BUDGET PROTECTION panel, real audit-events feed via CP `GET /v1/events`, live daemon footer, <860px icon rail. `brand/` (uncommitted working set: `SMALLCLOUD_DESIGN_HANDOFF`, `COMPONENT_REGISTRY`, `SCREEN_INVENTORY`, `DEPLOYMENT_UX`, `BUDGET_UX`, `SECURITY_UX`, `DESIGN_QA`) is the mapping layer. Remaining fidelity work is per-app budget *caps* (CP API exposes metered spend, not caps) and the observability/alerts screens.
 
 ## 3. Differentiation (vs Vercel / Railway / Render / Fly / Netlify / Supabase)
 
@@ -64,10 +64,10 @@ Parity status: `cp/console/index.html` is a functional single-file console — *
 | Data protection | ✅ per-org isolation tested; account-scoped org resolution; audit log ring-buffered |
 | Backup/recovery | ✅ litestream replication + `/v1/drill` restore-drill receipt; GCS CAS leases **planned** |
 | Docs | ✅ README, DEPLOYMENT.md, openapi.yaml, 12 ADRs, design docs |
-| Design fidelity | ⚠️ functional console; Paper high-fidelity redesign outstanding |
+| Design fidelity | ✅ console rebuilt to Paper Overview artboard; observability/alerts screens outstanding |
 | Demo walkthrough | ✅ e2e-smoke is the scripted agent-creates-app→deploys→shares demo |
 
-**Verdict: private-beta ready** for trusted-team use. **Not commercial-release-ready** until: managed app auth (private sharing) (private sharing), live Stripe + dunning, Paper-fidelity console. Not enterprise-ready until additionally: §4.2 Boxlet substrate (or signed-off Docker hardening), CP→Postgres, edge reads, GCS CAS.
+**Verdict: private-beta ready** for trusted-team use. **Not commercial-release-ready** until: live Stripe + dunning (ops/config work — the last hard blocker). Not enterprise-ready until additionally: §4.2 Boxlet substrate (or signed-off Docker hardening), CP→Postgres, edge reads, GCS CAS.
 
 ## 6. Deployment-time benchmarks (measured, Apple M5, NoopRuntime)
 
@@ -86,13 +86,15 @@ unmeasured here.
 
 ## 6. Remaining backlog (prioritized)
 
-1. **Console → Paper fidelity** (biggest visible gap; all APIs exist)
+1. **Live Stripe config + dunning/tax** (ops, not code — the last commercial blocker)
 2. **Boxlet `ContainerRuntime` backend** (§4.2; Linux host required)
-3. Live Stripe config + dunning/tax (ops, not code)
+3. `SMALLCLOUD_EGRESS=edgegate` adapter (optional egress policy for AI-generated apps)
 4. PR comments on previews (needs GitHub App creds — PAT can't thread)
 5. CP→Postgres, edge reads, GCS CAS leases (scale items)
 6. Template gallery (`pkg/detect` already classifies; needs gallery UI + curated templates)
 7. Held drift: commit `brand/*` + ADR-005..009 when reviewed
+
+Done since first audit: env-at-rest encryption (`SMALLCLOUD_STATE_KEY`), managed app auth (§7 shipped), deploy pipeline benchmarks (§6 measured), EdgeGate evaluation, console→Paper fidelity rebuild, CP `GET /v1/events` relay (console now renders real daemon audit events, heartbeat fallback only when empty).
 
 ## 7. Managed app auth — implementation design (next item)
 

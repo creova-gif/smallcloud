@@ -197,18 +197,20 @@ function usd(v){ return '$'+Number(v||0).toFixed(2); }
 function bar(pct, cls){ return `<div class="bar"><i class="${cls||''}" style="width:${Math.min(100,pct)}%"></i></div>`; }
 function q(){ return (document.getElementById('q').value||'').toLowerCase(); }
 
-let ORGS=[], DS=[], APPS=[], METERS={};
+let ORGS=[], DS=[], APPS=[], METERS={}, EVENTS=[];
 async function render(){
   try{
     const [orgs,daemons] = await Promise.all([api('/v1/orgs'),api('/v1/daemons')]);
     ORGS = orgs.orgs||[]; DS = daemons.daemons||[];
-    APPS=[]; METERS={};
+    APPS=[]; METERS={}; EVENTS=[];
     for(const o of ORGS){
       let ps=[]; try{ ps=(await api('/v1/placement?org_id='+encodeURIComponent(o.name))).placements||[]; }catch(e){}
       let meter=[]; try{ meter=(await api('/v1/metering?org_id='+encodeURIComponent(o.name))).metering||[]; }catch(e){}
       METERS[o.name]=meter;
+      try{ EVENTS.push(...(await api('/v1/events?org_id='+encodeURIComponent(o.name)+'&limit=25')).events||[]); }catch(e){}
       for(const p of ps) APPS.push({org:o.name, ...p});
     }
+    EVENTS.sort((a,b)=>new Date(b.timestamp)-new Date(a.timestamp));
     const online = DS.filter(d=>liveClass(d.last_seen_at)==='online').length;
     document.getElementById('daemon-state').textContent = online? 'daemon connected' : 'daemon offline';
     document.getElementById('daemon-dot').className = 'dot'+(online?'':' off');
@@ -243,7 +245,8 @@ async function render(){
           return `<div class="evrow"><span>${esc(o.name)} — ${p}% of quota</span>${p>=100?'<span class="halt">HALT</span>':''}</div>`}).join('')}
         <div class="note">Circuit breaker halts app traffic at the monthly cap. Provider invoices may differ — SmallCloud meters its own runtime accounting.</div></div>
       <div class="card"><div class="lab">Recent events</div><div class="events">
-        ${DS.slice(0,6).map(d=>`<div class="evrow"><span class="t">${esc((d.last_seen_at||'').slice(11,16)||'—')}</span><span>node <b>${esc(d.label||d.id)}</b> ${liveClass(d.last_seen_at)==='online'?'heartbeat ok':'went <b class="bad">offline</b>'}</span></div>`).join('')||'<div class="empty">No events.</div>'}
+        ${EVENTS.length ? EVENTS.slice(0,8).map(e=>`<div class="evrow"><span class="t">${esc((e.timestamp||'').slice(11,16)||'—')}</span><span><b>${esc(e.type||'event')}</b>${e.app_name?' · '+esc(e.app_name):''}${e.detail?' — '+esc(e.detail):''}${e.release_id?' <span class="mono">'+esc(e.release_id)+'</span>':''}</span></div>`).join('')
+          : DS.slice(0,6).map(d=>`<div class="evrow"><span class="t">${esc((d.last_seen_at||'').slice(11,16)||'—')}</span><span>node <b>${esc(d.label||d.id)}</b> ${liveClass(d.last_seen_at)==='online'?'heartbeat ok':'went <b class="bad">offline</b>'}</span></div>`).join('')||'<div class="empty">No events.</div>'}
       </div></div>`;
 
     // applications page
