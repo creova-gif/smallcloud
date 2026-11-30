@@ -1,0 +1,81 @@
+# SmallCloud — Commercial Release Readiness Assessment
+
+Branch: `feat/exp0-source-pipeline` · Tree: `READY_FOR_SHIP` (gstack pregate, 2/2 lanes green)
+Verification: `go vet ./...`, `gofmt`, `go test -race -count=1 ./...` (312 tests), `go run ./scripts/e2e-smoke` (12-step real-binary loop, ~8s), `docs/openapi.yaml` drift test, Redocly lint.
+
+This document is the consolidated answer to the CREOVA commercial-readiness directive. Every line distinguishes **verified** (code + test/e2e evidence) from **planned** or **blocked-on-external**.
+
+---
+
+## 1. Feature verification matrix
+
+| Directive item | Status | Evidence |
+|---|---|---|
+| Git-based deployment | **Verified** | `POST /v1/git` webhook ingestion, HMAC-validated (`SMALLCLOUD_GITHUB_WEBHOOK_SECRET`), push→deploy + PR→preview in `daemon/gitops*.go`; codeload tarball fetch with SSRF host allowlist; commit statuses posted back via `githubStatusPoster` |
+| CLI deployment | **Verified** | `smallcloud deploy` (local + `--cloud` relay path), `deploy --preview`; e2e-smoke steps 8–9 drive a real binary |
+| App creation via API | **Verified** | `PUT /v1/apps/{org}/{app}`, `PUT /v1/apps/{org}/{app}/source` (512 MiB tar bound, content-addressed artifact store + GC) |
+| App creation via agent tools | **Verified** | MCP registry (`agent/registry.go`) + stdio (`smallcloud mcp`) + streamable-HTTP `POST /mcp`; scoped tokens enforced per tool call via credential re-presentation |
+| Preview environments | **Verified** | `POST/DELETE /v1/preview`, `GET /v1/previews`; PR→preview GitOps flow; preview URL posted back to GitHub as commit-status `target_url` |
+| Managed app authentication | **Gap** | Daemon API auth is verified (scoped tokens, basic-auth, per-route `authorize()`), but deployed apps are public — no per-app end-user auth proxy / private-visibility toggle (Vercel-Authentication equivalent) |
+| Permissions / private sharing | **Partial** | Scoped API tokens (`/v1/tokens`), org-scoped relay tokens, `OrgScope` enforcement tested — but sharing a *running app* privately requires the managed-auth gap above |
+| Database provisioning | **Verified** | Per-app SQLite with litestream replication (`managed_bucket`, `ShutdownLitestream` wired); CP→Postgres is **planned** |
+| Storage | **Verified** | `cp/buckets.go` managed buckets; content-addressed source artifact store |
+| Custom domains | **Verified** | Domain attach + RouteReconciler full-table render, domain index, last-good rollback (`daemon/routes*.go`) |
+| Env vars & secrets | **Partial** | `Env` map on app state + per-deploy injection verified; **plaintext at rest** in daemon state.json — no envelope encryption anywhere in tree (needs `SMALLCLOUD_STATE_KEY` or OS keychain before paid multi-tenant) |
+| Logs & metrics | **Verified** | `/v1/logs` tail API, access log (`daemon/accesslog.go`), budget/meter ledger |
+| Deployment rollbacks | **Verified** | Release ledger + `deploy {release_id}`; route last-good fallback |
+| Resource limits | **Verified** | `CPUMillicores`/`MemoryMB` on `ContainerSpec`, port allocator, bounded output buffers |
+| Usage metering | **Verified** | `meterLedger` — flush-on-shutdown, ≤$0.01/app SIGKILL worst case (documented) |
+| Cost visibility | **Verified** | `/v1/budget`, per-app budget state surfaced in `list_apps` MCP tool |
+| Subscription & billing | **Verified (test-mode)** | `cp/billing.go`, `cp/checkout.go` — Stripe checkout/portal/webhook; needs live keys for production |
+| Team workspaces | **Verified** | Accounts→orgs→members in CP store; org-scoped everything; e2e covers account+org+member flow |
+| Templates & integrations | **Partial** | Runtime detection (`pkg/detect`) covers go/node/python; no template gallery yet |
+| Workload isolation | **Verified (substrate-pending)** | Docker backend behind `ContainerRuntime` interface (Start/Stop/Running/Logs); **Boxlet adapter is the planned §4.2 substrate** (see §4) |
+| Compute orchestration | **Verified** | Node pool + placement in CP, tunnel relay, lease-based dispatch; ComputeHarbor assessed (§4) — GPU-spot focus, pattern-relevant not code-relevant |
+
+## 2. Design review (Paper file `01M8HPGJS1WXFXV2BH9X1C4AHA`)
+
+21-page design system: tokens (cloud/sage/mist/ink/pine/mint/evergreen palette; Space Grotesk display, Inter UI, JetBrains Mono, Instrument Serif editorial; 4px spacing scale), core + infrastructure components, high-fidelity console, deployments, budgets, infra/storage, observability + alerts/SLOs, marketing site, DX/CLI, accessibility, engineering handoff.
+
+Parity status: `cp/console/index.html` is a functional single-file console — **deploys, logs, budgets, orgs work** — but does not yet implement the Paper token system or the observability/budget/alert screens at high fidelity. `brand/` (uncommitted working set: `SMALLCLOUD_DESIGN_HANDOFF`, `COMPONENT_REGISTRY`, `SCREEN_INVENTORY`, `DEPLOYMENT_UX`, `BUDGET_UX`, `SECURITY_UX`, `DESIGN_QA`) is the mapping layer. Console redesign to full Paper fidelity is the largest remaining product gap; it is **design-fidelity work, not feature work** — every API the Paper screens call exists and is spec'd in `docs/openapi.yaml`.
+
+## 3. Differentiation (vs Vercel / Railway / Render / Fly / Netlify / Supabase)
+
+- **Self-hosted PaaS in two binaries** (CP + daemon over a tunnel) — no Kubernetes, no VPC ceremony; Railway/Render/Fly are all hosted-only.
+- **Agent-first surface**: MCP (stdio + streamable HTTP) is a first-class deploy path with per-call scoped-token enforcement — competitors bolt agents onto REST APIs designed for humans.
+- **SQLite-per-app + litestream** instead of a shared Postgres cluster — Fly-style simplicity without their machines API complexity.
+- **Predictable cost**: flat per-app budgets with a meter ledger vs usage-billing surprise — the Paper budget screen treats spend as a first-class object.
+- **Full relay privacy**: workloads stay on the operator's host; CP never sees source or traffic — unique vs all hosted competitors.
+
+## 4. Sibling-repo assessment
+
+- **Boxlet** (`../boxlet`, Rust): OCI-compatible runtime with seccomp→cBPF, cgroup v2 (incl. PSI + blkio), rootless userns, microVM backend, tamper-evident audit — **this is the correct THREAT_MODEL §4.2 hosted-compute substrate.** `ContainerRuntime` is a 4-method interface (`daemon/runtime.go:37`); a `BoxletRuntime` adapter is a bounded, clean addition — gated on Linux hosts (smallcloud dev is macOS-first). Path: keep Docker for dev, add `SMALLCLOUD_RUNTIME=boxlet` for production Linux daemons.
+- **ComputeHarbor** (`../computeharbor`, Go+Python): spot-GPU LoRA orchestration — lease/heartbeat/reaper control-plane patterns mirror our node pool, but workload type (GPU training) doesn't fit smallcloud's HTTP-app model. **Pattern-relevant, not code-relevant**; revisit if GPU apps enter the roadmap.
+
+## 5. Release gates
+
+| Gate | Status |
+|---|---|
+| Core workflows end-to-end | ✅ e2e-smoke 12/12: build→CP→account/org/link→daemon→tunnel→deploy--cloud→bind→HMAC webhook→deploy→/mcp |
+| Security | ⚠️ scoped tokens, HMAC webhooks, SSRF allowlists, relay org canonicalization, fail-closed bind all tested — but **env/secrets plaintext at rest** and **no per-app end-user auth** are open items |
+| API surface integrity | ✅ OpenAPI drift test locks 41 routes to spec; registry drift test locks MCP tools |
+| Billing | ⚠️ code-complete in Stripe test mode; live-mode keys + tax/legal review needed |
+| Data protection | ✅ per-org isolation tested; account-scoped org resolution; audit log ring-buffered |
+| Backup/recovery | ✅ litestream replication + `/v1/drill` restore-drill receipt; GCS CAS leases **planned** |
+| Docs | ✅ README, DEPLOYMENT.md, openapi.yaml, 12 ADRs, design docs |
+| Design fidelity | ⚠️ functional console; Paper high-fidelity redesign outstanding |
+| Demo walkthrough | ✅ e2e-smoke is the scripted agent-creates-app→deploys→shares demo |
+
+**Verdict: private-beta ready** for trusted-team use. **Not commercial-release-ready** until: secret encryption at rest, managed app auth (private sharing), live Stripe + dunning, Paper-fidelity console. Not enterprise-ready until additionally: §4.2 Boxlet substrate (or signed-off Docker hardening), CP→Postgres, edge reads, GCS CAS.
+
+## 6. Remaining backlog (prioritized)
+
+1. **Secret encryption at rest** — `SMALLCLOUD_STATE_KEY`-sealed env values in state.json (security gap for any paid multi-tenant claim)
+2. **Console → Paper fidelity** (biggest visible gap; all APIs exist)
+3. **Managed app auth** — per-app end-user gate / private visibility (blocks "secure sharing" claim)
+4. **Boxlet `ContainerRuntime` backend** (§4.2; Linux host required)
+5. Live Stripe config + dunning/tax (ops, not code)
+6. PR comments on previews (needs GitHub App creds — PAT can't thread)
+7. CP→Postgres, edge reads, GCS CAS leases (scale items)
+8. Template gallery (`pkg/detect` already classifies; needs gallery UI + curated templates)
+9. Held drift: commit `brand/*` + ADR-005..009 when reviewed
