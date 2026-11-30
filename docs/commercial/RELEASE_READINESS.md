@@ -21,7 +21,7 @@ This document is the consolidated answer to the CREOVA commercial-readiness dire
 | Database provisioning | **Verified** | Per-app SQLite with litestream replication (`managed_bucket`, `ShutdownLitestream` wired); CP→Postgres is **planned** |
 | Storage | **Verified** | `cp/buckets.go` managed buckets; content-addressed source artifact store |
 | Custom domains | **Verified** | Domain attach + RouteReconciler full-table render, domain index, last-good rollback (`daemon/routes*.go`) |
-| Env vars & secrets | **Partial** | `Env` map on app state + per-deploy injection verified; **plaintext at rest** in daemon state.json — no envelope encryption anywhere in tree (needs `SMALLCLOUD_STATE_KEY` or OS keychain before paid multi-tenant) |
+| Env vars & secrets | **Verified** | `Env` map + per-deploy injection; `SMALLCLOUD_STATE_KEY` seals values AES-256-GCM at rest (`enc:v1:` prefix, sealed-state load without key refuses, plaintext state migrates on next save) |
 | Logs & metrics | **Verified** | `/v1/logs` tail API, access log (`daemon/accesslog.go`), budget/meter ledger |
 | Deployment rollbacks | **Verified** | Release ledger + `deploy {release_id}`; route last-good fallback |
 | Resource limits | **Verified** | `CPUMillicores`/`MemoryMB` on `ContainerSpec`, port allocator, bounded output buffers |
@@ -57,7 +57,7 @@ Parity status: `cp/console/index.html` is a functional single-file console — *
 | Gate | Status |
 |---|---|
 | Core workflows end-to-end | ✅ e2e-smoke 12/12: build→CP→account/org/link→daemon→tunnel→deploy--cloud→bind→HMAC webhook→deploy→/mcp |
-| Security | ⚠️ scoped tokens, HMAC webhooks, SSRF allowlists, relay org canonicalization, fail-closed bind all tested — but **env/secrets plaintext at rest** and **no per-app end-user auth** are open items |
+| Security | ⚠️ scoped tokens, HMAC webhooks, SSRF allowlists, relay org canonicalization, env sealed at rest, fail-closed bind all tested — **no per-app end-user auth** is the remaining open item |
 | API surface integrity | ✅ OpenAPI drift test locks 41 routes to spec; registry drift test locks MCP tools |
 | Billing | ⚠️ code-complete in Stripe test mode; live-mode keys + tax/legal review needed |
 | Data protection | ✅ per-org isolation tested; account-scoped org resolution; audit log ring-buffered |
@@ -66,16 +66,15 @@ Parity status: `cp/console/index.html` is a functional single-file console — *
 | Design fidelity | ⚠️ functional console; Paper high-fidelity redesign outstanding |
 | Demo walkthrough | ✅ e2e-smoke is the scripted agent-creates-app→deploys→shares demo |
 
-**Verdict: private-beta ready** for trusted-team use. **Not commercial-release-ready** until: secret encryption at rest, managed app auth (private sharing), live Stripe + dunning, Paper-fidelity console. Not enterprise-ready until additionally: §4.2 Boxlet substrate (or signed-off Docker hardening), CP→Postgres, edge reads, GCS CAS.
+**Verdict: private-beta ready** for trusted-team use. **Not commercial-release-ready** until: managed app auth (private sharing) (private sharing), live Stripe + dunning, Paper-fidelity console. Not enterprise-ready until additionally: §4.2 Boxlet substrate (or signed-off Docker hardening), CP→Postgres, edge reads, GCS CAS.
 
 ## 6. Remaining backlog (prioritized)
 
-1. **Secret encryption at rest** — `SMALLCLOUD_STATE_KEY`-sealed env values in state.json (security gap for any paid multi-tenant claim)
-2. **Console → Paper fidelity** (biggest visible gap; all APIs exist)
-3. **Managed app auth** — per-app end-user gate / private visibility (blocks "secure sharing" claim)
-4. **Boxlet `ContainerRuntime` backend** (§4.2; Linux host required)
-5. Live Stripe config + dunning/tax (ops, not code)
-6. PR comments on previews (needs GitHub App creds — PAT can't thread)
-7. CP→Postgres, edge reads, GCS CAS leases (scale items)
-8. Template gallery (`pkg/detect` already classifies; needs gallery UI + curated templates)
-9. Held drift: commit `brand/*` + ADR-005..009 when reviewed
+1. **Console → Paper fidelity** (biggest visible gap; all APIs exist)
+2. **Managed app auth** — per-app end-user gate / private visibility (blocks "secure sharing" claim)
+3. **Boxlet `ContainerRuntime` backend** (§4.2; Linux host required)
+4. Live Stripe config + dunning/tax (ops, not code)
+5. PR comments on previews (needs GitHub App creds — PAT can't thread)
+6. CP→Postgres, edge reads, GCS CAS leases (scale items)
+7. Template gallery (`pkg/detect` already classifies; needs gallery UI + curated templates)
+8. Held drift: commit `brand/*` + ADR-005..009 when reviewed

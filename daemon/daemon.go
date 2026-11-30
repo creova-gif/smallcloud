@@ -103,6 +103,7 @@ type Daemon struct {
 	storage       *StorageManager
 	router        *CaddyRouter
 	runtime       ContainerRuntime
+	stateKey      []byte
 	notifier      *WebhookNotifier
 	audit         *AuditLog
 	pool          *WorkerPool
@@ -1412,6 +1413,25 @@ func (d *Daemon) LoadState(path string) error {
 		}
 	}
 
+	if d.stateKey != nil {
+		for k, v := range st.AppMeta {
+			env, err := unsealEnvMap(d.stateKey, v.Env)
+			if err != nil {
+				return fmt.Errorf("unseal env for %s/%s: %w", v.OrgID, v.AppName, err)
+			}
+			v.Env = env
+			st.AppMeta[k] = v
+		}
+	} else {
+		for _, v := range st.AppMeta {
+			for _, e := range v.Env {
+				if len(e) >= len(sealPrefix) && e[:len(sealPrefix)] == sealPrefix {
+					return fmt.Errorf("state %q contains sealed env but SMALLCLOUD_STATE_KEY is unset", path)
+				}
+			}
+		}
+	}
+
 	d.seq = st.Seq
 	d.budget.RestoreStates(st.Budgets)
 	d.budget.mu.Lock()
@@ -1477,6 +1497,14 @@ func (d *Daemon) LoadState(path string) error {
 	return nil
 }
 
+// SetStateKey seals AppMeta.Env values at rest (AES-256-GCM) in state.json.
+// With no key, env persists plaintext — fine for self-host dev, required for
+// multi-tenant installs. The live map keeps plaintext; only persisted bytes
+// are sealed.
+func (d *Daemon) SetStateKey(passphrase string) {
+	d.stateKey = deriveStateKey(passphrase)
+}
+
 func (d *Daemon) SaveState(path string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -1515,6 +1543,17 @@ func (d *Daemon) SaveState(path string) error {
 		tokensCopy[k] = v
 	}
 	d.tokensMu.RUnlock()
+
+	if d.stateKey != nil {
+		for k, v := range metaCopy {
+			sealed, err := sealEnvMap(d.stateKey, v.Env)
+			if err != nil {
+				return fmt.Errorf("seal env for %s/%s: %w", v.OrgID, v.AppName, err)
+			}
+			v.Env = sealed
+			metaCopy[k] = v
+		}
+	}
 
 	// External-write detection: another process sharing this state dir
 	// (e.g. a second serve) silently clobbers our writes — and ours

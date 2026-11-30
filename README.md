@@ -196,6 +196,7 @@ CP env vars: `SMALLCLOUD_CP_ADDR` (listen), `SMALLCLOUD_CP_STATE` (state.json pa
 | `SMALLCLOUD_WORKER_TTL` | Stale worker-node reaper TTL in `smallcloud serve` (default `5m`). |
 | `SMALLCLOUD_MAX_INFLIGHT` | Maximum concurrent in-flight HTTP requests before `503` load shedding (default `256`). |
 | `SMALLCLOUD_TLS_CERT` / `SMALLCLOUD_TLS_KEY` | TLS certificate/key pair for `smallcloud serve` and `smallcloud-cp`; both required to enable HTTPS. |
+| `SMALLCLOUD_STATE_KEY` | Passphrase that seals every app's env vars at rest in `state.json` (AES-256-GCM). Recommended for any install handling real secrets; required to load a state file that already contains sealed values. |
 | `SMALLCLOUD_CADDY_ACCESS_LOG_DIR` | Per-site Caddy JSON access-log directory; enables request/egress usage metering (EXP-G2). |
 | `SMALLCLOUD_CP_URL` / `SMALLCLOUD_CP_TOKEN` | Control-plane URL and `sc_acct_*` account token for `deploy --cloud` and `cloud` subcommands. |
 | `SMALLCLOUD_GITHUB_WEBHOOK_SECRET` | HMAC-SHA256 secret verifying `X-Hub-Signature-256` on `POST /webhooks/github` (push → deploy, `pull_request` → preview). |

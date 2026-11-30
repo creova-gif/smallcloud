@@ -513,6 +513,9 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 		}
 	}
 	d.SetStateDir(stateDir, maxUpload)
+	if key := strings.TrimSpace(os.Getenv("SMALLCLOUD_STATE_KEY")); key != "" {
+		d.SetStateKey(key)
+	}
 
 	// Boot reconcile: restart containers that died while the daemon was
 	// down (--rm, no restart policy). Background — docker builds can take
