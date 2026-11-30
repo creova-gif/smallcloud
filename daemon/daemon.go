@@ -41,6 +41,8 @@ type AppMeta struct {
 	MemoryMB      int               `json:"memory_mb,omitempty"`
 	Env           map[string]string `json:"env,omitempty"`
 	SourceRef     string            `json:"source_ref,omitempty"`
+	Visibility    string            `json:"visibility,omitempty"`
+	ShareHashes   []string          `json:"share_hashes,omitempty"`
 	Preview       *PreviewMeta      `json:"preview,omitempty"`
 	ReplicaURL    string            `json:"replica_url,omitempty"`
 	SyncMs        int               `json:"sync_ms,omitempty"`
@@ -547,6 +549,11 @@ func NewDaemon(cgroupRoot, replicaRoot string) *Daemon {
 		defer d.metaMu.RUnlock()
 		return d.appMeta[tenantKey(orgID, appName)].Healthcheck
 	})
+	d.router.SetPrivateProvider(func(orgID, appName string) bool {
+		d.metaMu.RLock()
+		defer d.metaMu.RUnlock()
+		return d.appMeta[tenantKey(orgID, appName)].Visibility == "private"
+	})
 	d.router.SetLastGoodWriter(func(caddyfile string) {
 		dir := d.stateDir.Load()
 		if dir == nil {
@@ -645,6 +652,12 @@ func (d *Daemon) WorkerPool() *WorkerPool {
 		d.pool = NewWorkerPool()
 	}
 	return d.pool
+}
+
+// GateAddr sets the daemon's own reachable host:port for the forward_auth
+// directive emitted on private-app routes (share-token gate).
+func (d *Daemon) GateAddr(addr string) {
+	d.router.SetGateAddr(addr)
 }
 
 func (d *Daemon) SetRuntime(rt ContainerRuntime) {
@@ -910,6 +923,8 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 		MemoryMB:      cfg.Resources.MemoryMB,
 		Env:           cfg.Env,
 		SourceRef:     sourceRef,
+		Visibility:    prevMeta.Visibility,
+		ShareHashes:   prevMeta.ShareHashes,
 	}
 	d.metaMu.Unlock()
 	restoreMeta := func() {

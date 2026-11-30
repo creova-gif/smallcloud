@@ -2132,3 +2132,98 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
+  /v1/apps/{org}/{app}/visibility:
+    put:
+      summary: Set app visibility
+      description: >-
+        `private` gates the app's edge route behind share-token auth
+        (Caddy forward_auth → /v1/gate). `public` removes the gate.
+      parameters:
+        - $ref: '#/components/parameters/Org'
+        - $ref: '#/components/parameters/App'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [visibility]
+              properties:
+                visibility:
+                  type: string
+                  enum: [public, private]
+      responses:
+        '200':
+          description: Visibility updated
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/apps/{org}/{app}/shares:
+    post:
+      summary: Mint a share token
+      description: >-
+        Returns a `sc_share_*` token once — only its sha256 persists. The
+        token grants end-user access to a `private` app's routes.
+      parameters:
+        - $ref: '#/components/parameters/Org'
+        - $ref: '#/components/parameters/App'
+      responses:
+        '200':
+          description: Minted token (returned once)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: {type: string}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      summary: Revoke a share token
+      parameters:
+        - $ref: '#/components/parameters/Org'
+        - $ref: '#/components/parameters/App'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+                  description: Raw sc_share_* token or its sha256 hash
+      responses:
+        '204':
+          description: Token revoked
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/gate/{org}/{app}:
+    get:
+      summary: Share-token gate (forward_auth target)
+      description: >-
+        Unauthenticated by design — this endpoint *is* the auth check Caddy's
+        forward_auth calls before proxying to a private app. 204 = allowed;
+        a valid `?key=` redeems to a cookie via 302; 401 = denied.
+      parameters:
+        - $ref: '#/components/parameters/Org'
+        - $ref: '#/components/parameters/App'
+        - name: key
+          in: query
+          schema: {type: string}
+          description: Share-token from a share link (redeems to sc_key cookie)
+      responses:
+        '204':
+          description: Request allowed through the gate
+        '302':
+          description: Share link redeemed; sc_key cookie set
+        '401':
+          description: Share token missing or invalid

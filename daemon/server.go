@@ -92,6 +92,10 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 	mux.HandleFunc("DELETE /v1/preview", d.handlePreviewDelete)
 	mux.HandleFunc("GET /v1/previews", d.handlePreviewList)
 	mux.HandleFunc("PUT /v1/apps/{org}/{app}/source", d.handleUploadSource)
+	mux.HandleFunc("PUT /v1/apps/{org}/{app}/visibility", d.handleSetVisibility)
+	mux.HandleFunc("POST /v1/apps/{org}/{app}/shares", d.handleMintShare)
+	mux.HandleFunc("DELETE /v1/apps/{org}/{app}/shares", d.handleRevokeShare)
+	mux.HandleFunc("GET /v1/gate/{org}/{app}", d.handleGate)
 	mux.HandleFunc("POST /v1/rollback", d.handleRollback)
 	mux.HandleFunc("POST /v1/canary", d.handleCanary)
 	mux.HandleFunc("POST /v1/canary/reconcile", d.handleCanaryReconcile)
@@ -193,7 +197,10 @@ func isPublicRoute(path string) bool {
 	case "/healthz", "/readyz", "/webhooks/github":
 		return true
 	}
-	return false
+	// /v1/gate/* is the forward_auth target for private apps — it performs
+	// the end-user share-token check itself, so it must be reachable
+	// without daemon API credentials.
+	return strings.HasPrefix(path, "/v1/gate/")
 }
 
 // presentedCredential returns the bearer token, or the HTTP Basic

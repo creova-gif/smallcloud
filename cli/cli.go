@@ -516,6 +516,10 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 	if key := strings.TrimSpace(os.Getenv("SMALLCLOUD_STATE_KEY")); key != "" {
 		d.SetStateKey(key)
 	}
+	// forward_auth targets the daemon's own listener for private-app gating.
+	if _, port, err := net.SplitHostPort(addr); err == nil {
+		d.GateAddr("127.0.0.1:" + port)
+	}
 
 	// Boot reconcile: restart containers that died while the daemon was
 	// down (--rm, no restart policy). Background — docker builds can take

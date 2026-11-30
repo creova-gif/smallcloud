@@ -16,8 +16,8 @@ This document is the consolidated answer to the CREOVA commercial-readiness dire
 | App creation via API | **Verified** | `PUT /v1/apps/{org}/{app}`, `PUT /v1/apps/{org}/{app}/source` (512 MiB tar bound, content-addressed artifact store + GC) |
 | App creation via agent tools | **Verified** | MCP registry (`agent/registry.go`) + stdio (`smallcloud mcp`) + streamable-HTTP `POST /mcp`; scoped tokens enforced per tool call via credential re-presentation |
 | Preview environments | **Verified** | `POST/DELETE /v1/preview`, `GET /v1/previews`; PR→preview GitOps flow; preview URL posted back to GitHub as commit-status `target_url` |
-| Managed app authentication | **Gap** | Daemon API auth is verified (scoped tokens, basic-auth, per-route `authorize()`), but deployed apps are public — no per-app end-user auth proxy / private-visibility toggle (Vercel-Authentication equivalent) |
-| Permissions / private sharing | **Partial** | Scoped API tokens (`/v1/tokens`), org-scoped relay tokens, `OrgScope` enforcement tested — but sharing a *running app* privately requires the managed-auth gap above |
+| Managed app authentication | **Verified** | `visibility: private` → Caddy `forward_auth` → `GET /v1/gate/{org}/{app}`; `sc_share_*` tokens (sha256-stored, mint-once, revocable) via Bearer/`sc_key` cookie/`?key=` share links; audits `share_minted`/`share_revoked`/`gate_reject` |
+| Permissions / private sharing | **Verified** | Scoped API tokens + org-scoped relay tokens + `OrgScope` enforcement; private apps shareable via revocable `sc_share_*` links |
 | Database provisioning | **Verified** | Per-app SQLite with litestream replication (`managed_bucket`, `ShutdownLitestream` wired); CP→Postgres is **planned** |
 | Storage | **Verified** | `cp/buckets.go` managed buckets; content-addressed source artifact store |
 | Custom domains | **Verified** | Domain attach + RouteReconciler full-table render, domain index, last-good rollback (`daemon/routes*.go`) |
@@ -57,7 +57,7 @@ Parity status: `cp/console/index.html` is a functional single-file console — *
 | Gate | Status |
 |---|---|
 | Core workflows end-to-end | ✅ e2e-smoke 12/12: build→CP→account/org/link→daemon→tunnel→deploy--cloud→bind→HMAC webhook→deploy→/mcp |
-| Security | ⚠️ scoped tokens, HMAC webhooks, SSRF allowlists, relay org canonicalization, env sealed at rest, fail-closed bind all tested — **no per-app end-user auth** is the remaining open item |
+| Security | ✅ scoped tokens, HMAC webhooks, SSRF allowlists, relay org canonicalization, env sealed at rest, managed app auth, fail-closed bind — all tested |
 | API surface integrity | ✅ OpenAPI drift test locks 41 routes to spec; registry drift test locks MCP tools |
 | Billing | ⚠️ code-complete in Stripe test mode; live-mode keys + tax/legal review needed |
 | Data protection | ✅ per-org isolation tested; account-scoped org resolution; audit log ring-buffered |
@@ -71,13 +71,12 @@ Parity status: `cp/console/index.html` is a functional single-file console — *
 ## 6. Remaining backlog (prioritized)
 
 1. **Console → Paper fidelity** (biggest visible gap; all APIs exist)
-2. **Managed app auth** — per-app end-user gate / private visibility (blocks "secure sharing" claim)
-3. **Boxlet `ContainerRuntime` backend** (§4.2; Linux host required)
-4. Live Stripe config + dunning/tax (ops, not code)
-5. PR comments on previews (needs GitHub App creds — PAT can't thread)
-6. CP→Postgres, edge reads, GCS CAS leases (scale items)
-7. Template gallery (`pkg/detect` already classifies; needs gallery UI + curated templates)
-8. Held drift: commit `brand/*` + ADR-005..009 when reviewed
+2. **Boxlet `ContainerRuntime` backend** (§4.2; Linux host required)
+3. Live Stripe config + dunning/tax (ops, not code)
+4. PR comments on previews (needs GitHub App creds — PAT can't thread)
+5. CP→Postgres, edge reads, GCS CAS leases (scale items)
+6. Template gallery (`pkg/detect` already classifies; needs gallery UI + curated templates)
+7. Held drift: commit `brand/*` + ADR-005..009 when reviewed
 
 ## 7. Managed app auth — implementation design (next item)
 

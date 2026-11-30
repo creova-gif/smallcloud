@@ -106,18 +106,18 @@ func TestAccessLogMissingDirNotAnError(t *testing.T) {
 
 func TestRenderCaddyfileAccessLogDirective(t *testing.T) {
 	routes := testRoutes()
-	withLog := renderRouteTable(routes, nil, "/var/log/caddy")
+	withLog := renderRouteTable(routes, nil, "/var/log/caddy", "")
 	if !strings.Contains(withLog, "output file /var/log/caddy/crm.smallcloud.dev.access.log") ||
 		!strings.Contains(withLog, "format json") {
 		t.Fatalf("missing log directive:\n%s", withLog)
 	}
-	without := renderRouteTable(routes, nil, "")
+	without := renderRouteTable(routes, nil, "", "")
 	if strings.Contains(without, "\tlog {") {
 		t.Fatalf("log directive without dir:\n%s", without)
 	}
 	// Halted apps keep logging — a 402'd app's demand is real signal.
 	routes[0].Halted = true
-	halted := renderRouteTable(routes, nil, "/var/log/caddy")
+	halted := renderRouteTable(routes, nil, "/var/log/caddy", "")
 	if !strings.Contains(halted, "output file /var/log/caddy/crm.smallcloud.dev.access.log") {
 		t.Fatalf("halted block lost log:\n%s", halted)
 	}
@@ -175,7 +175,7 @@ func TestEnableRequestMeteringReapplies(t *testing.T) {
 	// Rendered table now carries the log directive for the deployed route.
 	table := renderRouteTable([]RouteEntry{{
 		OrgID: "org-alpha", AppName: "micro-crm", Domain: "crm.smallcloud.dev",
-		ActiveReleaseID: "v1"}}, nil, logDir)
+		ActiveReleaseID: "v1"}}, nil, logDir, "")
 	if !strings.Contains(table, logDir+"/crm.smallcloud.dev.access.log") {
 		t.Fatalf("reapply render missing log: %s", table)
 	}

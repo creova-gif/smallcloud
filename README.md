@@ -201,6 +201,15 @@ CP env vars: `SMALLCLOUD_CP_ADDR` (listen), `SMALLCLOUD_CP_STATE` (state.json pa
 | `SMALLCLOUD_CP_URL` / `SMALLCLOUD_CP_TOKEN` | Control-plane URL and `sc_acct_*` account token for `deploy --cloud` and `cloud` subcommands. |
 | `SMALLCLOUD_GITHUB_WEBHOOK_SECRET` | HMAC-SHA256 secret verifying `X-Hub-Signature-256` on `POST /webhooks/github` (push → deploy, `pull_request` → preview). |
 | `SMALLCLOUD_GIT_TOKEN` | GitHub token for private-repo codeload fetches and commit-status posts (`smallcloud/deploy`, `smallcloud/preview` contexts) after GitOps deploys/previews. |
+### Private apps & share links
+
+Set `visibility: private` on an app (`PUT /v1/apps/{org}/{app}/visibility`) and
+Caddy gates every request through the daemon's share-token check
+(`forward_auth` → `/v1/gate`). Owners mint revocable `sc_share_*` tokens with
+`POST /v1/apps/{org}/{app}/shares` (returned once, stored as sha256) and hand
+colleagues a `https://<app-domain>/?key=<token>` link — the gate redeems it to
+an `sc_key` cookie on first hit. `DELETE /v1/apps/{org}/{app}/shares` revokes.
+
 
 ## Benchmark Results
 
