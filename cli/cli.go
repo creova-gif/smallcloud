@@ -516,6 +516,18 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 	if key := strings.TrimSpace(os.Getenv("SMALLCLOUD_STATE_KEY")); key != "" {
 		d.SetStateKey(key)
 	}
+	// Optional EdgeGate egress: apps receive SMALLCLOUD_EGRESS_* env vars
+	// pointing at the gateway; upstream secrets never enter the container.
+	// Fail closed — enabling without addr/token would silently run apps
+	// with direct egress while operators believe the boundary is up.
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("SMALLCLOUD_EGRESS")), "edgegate") {
+		eAddr := strings.TrimRight(strings.TrimSpace(os.Getenv("SMALLCLOUD_EGRESS_ADDR")), "/")
+		eToken := strings.TrimSpace(os.Getenv("SMALLCLOUD_EGRESS_TOKEN"))
+		if eAddr == "" || eToken == "" {
+			return errors.New("SMALLCLOUD_EGRESS=edgegate requires SMALLCLOUD_EGRESS_ADDR and SMALLCLOUD_EGRESS_TOKEN")
+		}
+		d.SetEgress(eAddr, eToken)
+	}
 	// forward_auth targets the daemon's own listener for private-app gating.
 	if _, port, err := net.SplitHostPort(addr); err == nil {
 		d.GateAddr("127.0.0.1:" + port)

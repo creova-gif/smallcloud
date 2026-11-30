@@ -135,6 +135,48 @@ type Daemon struct {
 	mcpHandler    atomic.Pointer[http.Handler]
 	tunnelRunning atomic.Bool
 	tunnelCancel  atomic.Pointer[context.CancelFunc]
+	egress        atomic.Pointer[egressConfig]
+}
+
+// egressConfig is the daemon-level EdgeGate wiring (SMALLCLOUD_EGRESS=
+// edgegate). Workloads reach EdgeGate's listener with X-EdgeGate-Token;
+// upstream secrets stay inside EdgeGate's secret store — apps hold none.
+type egressConfig struct {
+	addr  string // EdgeGate base URL, e.g. http://edgegate.internal:8080
+	token string // X-EdgeGate-Token workload credential
+}
+
+// SetEgress enables EdgeGate egress injection for subsequently (re)started
+// containers. Call before serving; addr and token are required non-empty.
+func (d *Daemon) SetEgress(addr, token string) {
+	d.egress.Store(&egressConfig{addr: addr, token: token})
+}
+
+// containerEnv merges daemon-level egress wiring into the runtime env.
+// User-supplied keys win — setting any SMALLCLOUD_EGRESS_* var explicitly is
+// the per-app opt-out/override. Egress vars are injected at container start
+// only and never persisted into AppMeta.Env, keeping the workload token out
+// of state.json.
+func (d *Daemon) containerEnv(orgID, appName string, env map[string]string) map[string]string {
+	eg := d.egress.Load()
+	if eg == nil {
+		return env
+	}
+	out := make(map[string]string, len(env)+5)
+	for k, v := range env {
+		out[k] = v
+	}
+	set := func(k, v string) {
+		if _, ok := out[k]; !ok {
+			out[k] = v
+		}
+	}
+	set("SMALLCLOUD_EGRESS_URL", eg.addr)
+	set("SMALLCLOUD_EGRESS_TOKEN", eg.token)
+	set("SMALLCLOUD_EGRESS_AUTH_HEADER", "X-EdgeGate-Token")
+	set("SMALLCLOUD_EGRESS_ORG", orgID)
+	set("SMALLCLOUD_EGRESS_WORKLOAD", appName)
+	return out
 }
 
 // SetStateDir binds the daemon's state dir: where state.json, the builds
@@ -488,7 +530,7 @@ func (d *Daemon) ensureReleaseRunning(ctx context.Context, route RouteEntry, rel
 		SQLitePath:     meta.SQLitePath,
 		SQLiteHostPath: d.resolveHostSQLitePath(route.OrgID, route.AppName, meta.SQLitePath),
 		Healthcheck:    meta.Healthcheck,
-		Env:            meta.Env,
+		Env:            d.containerEnv(route.OrgID, route.AppName, meta.Env),
 	})
 	if err != nil {
 		return false, err
@@ -977,7 +1019,7 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 		SQLitePath:     cfg.Storage.SQLitePath,
 		SQLiteHostPath: d.resolveHostSQLitePath(cfg.App.OrgID, cfg.App.Name, cfg.Storage.SQLitePath),
 		Healthcheck:    cfg.App.Healthcheck,
-		Env:            cfg.Env,
+		Env:            d.containerEnv(cfg.App.OrgID, cfg.App.Name, cfg.Env),
 	})
 	if err != nil {
 		restoreMeta()

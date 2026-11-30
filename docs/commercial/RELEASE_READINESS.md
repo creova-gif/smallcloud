@@ -88,7 +88,7 @@ unmeasured here.
 
 1. **Live Stripe config + dunning/tax** (ops, not code — the last commercial blocker)
 2. **Boxlet `ContainerRuntime` backend** (§4.2; Linux host required)
-3. `SMALLCLOUD_EGRESS=edgegate` adapter (optional egress policy for AI-generated apps)
+3. ~~`SMALLCLOUD_EGRESS=edgegate` adapter~~ — **shipped**: daemon injects `SMALLCLOUD_EGRESS_*` env at container start (runtime-only, user keys win, fail-closed config). Per-app EdgeGate `[[workloads]]`/route provisioning is an ops concern (static TOML; `register_boxlet_sandbox` is a library API, not a network endpoint).
 4. PR comments on previews (needs GitHub App creds — PAT can't thread)
 5. CP→Postgres, edge reads, GCS CAS leases (scale items)
 6. Template gallery (`pkg/detect` already classifies; needs gallery UI + curated templates)
