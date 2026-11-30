@@ -55,6 +55,55 @@ func TestCLIInitAndErrors(t *testing.T) {
 	}
 }
 
+func TestCLIInitScaffoldsTemplate(t *testing.T) {
+	appDir := filepath.Join(t.TempDir(), "go-app")
+	var out bytes.Buffer
+	if err := Run([]string{"init", appDir, "--template", "go"}, t.TempDir(), &out); err != nil {
+		t.Fatalf("init --template go failed: %v", err)
+	}
+	for _, f := range []string{"main.go", "Dockerfile", "smallcloud.toml"} {
+		if _, err := os.Stat(filepath.Join(appDir, f)); err != nil {
+			t.Fatalf("expected scaffolded %s: %v", f, err)
+		}
+	}
+	// The template's own smallcloud.toml must not clobber the generated one.
+	toml, err := os.ReadFile(filepath.Join(appDir, "smallcloud.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(toml), `name = "go-app"`) {
+		t.Fatalf("generated toml not personalized: %s", toml)
+	}
+
+	// Full directory names resolve too, and unknown templates are rejected.
+	nodeDir := filepath.Join(t.TempDir(), "node-app")
+	if err := Run([]string{"init", nodeDir, "--template", "node-sqlite"}, t.TempDir(), &out); err != nil {
+		t.Fatalf("init --template node-sqlite failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(nodeDir, "server.mjs")); err != nil {
+		t.Fatalf("expected server.mjs: %v", err)
+	}
+	if err := Run([]string{"init", filepath.Join(t.TempDir(), "x"), "--template", "cobol"}, t.TempDir(), &out); err == nil {
+		t.Fatal("expected unknown template to fail")
+	}
+
+	// Without --force, pre-existing files are not clobbered.
+	keepDir := filepath.Join(t.TempDir(), "keep")
+	if err := os.MkdirAll(keepDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keepDir, "main.go"), []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run([]string{"init", keepDir, "--template", "go"}, t.TempDir(), &out); err != nil {
+		t.Fatalf("init into non-empty dir failed: %v", err)
+	}
+	got, _ := os.ReadFile(filepath.Join(keepDir, "main.go"))
+	if string(got) != "mine" {
+		t.Fatal("existing main.go was clobbered without --force")
+	}
+}
+
 func TestCLIDeployRollbackStatusBudgetAndEval(t *testing.T) {
 	templateDir := filepath.Join("..", "templates", "fastapi-sqlite")
 	stateDir := t.TempDir()

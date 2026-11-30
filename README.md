@@ -48,10 +48,11 @@ go build -o smallcloud ./cli/cmd/smallcloud
 
 ## Quickstart
 
-1. Scaffold a new application (`fastapi`, `node`, or `go`):
+1. Browse the template gallery and scaffold a new application (`fastapi`, `node`, or `go` — aliases also accept the full names `fastapi-sqlite`, `node-sqlite`, `go-sqlite`):
 
 ```bash
-smallcloud init --template fastapi ./my-app
+smallcloud templates                 # list the gallery
+smallcloud init --template fastapi ./my-app   # scaffolds source + smallcloud.toml
 ```
 
 2. Run preflight checks:
@@ -89,7 +90,8 @@ docker compose up -d
 
 | Command | Description | Example |
 | :--- | :--- | :--- |
-| `init` | Scaffold a `smallcloud.toml` starter (`fastapi`, `node`, or `go`) | `smallcloud init --template fastapi ./my-app` |
+| `init` | Scaffold a starter app — copies the embedded template's source files plus a personalized `smallcloud.toml` (`fastapi`, `node`, or `go`; full names like `go-sqlite` also work) | `smallcloud init --template fastapi ./my-app` |
+| `templates` | List the starter-template gallery | `smallcloud templates` |
 | `doctor` | Run local or live (`--live`) preflight checks | `smallcloud doctor --live ./templates/fastapi-sqlite` |
 | `package` | Build bundle manifest (`Dockerfile`, `Caddyfile`, `litestream.yml`) | `smallcloud package ./templates/fastapi-sqlite` |
 | `deploy` | Deploy an application release with cgroups, storage, and Blue/Green swap. `--preview` deploys a TTL-bound preview; `--cloud` routes through a linked `smallcloud-cp` | `smallcloud deploy ./templates/fastapi-sqlite v1.0.0` |

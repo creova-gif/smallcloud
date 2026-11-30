@@ -26,6 +26,7 @@ import (
 	"github.com/creova-gif/smallcloud/agent"
 	"github.com/creova-gif/smallcloud/daemon"
 	"github.com/creova-gif/smallcloud/pkg/config"
+	"github.com/creova-gif/smallcloud/templates"
 )
 
 var Version = "v0.2.0"
@@ -286,15 +287,15 @@ func runInit(args []string, stdout io.Writer) error {
 		}
 	}
 
-	var port int
-	switch tmpl {
-	case "fastapi":
-		port = 8000
-	case "node", "go":
-		port = 8080
-	default:
-		return fmt.Errorf("unsupported template %q (expected fastapi, node, or go)", tmpl)
+	info, ok := templates.Lookup(tmpl)
+	if !ok {
+		names := make([]string, 0, len(templates.Catalog))
+		for _, c := range templates.Catalog {
+			names = append(names, c.Name)
+		}
+		return fmt.Errorf("unsupported template %q (expected one of: %s)", tmpl, strings.Join(names, ", "))
 	}
+	port := info.Port
 
 	tomlPath := filepath.Join(dir, "smallcloud.toml")
 	if !force {
@@ -338,14 +339,59 @@ sync_ms = 1000
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
+
+	// Scaffold the template's source files. The template's own
+	// smallcloud.toml is skipped — init writes a personalized one below.
+	// Without --force, existing files are left untouched.
+	sub, err := templates.FS(info.Name)
+	if err != nil {
+		return err
+	}
+	scaffolded := []string{}
+	err = fs.WalkDir(sub, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || p == "smallcloud.toml" {
+			return nil
+		}
+		dst := filepath.Join(dir, filepath.FromSlash(p))
+		if !force {
+			if _, err := os.Stat(dst); err == nil {
+				return nil
+			}
+		}
+		data, err := fs.ReadFile(sub, p)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dst, data, 0o600); err != nil {
+			return err
+		}
+		scaffolded = append(scaffolded, filepath.ToSlash(p))
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
 	if err := os.WriteFile(tomlPath, []byte(starter), 0o600); err != nil {
 		return err
 	}
-	return writeJSON(stdout, map[string]string{
+	return writeJSON(stdout, map[string]any{
 		"initialized": tomlPath,
 		"app_name":    appName,
-		"template":    tmpl,
+		"template":    info.Name,
+		"scaffolded":  scaffolded,
 	})
+}
+
+// runTemplates lists the starter-template gallery.
+func runTemplates(_ []string, stdout io.Writer) error {
+	return writeJSON(stdout, map[string]any{"templates": templates.Catalog})
 }
 
 func runBudget(args []string, d *daemon.Daemon, client *DaemonClient, statePath string, stdout io.Writer) error {
@@ -684,6 +730,9 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 	}
 	if cmd == "init" {
 		return runInit(args[1:], stdout)
+	}
+	if cmd == "templates" {
+		return runTemplates(args[1:], stdout)
 	}
 	if cmd == "open" {
 		return runOpen(args[1:], stdout)

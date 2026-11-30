@@ -29,7 +29,7 @@ This document is the consolidated answer to the CREOVA commercial-readiness dire
 | Cost visibility | **Verified** | `/v1/budget`, per-app budget state surfaced in `list_apps` MCP tool |
 | Subscription & billing | **Verified (test-mode)** | `cp/billing.go`, `cp/checkout.go` — Stripe checkout/portal/webhook; needs live keys for production |
 | Team workspaces | **Verified** | Accounts→orgs→members in CP store; org-scoped everything; e2e covers account+org+member flow |
-| Templates & integrations | **Partial** | Runtime detection (`pkg/detect`) covers go/node/python; no template gallery yet |
+| Templates & integrations | **Verified** | `pkg/detect` runtime classification + embedded gallery: `smallcloud templates` lists 3 curated starters; `init --template` scaffolds source + personalized `smallcloud.toml` (cli_test covers alias/full-name resolution, no-clobber) |
 | Workload isolation | **Verified (substrate-pending)** | Docker backend behind `ContainerRuntime` interface (Start/Stop/Running/Logs); **Boxlet adapter is the planned §4.2 substrate** (see §4) |
 | Compute orchestration | **Verified** | Node pool + placement in CP, tunnel relay, lease-based dispatch; ComputeHarbor assessed (§4) — GPU-spot focus, pattern-relevant not code-relevant |
 
@@ -91,10 +91,10 @@ unmeasured here.
 3. ~~`SMALLCLOUD_EGRESS=edgegate` adapter~~ — **shipped**: daemon injects `SMALLCLOUD_EGRESS_*` env at container start (runtime-only, user keys win, fail-closed config). Per-app EdgeGate `[[workloads]]`/route provisioning is an ops concern (static TOML; `register_boxlet_sandbox` is a library API, not a network endpoint).
 4. PR comments on previews (needs GitHub App creds — PAT can't thread)
 5. CP→Postgres, edge reads, GCS CAS leases (scale items)
-6. Template gallery (`pkg/detect` already classifies; needs gallery UI + curated templates)
+6. ~~Template gallery~~ — **shipped**: embedded catalog (`templates` pkg), `smallcloud templates` + `init` scaffolding
 7. Held drift: commit `brand/*` + ADR-005..009 when reviewed
 
-Done since first audit: env-at-rest encryption (`SMALLCLOUD_STATE_KEY`), managed app auth (§7 shipped), deploy pipeline benchmarks (§6 measured), EdgeGate evaluation, console→Paper fidelity rebuild, CP `GET /v1/events` relay (console now renders real daemon audit events, heartbeat fallback only when empty).
+Done since first audit: env-at-rest encryption (`SMALLCLOUD_STATE_KEY`), managed app auth (§7 shipped), deploy pipeline benchmarks (§6 measured), EdgeGate evaluation + `SMALLCLOUD_EGRESS=edgegate` adapter, console→Paper fidelity rebuild, CP `GET /v1/events` relay, template gallery (`smallcloud templates` + embedded `init` scaffolding).
 
 ## 7. Managed app auth — implementation design (next item)
 
