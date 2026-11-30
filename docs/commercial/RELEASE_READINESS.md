@@ -68,6 +68,21 @@ Parity status: `cp/console/index.html` is a functional single-file console — *
 
 **Verdict: private-beta ready** for trusted-team use. **Not commercial-release-ready** until: managed app auth (private sharing) (private sharing), live Stripe + dunning, Paper-fidelity console. Not enterprise-ready until additionally: §4.2 Boxlet substrate (or signed-off Docker hardening), CP→Postgres, edge reads, GCS CAS.
 
+## 6. Deployment-time benchmarks (measured, Apple M5, NoopRuntime)
+
+Reproducible: `go test -run xxx -bench 'DeployPipeline|ColdDeploy|SourceStage' -benchtime 200x ./daemon/`
+
+| Operation | ns/op | Meaning |
+|---|---|---|
+| `BenchmarkDeployPipeline` | ~130µs | Warm redeploy: validate→stage→AppMeta→route swap+render→persist |
+| `BenchmarkColdDeployPipeline` | ~305µs | First deploy of a fresh org/app (new domain, cold tables) |
+| `BenchmarkSourceStage` | ~3.1ms | 4-file tar upload → extract → sha256 → CAS promote |
+
+The control-plane deploy path is sub-millisecond; user-visible deploy time
+is bounded by source build + container start on the runtime — **no universal
+sub-30s claim is made**. Docker-path timing is workload-dependent and
+unmeasured here.
+
 ## 6. Remaining backlog (prioritized)
 
 1. **Console → Paper fidelity** (biggest visible gap; all APIs exist)
