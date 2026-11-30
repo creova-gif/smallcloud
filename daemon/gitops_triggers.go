@@ -185,7 +185,7 @@ func (d *Daemon) statusPoster() StatusPoster {
 
 // postCommitStatus reports a deploy/preview outcome to the forge when a
 // git token is configured. Best-effort: failures audit, never propagate.
-func (d *Daemon) postCommitStatus(repo, sha, state, statusCtx, desc, targetURL string) {
+func (d *Daemon) postCommitStatus(orgID, appName, repo, sha, state, statusCtx, desc, targetURL string) {
 	p := d.statusPoster()
 	if p == nil {
 		return
@@ -201,7 +201,8 @@ func (d *Daemon) postCommitStatus(repo, sha, state, statusCtx, desc, targetURL s
 			short = short[:7]
 		}
 		d.audit.Record(AuditEvent{
-			Type:   "gitops_status_failed",
+			Type:  "gitops_status_failed",
+			OrgID: orgID, AppName: appName,
 			Detail: fmt.Sprintf("repo=%s sha=%s ctx=%s: %v", repo, short, statusCtx, err),
 		})
 	}
@@ -424,7 +425,7 @@ func (d *Daemon) deployFromPush(ev GitPushEvent, b RepoBinding, meta AppMeta) {
 			Type: "gitops_deploy_failed", OrgID: b.OrgID, AppName: b.AppName,
 			Detail: fmt.Sprintf("%s: %v", stage, err),
 		})
-		d.postCommitStatus(b.Repo, ev.CommitSHA, "failure", "smallcloud/deploy", stage+" failed", "")
+		d.postCommitStatus(b.OrgID, b.AppName, b.Repo, ev.CommitSHA, "failure", "smallcloud/deploy", stage+" failed", "")
 	}
 
 	rc, err := d.sourceFetcher().FetchTarball(ctx, b.Repo, ev.CommitSHA)
@@ -458,7 +459,7 @@ func (d *Daemon) deployFromPush(ev GitPushEvent, b RepoBinding, meta AppMeta) {
 		ReleaseID: releaseID,
 		Detail:    fmt.Sprintf("repo=%s sha=%s ref=%s", b.Repo, ev.CommitSHA[:7], ref),
 	})
-	d.postCommitStatus(b.Repo, ev.CommitSHA, "success", "smallcloud/deploy", "deployed "+releaseID, "")
+	d.postCommitStatus(b.OrgID, b.AppName, b.Repo, ev.CommitSHA, "success", "smallcloud/deploy", "deployed "+releaseID, "")
 }
 
 // handlePREvent dispatches pull_request actions to the preview lifecycle.
@@ -501,7 +502,7 @@ func (d *Daemon) previewFromPR(ev githubPREvent, b RepoBinding, previewID string
 			Type: "gitops_preview_failed", OrgID: b.OrgID, AppName: b.AppName,
 			Detail: fmt.Sprintf("%s pr%d: %v", stage, ev.Number, err),
 		})
-		d.postCommitStatus(b.Repo, ev.HeadSHA, "failure", "smallcloud/preview", stage+" failed", "")
+		d.postCommitStatus(b.OrgID, b.AppName, b.Repo, ev.HeadSHA, "failure", "smallcloud/preview", stage+" failed", "")
 	}
 	rc, err := d.sourceFetcher().FetchTarball(ctx, b.Repo, ev.HeadSHA)
 	if err != nil {
@@ -533,7 +534,7 @@ func (d *Daemon) previewFromPR(ev githubPREvent, b RepoBinding, previewID string
 		Type: "gitops_preview", OrgID: b.OrgID, AppName: b.AppName,
 		Detail: fmt.Sprintf("pr%d → %s", ev.Number, previewID),
 	})
-	d.postCommitStatus(b.Repo, ev.HeadSHA, "success", "smallcloud/preview",
+	d.postCommitStatus(b.OrgID, b.AppName, b.Repo, ev.HeadSHA, "success", "smallcloud/preview",
 		fmt.Sprintf("preview pr%d ready", ev.Number), res.URL)
 }
 
