@@ -752,8 +752,9 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 
 	switch cmd {
 	case "mcp":
-		// Stdio MCP adapter over the remote daemon API (EXP-A Phase 1).
-		// Streamable-HTTP transport is deferred until TLS termination lands.
+		// Stdio MCP adapter over the remote daemon API (EXP-A). The
+		// streamable-HTTP transport is the /mcp route on the daemon
+		// listener, mounted by serve mode.
 		daemonURL := strings.TrimSpace(os.Getenv("SMALLCLOUD_DAEMON_URL"))
 		if daemonURL == "" {
 			return errors.New("mcp requires SMALLCLOUD_DAEMON_URL — the agent surface adapts the remote daemon API")

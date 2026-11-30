@@ -98,6 +98,8 @@ docker compose up -d
 | `drill` | Run a replica restore drill and record an RPO receipt | `smallcloud drill ./my-app` |
 | `token` | Mint, list, and revoke org/app-scoped `sc_*` API tokens | `smallcloud token create ci acme` |
 | `cloud` | Link this daemon to a `smallcloud-cp` control plane (`link`/`unlink`/`status`) | `smallcloud cloud link http://cp:9100 <code>` |
+| `mcp` | Run the MCP agent server over stdio; the same tool surface is also mounted at `POST /mcp` on a serving daemon | `SMALLCLOUD_DAEMON_URL=… smallcloud mcp` |
+| `manifest` | Print the agent capability registry (JSON: CLI command ↔ `/v1` route ↔ MCP tool) | `smallcloud manifest` |
 | `rollback` | Roll back an application to its previous active release | `smallcloud rollback ./templates/fastapi-sqlite` |
 | `canary` | Shift a percentage of traffic to the canary upstream | `smallcloud canary ./templates/fastapi-sqlite 20` |
 | `canary-reconcile` | Evaluate canary health and promote or roll back automatically | `smallcloud canary-reconcile ./templates/fastapi-sqlite` |
@@ -196,6 +198,8 @@ CP env vars: `SMALLCLOUD_CP_ADDR` (listen), `SMALLCLOUD_CP_STATE` (state.json pa
 | `SMALLCLOUD_TLS_CERT` / `SMALLCLOUD_TLS_KEY` | TLS certificate/key pair for `smallcloud serve` and `smallcloud-cp`; both required to enable HTTPS. |
 | `SMALLCLOUD_CADDY_ACCESS_LOG_DIR` | Per-site Caddy JSON access-log directory; enables request/egress usage metering (EXP-G2). |
 | `SMALLCLOUD_CP_URL` / `SMALLCLOUD_CP_TOKEN` | Control-plane URL and `sc_acct_*` account token for `deploy --cloud` and `cloud` subcommands. |
+| `SMALLCLOUD_GITHUB_WEBHOOK_SECRET` | HMAC-SHA256 secret verifying `X-Hub-Signature-256` on `POST /webhooks/github` (push → deploy, `pull_request` → preview). |
+| `SMALLCLOUD_GIT_TOKEN` | GitHub token for private-repo codeload fetches and commit-status posts (`smallcloud/deploy`, `smallcloud/preview` contexts) after GitOps deploys/previews. |
 
 ## Benchmark Results
 

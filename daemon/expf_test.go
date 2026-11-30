@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -41,6 +43,42 @@ func waitAudit(t *testing.T, d *Daemon, eventType string, timeout time.Duration)
 		time.Sleep(10 * time.Millisecond)
 	}
 	return false
+}
+
+type postedStatus struct {
+	repo, sha string
+	s         CommitStatus
+}
+
+type fakePoster struct {
+	mu    sync.Mutex
+	posts []postedStatus
+	err   error
+}
+
+func (p *fakePoster) PostStatus(_ context.Context, repo, sha string, s CommitStatus) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.posts = append(p.posts, postedStatus{repo: repo, sha: sha, s: s})
+	return p.err
+}
+
+func waitPosts(t *testing.T, p *fakePoster, n int, timeout time.Duration) []postedStatus {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		p.mu.Lock()
+		got := len(p.posts)
+		p.mu.Unlock()
+		if got >= n {
+			p.mu.Lock()
+			out := append([]postedStatus(nil), p.posts...)
+			p.mu.Unlock()
+			return out
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return nil
 }
 
 func boundDaemon(t *testing.T) (*Daemon, *fakeFetcher) {
@@ -147,6 +185,72 @@ func TestPullRequestClosedDeletesPreview(t *testing.T) {
 	}
 	if got := len(d.ListPreviews("org-alpha", "micro-crm")); got != 0 {
 		t.Fatalf("expected 0 previews after close, got %d", got)
+	}
+}
+
+const testSHA = "0123456789abcdef0123456789abcdef01234567"
+
+func TestCommitStatusPostedOnPreview(t *testing.T) {
+	d, _ := boundDaemon(t)
+	p := &fakePoster{}
+	d.SetStatusPoster(p)
+	out := d.handlePREvent(githubPREvent{
+		Action: "opened", Number: 42, HeadSHA: testSHA, Repo: "acme/micro-crm",
+	}, "pr-status-1")
+	if !out.Deploy {
+		t.Fatalf("expected deploy, got %+v", out)
+	}
+	posts := waitPosts(t, p, 1, 3*time.Second)
+	if posts == nil {
+		t.Fatal("expected a commit status post")
+	}
+	got := posts[0]
+	if got.repo != "acme/micro-crm" || got.sha != testSHA {
+		t.Fatalf("wrong target: %+v", got)
+	}
+	if got.s.State != "success" || got.s.Context != "smallcloud/preview" {
+		t.Fatalf("wrong status: %+v", got.s)
+	}
+	if !strings.Contains(got.s.TargetURL, ".preview.") {
+		t.Fatalf("expected preview target_url, got %q", got.s.TargetURL)
+	}
+}
+
+func TestCommitStatusFailureOnFetchError(t *testing.T) {
+	d, f := boundDaemon(t)
+	f.err = errors.New("codeload down")
+	p := &fakePoster{}
+	d.SetStatusPoster(p)
+	out := d.handlePREvent(githubPREvent{
+		Action: "opened", Number: 7, HeadSHA: testSHA, Repo: "acme/micro-crm",
+	}, "pr-status-2")
+	if !out.Deploy {
+		t.Fatalf("expected deploy, got %+v", out)
+	}
+	posts := waitPosts(t, p, 1, 3*time.Second)
+	if posts == nil {
+		t.Fatal("expected a failure status post")
+	}
+	if posts[0].s.State != "failure" || posts[0].s.Context != "smallcloud/preview" {
+		t.Fatalf("wrong status: %+v", posts[0].s)
+	}
+}
+
+func TestNoPosterWithoutToken(t *testing.T) {
+	t.Setenv("SMALLCLOUD_GIT_TOKEN", "")
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	if d.statusPoster() != nil {
+		t.Fatal("expected nil poster without SMALLCLOUD_GIT_TOKEN")
+	}
+}
+
+func TestStatusPostValidatesSHA(t *testing.T) {
+	p := &githubStatusPoster{token: "x"}
+	if err := p.PostStatus(context.Background(), "acme/web", "../../etc", CommitStatus{State: "success"}); err == nil {
+		t.Fatal("expected sha validation error")
+	}
+	if err := p.PostStatus(context.Background(), "acme/web", testSHA, CommitStatus{State: "bogus"}); err == nil {
+		t.Fatal("expected state validation error")
 	}
 }
 

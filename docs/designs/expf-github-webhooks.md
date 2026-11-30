@@ -12,9 +12,11 @@ non-exposed daemons is hosted control-plane work (EXP-B). Today
 this phase adds the **binding registry**, the **push→deploy trigger**,
 the **pull source transport**, and **PR→preview** wiring (D13's hook).
 
-Outbound GitHub API calls (PR comments, commit statuses) need an App
-credential model — deferred; the registry/transport built here is what
-they'd post about.
+Outbound GitHub API calls: **commit statuses shipped** — `SMALLCLOUD_GIT_TOKEN`
+posts `smallcloud/deploy` / `smallcloud/preview` statuses (success carries the
+preview URL as `target_url`) through `StatusPoster`, same fixed-host allowlist
+discipline as the codeload fetcher. **PR comments remain deferred** — comment
+threading (upsert-vs-create, identity) wants a real App credential model.
 
 ## Binding registry (spoof fix)
 

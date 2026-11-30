@@ -118,6 +118,7 @@ type Daemon struct {
 	lastMeterTick atomic.Int64
 	accessLogSrc  atomic.Pointer[accessLogSource]
 	fetcher       SourceFetcher
+	poster        StatusPoster
 	bindingsMu    sync.RWMutex
 	bindings      map[string]RepoBinding
 	deliveriesMu  sync.Mutex

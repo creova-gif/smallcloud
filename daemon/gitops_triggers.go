@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -99,6 +100,111 @@ func (d *Daemon) sourceFetcher() SourceFetcher {
 		return d.fetcher
 	}
 	return &codeloadFetcher{token: strings.TrimSpace(os.Getenv("SMALLCLOUD_GIT_TOKEN"))}
+}
+
+// --- forge status reporting ------------------------------------------
+
+// CommitStatus is a forge commit-status payload (GitHub statuses API
+// shape — Gitea/Forgejo accept the same body).
+type CommitStatus struct {
+	State       string `json:"state"` // pending|success|failure|error
+	Context     string `json:"context"`
+	Description string `json:"description"`
+	TargetURL   string `json:"target_url,omitempty"`
+}
+
+// StatusPoster reports a commit status back to the forge — injectable so
+// tests never touch GitHub. A nil poster means the feature is off (no
+// SMALLCLOUD_GIT_TOKEN configured).
+type StatusPoster interface {
+	PostStatus(ctx context.Context, repo, sha string, s CommitStatus) error
+}
+
+// githubStatusPoster posts to the GitHub commit-status API. Same SSRF
+// discipline as codeloadFetcher: host is a constant, repo/sha validated,
+// nothing in the URL comes from the webhook payload.
+type githubStatusPoster struct {
+	client *http.Client
+	token  string
+}
+
+var gitSHA40RE = regexp.MustCompile(`^[a-fA-F0-9]{40}$`)
+
+func (p *githubStatusPoster) PostStatus(ctx context.Context, repo, sha string, s CommitStatus) error {
+	repo, err := normalizeRepo(repo)
+	if err != nil {
+		return err
+	}
+	if !gitSHA40RE.MatchString(sha) {
+		return fmt.Errorf("invalid commit sha %q", sha)
+	}
+	switch s.State {
+	case "pending", "success", "failure", "error":
+	default:
+		return fmt.Errorf("invalid status state %q", s.State)
+	}
+	body, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	url := "https://api.github.com/repos/" + repo + "/statuses/" + sha
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+p.token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Content-Type", "application/json")
+	client := p.client
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("post status %s: %w", url, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		return fmt.Errorf("post status %s: status %d", url, resp.StatusCode)
+	}
+	return nil
+}
+
+// SetStatusPoster overrides the forge status transport (tests).
+func (d *Daemon) SetStatusPoster(p StatusPoster) { d.poster = p }
+
+func (d *Daemon) statusPoster() StatusPoster {
+	if d.poster != nil {
+		return d.poster
+	}
+	if tok := strings.TrimSpace(os.Getenv("SMALLCLOUD_GIT_TOKEN")); tok != "" {
+		return &githubStatusPoster{token: tok}
+	}
+	return nil
+}
+
+// postCommitStatus reports a deploy/preview outcome to the forge when a
+// git token is configured. Best-effort: failures audit, never propagate.
+func (d *Daemon) postCommitStatus(repo, sha, state, statusCtx, desc, targetURL string) {
+	p := d.statusPoster()
+	if p == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	err := p.PostStatus(ctx, repo, sha, CommitStatus{
+		State: state, Context: statusCtx, Description: desc, TargetURL: targetURL,
+	})
+	if err != nil {
+		short := sha
+		if len(short) > 7 {
+			short = short[:7]
+		}
+		d.audit.Record(AuditEvent{
+			Type:   "gitops_status_failed",
+			Detail: fmt.Sprintf("repo=%s sha=%s ctx=%s: %v", repo, short, statusCtx, err),
+		})
+	}
 }
 
 // --- bindings CRUD ---------------------------------------------------
@@ -318,6 +424,7 @@ func (d *Daemon) deployFromPush(ev GitPushEvent, b RepoBinding, meta AppMeta) {
 			Type: "gitops_deploy_failed", OrgID: b.OrgID, AppName: b.AppName,
 			Detail: fmt.Sprintf("%s: %v", stage, err),
 		})
+		d.postCommitStatus(b.Repo, ev.CommitSHA, "failure", "smallcloud/deploy", stage+" failed", "")
 	}
 
 	rc, err := d.sourceFetcher().FetchTarball(ctx, b.Repo, ev.CommitSHA)
@@ -351,6 +458,7 @@ func (d *Daemon) deployFromPush(ev GitPushEvent, b RepoBinding, meta AppMeta) {
 		ReleaseID: releaseID,
 		Detail:    fmt.Sprintf("repo=%s sha=%s ref=%s", b.Repo, ev.CommitSHA[:7], ref),
 	})
+	d.postCommitStatus(b.Repo, ev.CommitSHA, "success", "smallcloud/deploy", "deployed "+releaseID, "")
 }
 
 // handlePREvent dispatches pull_request actions to the preview lifecycle.
@@ -393,6 +501,7 @@ func (d *Daemon) previewFromPR(ev githubPREvent, b RepoBinding, previewID string
 			Type: "gitops_preview_failed", OrgID: b.OrgID, AppName: b.AppName,
 			Detail: fmt.Sprintf("%s pr%d: %v", stage, ev.Number, err),
 		})
+		d.postCommitStatus(b.Repo, ev.HeadSHA, "failure", "smallcloud/preview", stage+" failed", "")
 	}
 	rc, err := d.sourceFetcher().FetchTarball(ctx, b.Repo, ev.HeadSHA)
 	if err != nil {
@@ -410,7 +519,7 @@ func (d *Daemon) previewFromPR(ev githubPREvent, b RepoBinding, previewID string
 		fail("stage", err)
 		return
 	}
-	_, err = d.DeployPreview(PreviewRequest{
+	res, err := d.DeployPreview(PreviewRequest{
 		OrgID:     b.OrgID,
 		AppName:   b.AppName,
 		PreviewID: previewID,
@@ -424,6 +533,8 @@ func (d *Daemon) previewFromPR(ev githubPREvent, b RepoBinding, previewID string
 		Type: "gitops_preview", OrgID: b.OrgID, AppName: b.AppName,
 		Detail: fmt.Sprintf("pr%d → %s", ev.Number, previewID),
 	})
+	d.postCommitStatus(b.Repo, ev.HeadSHA, "success", "smallcloud/preview",
+		fmt.Sprintf("preview pr%d ready", ev.Number), res.URL)
 }
 
 // gunzipReader transparently decompresses a gzip stream; a plain tar
