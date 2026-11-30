@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -127,6 +128,7 @@ type Daemon struct {
 	cloudMu       sync.Mutex
 	cloudLink     *CloudLink
 	serveCtx      context.Context
+	mcpHandler    atomic.Pointer[http.Handler]
 	tunnelRunning atomic.Bool
 	tunnelCancel  atomic.Pointer[context.CancelFunc]
 }

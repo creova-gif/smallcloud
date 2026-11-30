@@ -575,6 +575,8 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 	}
 	_ = writeJSON(stdout, map[string]string{"listening": ln.Addr().String(), "state": statePath, "scheme": scheme})
 
+	d.SetMCPHandler(newMCPHandler(d, token))
+
 	handler := d.HandlerWithAuth(token)
 	accessLogEnv := strings.ToLower(strings.TrimSpace(os.Getenv("SMALLCLOUD_ACCESS_LOG")))
 	if accessLogEnv != "0" && accessLogEnv != "false" {

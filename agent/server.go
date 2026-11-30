@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
 
@@ -79,8 +80,7 @@ func statusOut(st daemon.AppStatus) StatusResult {
 	}
 }
 
-// NewServer builds the MCP server over a backend. Stdio-only in Phase 1 —
-// streamable HTTP waits for TLS termination (F8, delegated to EXP-B).
+// NewServer builds the MCP server over a backend.
 func NewServer(b Backend) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "smallcloud",
@@ -398,4 +398,15 @@ func FilterErrorLines(logs string) string {
 // Serve runs the MCP server on stdio until ctx ends.
 func Serve(ctx context.Context, b Backend) error {
 	return NewServer(b).Run(ctx, &mcp.StdioTransport{})
+}
+
+// NewStreamableHandler exposes the MCP surface over streamable HTTP —
+// the transport EXP-A deferred until a TLS mechanism landed on the daemon
+// (EXP-B). Stateless mode: no session IDs, GET/DELETE 405; each request
+// gets a fresh server over the caller's request-derived backend so
+// credentials resolve per tool call, never cached across clients.
+func NewStreamableHandler(getBackend func(*http.Request) Backend) http.Handler {
+	return mcp.NewStreamableHTTPHandler(
+		func(r *http.Request) *mcp.Server { return NewServer(getBackend(r)) },
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 }

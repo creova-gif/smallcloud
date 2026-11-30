@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -15,11 +16,53 @@ import (
 	"strings"
 	"time"
 
+	"github.com/creova-gif/smallcloud/agent"
 	"github.com/creova-gif/smallcloud/daemon"
 	"github.com/creova-gif/smallcloud/pkg/config"
 )
 
 const defaultClientTimeout = 5 * time.Second
+
+// handlerTransport serves HTTP requests through an http.Handler in
+// process — the /mcp endpoint's backend calls the daemon's own routes so
+// the caller's credential re-resolves through the normal middleware
+// (same pattern the CP tunnel's executeTask uses).
+type handlerTransport struct {
+	h http.Handler
+}
+
+func (t handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	rec := httptest.NewRecorder()
+	t.h.ServeHTTP(rec, r)
+	resp := rec.Result()
+	resp.Request = r
+	return resp, nil
+}
+
+// mcpCredential mirrors daemon's presentedCredential: Bearer token, or
+// Basic password.
+func mcpCredential(r *http.Request) string {
+	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+		return strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+	}
+	if _, pw, ok := r.BasicAuth(); ok {
+		return pw
+	}
+	return ""
+}
+
+// newMCPHandler builds the streamable-HTTP MCP endpoint (EXP-A's deferred
+// remote transport — the daemon now has a TLS mechanism). Each tool call
+// re-presents the caller's credential through the daemon's own handler,
+// so scope enforcement is identical to direct /v1 access.
+func newMCPHandler(d *daemon.Daemon, token string) http.Handler {
+	inner := d.HandlerWithAuth(token)
+	return agent.NewStreamableHandler(func(r *http.Request) agent.Backend {
+		c := NewDaemonClient("http://daemon.local", mcpCredential(r))
+		c.HTTP = &http.Client{Transport: handlerTransport{inner}}
+		return c
+	})
+}
 
 type DaemonClient struct {
 	BaseURL string

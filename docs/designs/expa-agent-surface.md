@@ -9,7 +9,7 @@ Phase: 1 (wedge), follows EXP-0 (`feat/exp0-source-pipeline`)
 | Obligation (plan/delegated) | Decision |
 |---|---|
 | MCP server over official `modelcontextprotocol/go-sdk` | `smallcloud mcp` subcommand, **stdio only** in Phase 1 |
-| Remote transport (streamable-HTTP) | **Deferred** — gated on TLS termination; the daemon listener is plain HTTP and a remote MCP surface would carry bearer token + `[env]` secrets cleartext (F8). Not operator homework: ships when a TLS mechanism lands (EXP-B design owns it) |
+| Remote transport (streamable-HTTP) | **Shipped** — TLS arrived via EXP-B (`SMALLCLOUD_TLS_CERT/KEY`), opening the F8 gate. `/mcp` mounts on the daemon listener (stateless + JSON responses); each tool call loops back through `d.HandlerWithAuth(token)` forwarding the caller's credential, so scope enforcement runs per call inside the normal middleware path. `/mcp` is exempted from route-level `authorize()` for scoped tokens — the backend re-resolves the credential per call |
 | Binary boundary (`mcp` subcommand vs daemon route vs separate binary) | **Subcommand**. MCP tools are a client-side adapter over the `/v1/*` surface via `client.Client` — embedding in the daemon adds a second public boundary before TLS exists; a separate binary complicates release/distribution for zero benefit at this scale |
 | Versioned agent schema, never `config.Config` wholesale | `agent/v1` boundary types in `agent/schema.go`; tool inputs are flat primitives mapped *into* internal types |
 | Capability registry (or drift test) | `agent/registry.go` is the single source — every agent capability names its CLI command + `/v1` route + MCP tool; `smallcloud manifest` prints it; a drift test walks the mux + CLI switch |

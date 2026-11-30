@@ -123,6 +123,11 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 	mux.HandleFunc("GET /v1/backup", d.handleBackup)
 	mux.HandleFunc("POST /v1/restore", d.handleRestore)
 	mux.HandleFunc("POST /webhooks/github", d.handleGitHubWebhook)
+	if h := d.mcpHandler.Load(); h != nil {
+		for _, m := range []string{"GET", "POST", "DELETE"} {
+			mux.Handle(m+" /mcp", *h)
+		}
+	}
 
 	var handler http.Handler = mux
 	handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -150,7 +155,12 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 				return
 			}
 			if scope != nil {
-				if !authorize(r, scope) {
+				// /mcp is exempt from route-level authorize(): the JSON-RPC
+				// body carries no org/app until tool-call time. Each tool
+				// call re-presents this credential through the loopback
+				// backend, so real per-route scope enforcement still applies
+				// inside the handler.
+				if r.URL.Path != "/mcp" && !authorize(r, scope) {
 					writeHTTPErrorCode(w, http.StatusForbidden, "FORBIDDEN", "token scope does not cover this resource")
 					return
 				}

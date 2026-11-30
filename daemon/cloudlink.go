@@ -140,6 +140,13 @@ func (d *Daemon) SetServeContext(ctx context.Context) {
 	d.cloudMu.Unlock()
 }
 
+// SetMCPHandler mounts a streamable-HTTP MCP endpoint at /mcp on the
+// daemon's mux — the caller (serve mode) builds it over the agent package
+// so the daemon package keeps no dependency on the MCP SDK.
+func (d *Daemon) SetMCPHandler(h http.Handler) {
+	d.mcpHandler.Store(&h)
+}
+
 func (d *Daemon) tunnelParentCtx() context.Context {
 	d.cloudMu.Lock()
 	defer d.cloudMu.Unlock()
