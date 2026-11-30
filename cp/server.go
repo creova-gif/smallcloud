@@ -390,8 +390,44 @@ func (s *Server) handleUploadSource(w http.ResponseWriter, r *http.Request) {
 	s.relayOrgRequest(w, r, acct.ID, orgName, "PUT", path, body, "application/x-tar")
 }
 
-// relayOrgRequest resolves org→online daemon and relays the request
-// verbatim, injecting the CP-minted org-scoped relay token.
+// canonicalizeOrgRef rewrites an id-form org reference to the canonical
+// tenant slug (org.Name) inside a JSON relay body: top-level org_id plus
+// config.app.org_id. Non-JSON bodies and non-matching refs pass through.
+func canonicalizeOrgRef(body []byte, from, to string) []byte {
+	if from == to || len(body) == 0 {
+		return body
+	}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		return body
+	}
+	changed := false
+	if v, ok := m["org_id"].(string); ok && v == from {
+		m["org_id"] = to
+		changed = true
+	}
+	if cfg, ok := m["config"].(map[string]any); ok {
+		if app, ok := cfg["app"].(map[string]any); ok {
+			if v, ok := app["org_id"].(string); ok && v == from {
+				app["org_id"] = to
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return body
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+// relayOrgRequest resolves org→online daemon and relays the request,
+// injecting the CP-minted org-scoped relay token. The daemon-side tenant
+// slug is always org.Name (the relay token's OrgScope), so id-form org
+// references in the path segment and JSON body are canonicalized first.
 func (s *Server) relayOrgRequest(w http.ResponseWriter, r *http.Request,
 	accountID, orgName, method, daemonPath string, body []byte, contentType string) {
 	org := s.store.OrgForAccount(accountID, orgName)
@@ -407,6 +443,10 @@ func (s *Server) relayOrgRequest(w http.ResponseWriter, r *http.Request,
 	if method == "POST" && (daemonPath == "/v1/deploy" || daemonPath == "/v1/preview") && s.store.SubscriptionBlocks(org.ID) {
 		writeErr(w, http.StatusPaymentRequired, "org subscription is not active")
 		return
+	}
+	if orgName != org.Name {
+		daemonPath = strings.Replace(daemonPath, "/"+orgName+"/", "/"+org.Name+"/", 1)
+		body = canonicalizeOrgRef(body, orgName, org.Name)
 	}
 	daemon := s.store.OnlineDaemonForOrg(org.ID)
 	if daemon == nil {

@@ -317,6 +317,77 @@ func TestDeployRelayAccountScoped(t *testing.T) {
 	_ = org
 }
 
+// Deploying with the org_* id (rather than the org name) in the toml
+// must canonicalize to org.Name before relaying — the daemon-side
+// tenant slug and the relay token's scope both key on the name.
+func TestDeployCanonicalizesOrgIDForm(t *testing.T) {
+	store, h, _, token, org, reg := linkedFixture(t)
+	store.NoteSeen(reg.Daemon.ID)
+	done := make(chan []byte, 1)
+	go func() {
+		for i := 0; i < 200; i++ {
+			if task := store.Poll(reg.Daemon.ID, 50*time.Millisecond); task != nil {
+				done <- task.Body
+				_ = store.Resolve(reg.Daemon.ID, TunnelResult{
+					ID: task.ID, Status: 200,
+					Headers: map[string]string{"Content-Type": "application/json"},
+					Body:    []byte(`{"url":"u"}`),
+				})
+				return
+			}
+		}
+	}()
+
+	// config.app.org_id carries the org_* id, not the name.
+	body := `{"config":{"app":{"org_id":"` + org.ID + `","name":"demo"}},"release_id":"v1"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/deploy", bytes.NewReader([]byte(body)))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("deploy by id: %d %s", rec.Code, rec.Body)
+	}
+	got := <-done
+	var m map[string]any
+	if err := json.Unmarshal(got, &m); err != nil {
+		t.Fatalf("task body not json: %v", err)
+	}
+	app := m["config"].(map[string]any)["app"].(map[string]any)
+	if app["org_id"] != "acme" {
+		t.Fatalf("expected canonical org acme, got %v", app["org_id"])
+	}
+}
+
+// The same canonicalization applies to the source-upload path segment.
+func TestUploadCanonicalizesOrgIDForm(t *testing.T) {
+	store, h, _, token, org, reg := linkedFixture(t)
+	store.NoteSeen(reg.Daemon.ID)
+	done := make(chan string, 1)
+	go func() {
+		for i := 0; i < 200; i++ {
+			if task := store.Poll(reg.Daemon.ID, 50*time.Millisecond); task != nil {
+				done <- task.Path
+				_ = store.Resolve(reg.Daemon.ID, TunnelResult{
+					ID: task.ID, Status: 200,
+					Headers: map[string]string{"Content-Type": "application/json"},
+					Body:    []byte(`{"source_ref":"sha256:x"}`),
+				})
+				return
+			}
+		}
+	}()
+	req := httptest.NewRequest(http.MethodPut, "/v1/apps/"+org.ID+"/demo/source", bytes.NewReader([]byte("tar")))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upload by id: %d %s", rec.Code, rec.Body)
+	}
+	if got := <-done; got != "/v1/apps/acme/demo/source" {
+		t.Fatalf("expected canonical path, got %s", got)
+	}
+}
+
 func TestWebhookRelayVerbatim(t *testing.T) {
 	store, h, _, _, _, reg := linkedFixture(t)
 	store.TrackBinding(reg.Daemon.ID, "acme/app-repo", "add")

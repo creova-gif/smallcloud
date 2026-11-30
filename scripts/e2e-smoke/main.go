@@ -231,11 +231,11 @@ func main() {
 	if err := os.MkdirAll(appDir, 0o755); err != nil {
 		fatalf("appdir: %v", err)
 	}
-	// toml org_id is the tenant slug = CP org *name* (not the org_ id) —
-	// CP resolves {org} path segments via OrgByNameForAccount.
+	// Deliberately use the org_* id in the toml — CP canonicalizes it to
+	// the org name (the canonical daemon-side tenant slug) on relay.
 	toml := `[app]
 name = "e2eapp"
-org_id = "e2e"
+org_id = "` + orgID + `"
 domain = "e2eapp.smallcloud.dev"
 port = 8080
 healthcheck = "/healthz"
