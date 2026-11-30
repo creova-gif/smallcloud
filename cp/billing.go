@@ -234,7 +234,7 @@ func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orgName := r.URL.Query().Get("org_id")
-	org := s.store.OrgByNameForAccount(acct.ID, orgName)
+	org := s.store.OrgForAccount(acct.ID, orgName)
 	if org == nil {
 		writeErr(w, http.StatusForbidden, "org not found for account")
 		return
@@ -252,7 +252,7 @@ func (s *Server) handleMetering(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orgName := r.URL.Query().Get("org_id")
-	org := s.store.OrgByNameForAccount(acct.ID, orgName)
+	org := s.store.OrgForAccount(acct.ID, orgName)
 	if org == nil {
 		writeErr(w, http.StatusForbidden, "org not found for account")
 		return

@@ -264,6 +264,16 @@ func (s *Store) OrgByNameForAccount(accountID, name string) *Org {
 	return nil
 }
 
+// OrgForAccount resolves an org reference — the org_* id or the org name —
+// scoped to an account. User-facing inputs (deploy targets, query params,
+// request bodies) accept either form; an id wins over a colliding name.
+func (s *Store) OrgForAccount(accountID, ref string) *Org {
+	if org := s.OrgOwnedBy(accountID, ref); org != nil {
+		return org
+	}
+	return s.OrgByNameForAccount(accountID, ref)
+}
+
 // OnlineDaemonForOrg returns a linked daemon for the org that polled
 // recently (liveness window 90s).
 func (s *Store) OnlineDaemonForOrg(orgID string) *LinkedDaemon {

@@ -54,7 +54,7 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "org_id required")
 		return
 	}
-	org := s.store.OrgByNameForAccount(acct.ID, req.OrgID)
+	org := s.store.OrgForAccount(acct.ID, req.OrgID)
 	if org == nil {
 		writeErr(w, http.StatusForbidden, "org not found for account")
 		return

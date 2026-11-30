@@ -918,6 +918,31 @@ func TestPreviewDeployRelay(t *testing.T) {
 	}
 }
 
+func TestOrgForAccountResolvesIDAndName(t *testing.T) {
+	store := NewStore("")
+	acct, _ := store.CreateAccount("a@x.io")
+	other, _ := store.CreateAccount("b@x.io")
+	org, err := store.CreateOrg(acct.ID, "acme", "linked")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if got := store.OrgForAccount(acct.ID, org.ID); got == nil || got.ID != org.ID {
+		t.Fatal("id lookup failed")
+	}
+	if got := store.OrgForAccount(acct.ID, "acme"); got == nil || got.ID != org.ID {
+		t.Fatal("name lookup failed")
+	}
+	if got := store.OrgForAccount(other.ID, org.ID); got != nil {
+		t.Fatal("cross-account id lookup must fail")
+	}
+	if got := store.OrgForAccount(other.ID, "acme"); got != nil {
+		t.Fatal("cross-account name lookup must fail")
+	}
+	if got := store.OrgForAccount(acct.ID, "nonexistent"); got != nil {
+		t.Fatal("unknown ref must fail")
+	}
+}
+
 func TestOrgNameUniquePerAccount(t *testing.T) {
 	store := NewStore("")
 	acct, _ := store.CreateAccount("a@x.io")

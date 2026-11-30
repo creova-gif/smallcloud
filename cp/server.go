@@ -394,7 +394,7 @@ func (s *Server) handleUploadSource(w http.ResponseWriter, r *http.Request) {
 // verbatim, injecting the CP-minted org-scoped relay token.
 func (s *Server) relayOrgRequest(w http.ResponseWriter, r *http.Request,
 	accountID, orgName, method, daemonPath string, body []byte, contentType string) {
-	org := s.store.OrgByNameForAccount(accountID, orgName)
+	org := s.store.OrgForAccount(accountID, orgName)
 	if org == nil {
 		writeErr(w, http.StatusForbidden, "org not found for account")
 		return
@@ -486,7 +486,7 @@ func (s *Server) handlePlacement(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "account token required")
 		return
 	}
-	org := s.store.OrgByNameForAccount(acct.ID, r.URL.Query().Get("org_id"))
+	org := s.store.OrgForAccount(acct.ID, r.URL.Query().Get("org_id"))
 	if org == nil {
 		writeErr(w, http.StatusForbidden, "org not found for account")
 		return
