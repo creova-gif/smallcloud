@@ -126,6 +126,7 @@ type Daemon struct {
 	tokens        map[string]TokenRecord
 	cloudMu       sync.Mutex
 	cloudLink     *CloudLink
+	serveCtx      context.Context
 	tunnelRunning atomic.Bool
 	tunnelCancel  atomic.Pointer[context.CancelFunc]
 }

@@ -224,6 +224,23 @@ func (c *DaemonClient) Drill(ctx context.Context, orgID, appName string) (*daemo
 	return &out, nil
 }
 
+func (c *DaemonClient) CloudLink(ctx context.Context, cpURL, code, label string) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/v1/cloud/link",
+		map[string]string{"cp_url": cpURL, "code": code, "label": label}, &out)
+	return out, err
+}
+
+func (c *DaemonClient) CloudUnlink(ctx context.Context) error {
+	return c.doJSON(ctx, http.MethodDelete, "/v1/cloud/link", nil, nil)
+}
+
+func (c *DaemonClient) CloudLinkStatus(ctx context.Context) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodGet, "/v1/cloud/link", nil, &out)
+	return out, err
+}
+
 func (c *DaemonClient) PutBinding(ctx context.Context, b daemon.RepoBinding) (*daemon.RepoBinding, error) {
 	var out daemon.RepoBinding
 	if err := c.doJSON(ctx, http.MethodPut, "/v1/bindings", b, &out); err != nil {

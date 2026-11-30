@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -263,5 +264,50 @@ func TestMeteringReportsOnBreakerTrip(t *testing.T) {
 	}
 	if len(got) == 0 || got[0].DeltaUSD != 1.5 {
 		t.Fatalf("breaker spend not reported: %+v", got)
+	}
+}
+
+func TestCloudLinkViaAPIStartsTunnel(t *testing.T) {
+	srv, _, code, _ := newCPFixture(t)
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	d.SetServeContext(context.Background())
+	handler := d.HandlerWithAuth("admintok")
+
+	body, _ := json.Marshal(map[string]string{
+		"cp_url": srv.URL, "code": code, "label": "api-link",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/cloud/link", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer admintok")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("link: %d %s", rec.Code, rec.Body)
+	}
+	if d.CloudLinkState() == nil {
+		t.Fatal("link state not installed")
+	}
+	// The API path starts the tunnel — the pre-API CLI path needed a
+	// daemon restart for the link to take effect.
+	deadline := time.Now().Add(3 * time.Second)
+	for !d.tunnelRunning.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("tunnel never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	d.StopTunnel()
+
+	// Unlink via API stops state. Linking installs the CP relay token, so
+	// the request needs the admin credential — the auth floor is real.
+	req = httptest.NewRequest(http.MethodDelete, "/v1/cloud/link", nil)
+	req.Header.Set("Authorization", "Bearer admintok")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unlink: %d", rec.Code)
+	}
+	if d.CloudLinkState() != nil {
+		t.Fatal("link not cleared")
 	}
 }

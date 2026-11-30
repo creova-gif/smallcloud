@@ -131,6 +131,68 @@ func (d *Daemon) CloudLinkState() *CloudLink {
 	return d.cloudLink
 }
 
+// SetServeContext records the daemon-process lifecycle context so an
+// API-triggered `cloud link` can start the tunnel bound to process
+// lifetime rather than the request's.
+func (d *Daemon) SetServeContext(ctx context.Context) {
+	d.cloudMu.Lock()
+	d.serveCtx = ctx
+	d.cloudMu.Unlock()
+}
+
+func (d *Daemon) tunnelParentCtx() context.Context {
+	d.cloudMu.Lock()
+	defer d.cloudMu.Unlock()
+	if d.serveCtx != nil {
+		return d.serveCtx
+	}
+	return context.Background()
+}
+
+// handleGetCloudLink reports link state — secret-free by construction.
+func (d *Daemon) handleGetCloudLink(w http.ResponseWriter, r *http.Request) {
+	link := d.CloudLinkState()
+	if link == nil {
+		writeHTTPJSON(w, http.StatusOK, map[string]any{"linked": false})
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, map[string]any{
+		"linked": true, "daemon_id": link.DaemonID,
+		"cp_url": link.CPURL, "linked_at": link.LinkedAt,
+		"managed_bucket": link.ManagedBucket != nil,
+	})
+}
+
+// handlePostCloudLink exchanges a pairing code on a running daemon and
+// starts the tunnel immediately — previously `cloud link` wrote state
+// only, so a running daemon needed a restart to pick the link up.
+func (d *Daemon) handlePostCloudLink(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		CPURL string `json:"cp_url"`
+		Code  string `json:"code"`
+		Label string `json:"label"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
+		writeHTTPError(w, http.StatusBadRequest, "bad json: "+err.Error())
+		return
+	}
+	link, err := d.CloudRegister(r.Context(), body.CPURL, body.Code, body.Label)
+	if err != nil {
+		writeHTTPError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	go d.StartTunnel(d.tunnelParentCtx())
+	writeHTTPJSON(w, http.StatusOK, map[string]any{
+		"linked": true, "daemon_id": link.DaemonID, "cp_url": link.CPURL,
+	})
+}
+
+// handleDeleteCloudLink unlinks a running daemon (stops the tunnel).
+func (d *Daemon) handleDeleteCloudLink(w http.ResponseWriter, r *http.Request) {
+	d.CloudUnlink()
+	writeHTTPJSON(w, http.StatusOK, map[string]any{"linked": false})
+}
+
 // StartTunnel runs the long-poll relay loop in the background. Idempotent
 // — a second call while running is a no-op.
 func (d *Daemon) StartTunnel(ctx context.Context) {
@@ -165,7 +227,7 @@ func (d *Daemon) tunnelLoop(ctx context.Context) {
 	handler := d.Handler()
 	backoff := time.Second
 	go d.resyncBindingsLoop(inner)
-	go d.fetchManagedBucket()
+	go d.fetchManagedBucketLoop(inner)
 
 	for {
 		if inner.Err() != nil {
@@ -264,18 +326,38 @@ func (d *Daemon) reportBinding(repo, action string) {
 	go d.reportEvent("binding", map[string]string{"repo": repo, "action": action})
 }
 
-// fetchManagedBucket pulls the org's CP-provisioned replica bucket once
-// per link — applied at deploy when the config doesn't set replica_url.
-func (d *Daemon) fetchManagedBucket() {
+// fetchManagedBucketLoop pulls the org's CP-provisioned replica bucket,
+// retrying until it lands — a single-shot fetch meant a CP hiccup at
+// tunnel start left deploys without a managed replica_url until the
+// next StartTunnel.
+func (d *Daemon) fetchManagedBucketLoop(ctx context.Context) {
+	for {
+		if d.fetchManagedBucket() {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(30 * time.Second):
+		}
+	}
+}
+
+// fetchManagedBucket attempts one bucket pull — true when the managed
+// bucket is (now or already) provisioned.
+func (d *Daemon) fetchManagedBucket() bool {
+	if link := d.CloudLinkState(); link != nil && link.ManagedBucket != nil {
+		return true
+	}
 	d.cloudMu.Lock()
 	link := d.cloudLink
 	d.cloudMu.Unlock()
 	if link == nil {
-		return
+		return true // unlinked — nothing to retry
 	}
 	req, err := http.NewRequest(http.MethodGet, link.CPURL+"/v1/daemons/bucket", nil)
 	if err != nil {
-		return
+		return false
 	}
 	req.Header.Set("Authorization", "Bearer "+link.DaemonID+":"+link.Secret)
 	client := &http.Client{Timeout: 10 * time.Second}
@@ -284,7 +366,7 @@ func (d *Daemon) fetchManagedBucket() {
 		if resp != nil {
 			resp.Body.Close()
 		}
-		return
+		return false
 	}
 	defer resp.Body.Close()
 	var out struct {
@@ -296,7 +378,7 @@ func (d *Daemon) fetchManagedBucket() {
 		OrgName string `json:"org_name"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.Bucket.Bucket == "" {
-		return
+		return false
 	}
 	d.cloudMu.Lock()
 	if d.cloudLink != nil {
@@ -310,6 +392,7 @@ func (d *Daemon) fetchManagedBucket() {
 	d.cloudMu.Unlock()
 	d.persistNow()
 	d.audit.Record(AuditEvent{Type: "managed_bucket_provisioned", Detail: out.Bucket.Bucket})
+	return true
 }
 
 // managedReplicaURL renders the managed-bucket replica destination for

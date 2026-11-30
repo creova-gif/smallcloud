@@ -483,6 +483,7 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 		return err
 	}
 	d := daemon.NewDaemon(filepath.Join(stateDir, "cgroups"), filepath.Join(stateDir, "replicas"))
+	d.SetServeContext(ctx)
 	if caddyURL := strings.TrimSpace(os.Getenv("SMALLCLOUD_CADDY_ADMIN_URL")); caddyURL != "" {
 		d.Router().SetApplier(daemon.HTTPAdminApplier{AdminURL: caddyURL})
 	}
@@ -735,7 +736,7 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 	var d *daemon.Daemon
 	var client *DaemonClient
 	statePath := filepath.Join(stateDir, "state.json")
-	if daemonURL := strings.TrimSpace(os.Getenv("SMALLCLOUD_DAEMON_URL")); daemonURL != "" && (cmd == "deploy" || cmd == "rollback" || cmd == "status" || cmd == "budget" || cmd == "org-quota" || cmd == "meter" || cmd == "rollover" || cmd == "list" || cmd == "ps" || cmd == "destroy" || cmd == "events" || cmd == "logs" || cmd == "canary" || cmd == "canary-reconcile" || cmd == "prune" || cmd == "backup" || cmd == "restore-bundle" || cmd == "nodes" || cmd == "costs" || cmd == "bind" || cmd == "unbind" || cmd == "bindings" || cmd == "previews" || cmd == "preview-delete" || cmd == "token" || cmd == "drill") {
+	if daemonURL := strings.TrimSpace(os.Getenv("SMALLCLOUD_DAEMON_URL")); daemonURL != "" && (cmd == "deploy" || cmd == "rollback" || cmd == "status" || cmd == "budget" || cmd == "org-quota" || cmd == "meter" || cmd == "rollover" || cmd == "list" || cmd == "ps" || cmd == "destroy" || cmd == "events" || cmd == "logs" || cmd == "canary" || cmd == "canary-reconcile" || cmd == "prune" || cmd == "backup" || cmd == "restore-bundle" || cmd == "nodes" || cmd == "costs" || cmd == "bind" || cmd == "unbind" || cmd == "bindings" || cmd == "previews" || cmd == "preview-delete" || cmd == "token" || cmd == "drill" || cmd == "cloud") {
 		client = NewDaemonClient(daemonURL, os.Getenv("SMALLCLOUD_API_TOKEN"))
 	} else {
 		d = daemon.NewDaemon(filepath.Join(stateDir, "cgroups"), filepath.Join(stateDir, "replicas"))
@@ -958,6 +959,15 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 			if len(args) > 4 {
 				label = args[4]
 			}
+			if client != nil {
+				// Remote: the running daemon registers and starts its
+				// tunnel immediately — no restart needed.
+				out, err := client.CloudLink(context.Background(), args[2], args[3], label)
+				if err != nil {
+					return err
+				}
+				return writeJSON(stdout, out)
+			}
 			link, err := d.CloudRegister(context.Background(), args[2], args[3], label)
 			if err != nil {
 				return err
@@ -967,12 +977,25 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 			}
 			return writeJSON(stdout, map[string]any{"linked": true, "daemon_id": link.DaemonID, "cp_url": link.CPURL})
 		case "unlink":
+			if client != nil {
+				if err := client.CloudUnlink(context.Background()); err != nil {
+					return err
+				}
+				return writeJSON(stdout, map[string]any{"linked": false})
+			}
 			d.CloudUnlink()
 			if err := d.SaveState(statePath); err != nil {
 				return err
 			}
 			return writeJSON(stdout, map[string]any{"linked": false})
 		case "status":
+			if client != nil {
+				out, err := client.CloudLinkStatus(context.Background())
+				if err != nil {
+					return err
+				}
+				return writeJSON(stdout, out)
+			}
 			link := d.CloudLinkState()
 			return writeJSON(stdout, map[string]any{"link": link})
 		}
