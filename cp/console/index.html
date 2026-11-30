@@ -9,81 +9,151 @@
   --cloud:#EEF4EA; --mist:#D7E2D3; --sage:#81978C; --ink:#1A2420;
   --ink-secondary:#5A6B60; --forest:#12251F; --pine:#1B332A;
   --mint:#B7F3AC; --mint-deep:#3E7C4F; --evergreen:#26543B;
-  --azure-deep:#11698A; --amber-deep:#8A5410; --red-deep:#B3261E;
-  --tint-healthy:#E4F2DC; --tint-warn:#FFF3E0; --tint-fail:#FBEAEA;
+  --azure-deep:#11698A; --amber:#FFB454; --amber-deep:#8A5410; --red-deep:#B3261E;
+  --tint-healthy:#E4F2DC; --tint-canary:#E3F2F8; --tint-warn:#FFF3E0; --tint-fail:#FBEAEA;
 }
 *{box-sizing:border-box;margin:0;padding:0}
-body{font-family:"Space Grotesk","Inter",system-ui,sans-serif;background:var(--cloud);color:var(--ink);display:flex;min-height:100vh}
-aside{width:220px;background:var(--forest);color:#E9F3E4;padding:28px 0;flex-shrink:0;display:flex;flex-direction:column}
-aside h1{font-family:"Space Grotesk",sans-serif;font-size:19px;font-weight:600;padding:0 24px 24px;letter-spacing:.02em}
-aside h1 span{color:var(--mint)}
-nav a{display:block;padding:11px 24px;color:#A9BFAE;text-decoration:none;font-size:14px;border-left:3px solid transparent}
-nav a.active,nav a:hover{color:var(--mint);border-left-color:var(--mint);background:var(--pine)}
-main{flex:1;padding:32px 40px;max-width:1100px}
-.page{display:none}.page.active{display:block}
-h2{font-size:22px;font-weight:600;margin-bottom:6px}
-.sub{color:var(--ink-secondary);font-size:13px;margin-bottom:24px}
-.card{background:#fff;border:1px solid var(--mist);border-radius:10px;padding:20px 22px;margin-bottom:14px}
-.card h3{font-size:14px;font-weight:600;margin-bottom:4px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
-.mono{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:12.5px}
-.pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:11.5px;font-weight:600}
+body{font-family:"Inter",system-ui,sans-serif;background:var(--cloud);color:var(--ink);font-size:13px}
+.mono{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:12px}
+
+/* ---------- shell ---------- */
+#app{display:flex;min-height:100vh}
+aside{width:240px;flex-shrink:0;background:var(--forest);color:#E9F3E4;display:flex;flex-direction:column;padding:18px 14px}
+.brand{display:flex;align-items:center;gap:9px;padding:4px 10px 18px;font-family:"Space Grotesk",sans-serif;font-size:16px;font-weight:600}
+.brand .mark{width:22px;height:22px;border-radius:6px;background:var(--mint-deep);display:grid;place-items:center;font-size:12px}
+.brand span{color:var(--mint)}
+nav a{display:block;padding:7px 12px;margin:1px 0;color:#A9BFAE;text-decoration:none;font-size:13px;border-radius:8px}
+nav a .badge{float:right;background:var(--amber);color:var(--forest);border-radius:8px;font-size:10px;font-weight:700;padding:1px 6px}
+nav a.active,nav a:hover{color:var(--ink);background:var(--mint)}
+.foot{margin-top:auto;font-size:11px;color:var(--sage);padding:10px}
+.foot .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--mint);margin-right:6px}
+.foot .dot.off{background:var(--red-deep)}
+.foot a{color:var(--sage)}
+
+main{flex:1;padding:24px 32px;max-width:1180px}
+.topbar{display:flex;justify-content:space-between;align-items:center;margin-bottom:22px;gap:16px}
+.crumbs{font-size:12px;color:var(--sage)}
+.crumbs b{color:var(--ink);font-weight:500}
+.search{flex:1;max-width:340px;display:flex;align-items:center;gap:8px;background:#fff;border:1px solid var(--mist);border-radius:8px;padding:7px 12px;color:var(--sage);font-size:12px}
+.search input{border:0;outline:0;flex:1;font:inherit;color:var(--ink);background:transparent}
+.avatar{width:30px;height:30px;border-radius:50%;background:var(--evergreen);color:#fff;display:grid;place-items:center;font-size:11px;font-weight:600}
+.btn{display:inline-block;padding:8px 16px;border:0;border-radius:8px;background:var(--evergreen);color:#fff;font:600 13px "Inter",sans-serif;cursor:pointer;text-decoration:none}
+.btn:hover{background:var(--mint-deep)}
+
+h1.title{font-family:"Space Grotesk",sans-serif;font-size:24px;font-weight:600}
+.sub{color:var(--ink-secondary);font-size:12px;margin:2px 0 20px}
+h2.sec{font-size:11px;font-weight:600;letter-spacing:.08em;color:var(--ink-secondary);text-transform:uppercase;margin:22px 0 10px}
+
+/* ---------- cards ---------- */
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
+.card{background:#fff;border:1px solid var(--mist);border-radius:12px;padding:16px 18px}
+.card .lab{font-size:10px;font-weight:600;letter-spacing:.08em;color:var(--ink-secondary);text-transform:uppercase;margin-bottom:8px}
+.stat{font-family:"Space Grotesk",sans-serif;font-size:28px;font-weight:600}
+.stat small{font-size:13px;color:var(--mint-deep);font-weight:500}
+.statline{font-size:12px;color:var(--ink-secondary);margin-top:4px}
+.bar{height:6px;border-radius:3px;background:var(--mist);margin-top:10px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--evergreen);border-radius:3px}
+.bar i.warn{background:var(--amber-deep)} .bar i.over{background:var(--red-deep)}
+
+/* ---------- app rows ---------- */
+.approw{display:grid;grid-template-columns:1.6fr 2fr 1fr;gap:12px;align-items:center;background:#fff;border:1px solid var(--mist);border-radius:12px;padding:14px 18px;margin-bottom:8px}
+.approw .name{font-family:"Space Grotesk",sans-serif;font-size:15px;font-weight:600;display:flex;align-items:center;gap:10px}
+.approw .meta{color:var(--ink-secondary);font-size:12px;margin-top:2px}
+.approw .rel{color:var(--sage);font-size:12px;text-align:right}
+.spend{font-size:12px;color:var(--ink-secondary)}
+.spend b{color:var(--ink)}
+.pill{display:inline-block;padding:3px 10px;border-radius:6px;font-size:11px;font-weight:600;letter-spacing:.02em}
 .pill.healthy{background:var(--tint-healthy);color:var(--mint-deep)}
+.pill.canary{background:var(--tint-canary);color:var(--azure-deep)}
 .pill.warn{background:var(--tint-warn);color:var(--amber-deep)}
-.pill.fail{background:var(--tint-fail);color:var(--red-deep)}
+.pill.fail,.pill.halt{background:var(--tint-fail);color:var(--red-deep)}
 .pill.off{background:var(--cloud);color:var(--sage)}
-table{width:100%;border-collapse:collapse;font-size:13px}
-th{text-align:left;padding:8px 10px;color:var(--ink-secondary);font-weight:600;font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;border-bottom:1px solid var(--mist)}
+
+/* ---------- budget protection panel ---------- */
+.panel-dark{background:var(--forest);color:#E9F3E4;border-radius:12px;padding:18px 20px}
+.panel-dark .lab{font-size:10px;font-weight:600;letter-spacing:.08em;color:var(--sage);text-transform:uppercase;display:flex;justify-content:space-between;align-items:center}
+.panel-dark .armed{background:var(--pine);color:var(--mint);padding:3px 10px;border-radius:6px;font-size:10px;letter-spacing:.05em}
+.panel-dark .big{font-family:"Space Grotesk",sans-serif;font-size:26px;font-weight:600;margin:10px 0 4px}
+.panel-dark .dim{font-size:11.5px;color:var(--sage);margin-bottom:12px}
+.panel-dark .evrow{display:flex;justify-content:space-between;font-size:12px;padding:5px 0;border-top:1px solid var(--pine)}
+.panel-dark .halt{color:var(--red-deep);font-weight:700;font-size:11px}
+.panel-dark .note{font-size:11px;color:var(--sage);margin-top:12px;line-height:1.5}
+
+.events .evrow{display:flex;gap:14px;padding:9px 4px;border-bottom:1px solid var(--mist);font-size:12.5px}
+.events .t{color:var(--sage);font-family:"JetBrains Mono",monospace;font-size:11px;padding-top:2px;flex-shrink:0}
+.events .bad{color:var(--red-deep)}
+
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{text-align:left;padding:8px 10px;color:var(--ink-secondary);font-weight:600;font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;border-bottom:1px solid var(--mist)}
 td{padding:9px 10px;border-bottom:1px solid var(--cloud)}
-.stat{font-size:26px;font-weight:600;font-family:"Space Grotesk",sans-serif}
-.statlabel{font-size:11.5px;color:var(--ink-secondary);text-transform:uppercase;letter-spacing:.05em}
-#login{max-width:420px;margin:14vh auto;background:#fff;border:1px solid var(--mist);border-radius:12px;padding:36px}
+.page{display:none}.page.active{display:block}
+.empty{color:var(--sage);font-size:12.5px;padding:28px;text-align:center;background:#fff;border:1px solid var(--mist);border-radius:12px}
+#login{max-width:420px;margin:16vh auto;background:#fff;border:1px solid var(--mist);border-radius:14px;padding:36px}
+#login h1{font-family:"Space Grotesk",sans-serif;font-size:20px}
 #login input{width:100%;padding:10px 12px;border:1px solid var(--mist);border-radius:8px;font-family:"JetBrains Mono",monospace;font-size:13px;margin:14px 0}
 #login button{width:100%;padding:11px;border:0;border-radius:8px;background:var(--evergreen);color:#fff;font-weight:600;font-size:14px;cursor:pointer}
 #login button:hover{background:var(--mint-deep)}
 .err{color:var(--red-deep);font-size:12.5px;margin-top:8px}
-.row{display:flex;justify-content:space-between;align-items:center}
-.empty{color:var(--sage);font-size:13px;padding:24px;text-align:center}
+@media (max-width:860px){aside{width:64px;padding:14px 6px}nav a,.brand,.foot{font-size:0;padding:10px}.brand .mark{font-size:12px}.approw{grid-template-columns:1fr}.search{display:none}}
 </style>
 </head>
 <body>
 <div id="login">
-  <h1 style="font-size:20px">Small<span style="color:var(--mint-deep)">Cloud</span> Console</h1>
+  <h1>Small<span style="color:var(--mint-deep)">Cloud</span> Console</h1>
   <p class="sub" style="margin:10px 0 0">Paste your <span class="mono">sc_acct_*</span> account token.</p>
   <input id="token" placeholder="sc_acct_…" autocomplete="off">
   <button onclick="saveToken()">Open console</button>
   <div class="err" id="loginerr"></div>
 </div>
-<div id="app" style="display:none;flex:1;min-height:100vh;display:none">
+<div id="app" style="display:none">
 <aside>
-  <h1>Small<span>Cloud</span></h1>
+  <div class="brand"><span class="mark">◩</span>small<span>cloud.</span></div>
   <nav>
     <a href="#" data-p="overview" class="active" onclick="show('overview');return false">Overview</a>
-    <a href="#" data-p="deploy" onclick="show('deploy');return false">Deployment</a>
-    <a href="#" data-p="budget" onclick="show('budget');return false">Budget</a>
-    <a href="#" data-p="infra" onclick="show('infra');return false">Infrastructure</a>
+    <a href="#" data-p="apps" onclick="show('apps');return false">Applications</a>
+    <a href="#" data-p="deploy" onclick="show('deploy');return false">Deployments</a>
+    <a href="#" data-p="infra" onclick="show('infra');return false">Nodes</a>
+    <a href="#" data-p="budget" onclick="show('budget');return false">Budget <span class="badge" id="budget-badge" style="display:none"></span></a>
   </nav>
-  <div style="margin-top:auto;padding:0 24px;font-size:11.5px;color:var(--sage)">
-    <a href="#" onclick="logout();return false" style="color:var(--sage)">sign out</a>
-  </div>
+  <div class="foot"><span class="dot" id="daemon-dot"></span><span id="daemon-state">daemon…</span><br>
+    <a href="#" onclick="logout();return false">sign out</a></div>
 </aside>
 <main>
-  <div class="page active" id="p-overview">
-    <h2>Overview</h2><div class="sub">Orgs, linked daemons, and current spend.</div>
-    <div class="grid" id="ov-stats"></div>
-    <div id="ov-orgs" style="margin-top:18px"></div>
+  <div class="topbar">
+    <div class="crumbs">Workspace &nbsp;/&nbsp; <b id="crumb">Overview</b></div>
+    <div class="search">⌕ <input id="q" placeholder="Search apps, nodes…" oninput="render()"><span class="mono">⌘K</span></div>
+    <div class="avatar">SC</div>
   </div>
+
+  <div class="page active" id="p-overview">
+    <div style="display:flex;justify-content:space-between;align-items:baseline">
+      <div><h1 class="title">Overview</h1><div class="sub" id="ov-sub"></div></div>
+      <a class="btn" href="#deploy" onclick="show('deploy');return false">Deploy application</a>
+    </div>
+    <div class="cards" id="ov-stats"></div>
+    <h2 class="sec">Applications</h2>
+    <div id="ov-apps"></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px" id="ov-lower"></div>
+  </div>
+
+  <div class="page" id="p-apps">
+    <h1 class="title">Applications</h1><div class="sub">Per-app spend, releases and health across orgs.</div>
+    <div id="apps-list"></div>
+  </div>
+
   <div class="page" id="p-deploy">
-    <h2>Deployment</h2><div class="sub">Last deploy placement per app.</div>
+    <h1 class="title">Deployments</h1><div class="sub">Last deploy placement per app.</div>
     <div id="dp-list"></div>
   </div>
-  <div class="page" id="p-budget">
-    <h2>Budget</h2><div class="sub">Subscriptions and metered spend by org.</div>
-    <div id="bg-list"></div>
-  </div>
+
   <div class="page" id="p-infra">
-    <h2>Infrastructure</h2><div class="sub">Linked daemons and liveness.</div>
+    <h1 class="title">Nodes</h1><div class="sub">Linked daemons and liveness.</div>
     <div id="if-list"></div>
+  </div>
+
+  <div class="page" id="p-budget">
+    <h1 class="title">Budget</h1><div class="sub">Subscriptions and metered spend by org.</div>
+    <div id="bg-list"></div>
   </div>
 </main>
 </div>
@@ -105,6 +175,7 @@ function show(p){
   document.querySelectorAll('.page').forEach(e=>e.classList.remove('active'));
   document.querySelectorAll('nav a').forEach(e=>e.classList.toggle('active', e.dataset.p===p));
   document.getElementById('p-'+p).classList.add('active');
+  document.getElementById('crumb').textContent = document.querySelector('nav a.active').textContent.trim().replace(/\s+\d+$/,'');
 }
 async function subscribe(org){
   const r = await fetch('/v1/billing/checkout',{method:'POST',
@@ -117,57 +188,101 @@ async function subscribe(org){
 function esc(s){ return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 function pill(s){
   const m={active:'healthy',trialing:'warn',running:'healthy',online:'healthy',worker:'healthy',byo:'off',
-    past_due:'warn',incomplete:'warn',canceled:'fail',unpaid:'fail',stopped:'off',offline:'off'};
-  return `<span class="pill ${m[s]||'off'}">${esc(s||'—')}</span>`;
+    healthy:'healthy',canary:'canary',past_due:'warn',incomplete:'warn',canceled:'fail',unpaid:'fail',
+    stopped:'off',offline:'off',halted:'halt','traffic halted':'halt'};
+  return `<span class="pill ${m[String(s).toLowerCase()]||'off'}">${esc(s||'—')}</span>`;
 }
-function liveClass(ts){
-  if(!ts) return 'offline';
-  const age = Date.now()-new Date(ts).getTime();
-  return age < 90e3 ? 'online' : 'offline';
-}
-let ORGS=[];
+function liveClass(ts){ return ts && (Date.now()-new Date(ts).getTime()) < 90e3 ? 'online' : 'offline'; }
+function usd(v){ return '$'+Number(v||0).toFixed(2); }
+function bar(pct, cls){ return `<div class="bar"><i class="${cls||''}" style="width:${Math.min(100,pct)}%"></i></div>`; }
+function q(){ return (document.getElementById('q').value||'').toLowerCase(); }
+
+let ORGS=[], DS=[], APPS=[], METERS={};
 async function render(){
   try{
     const [orgs,daemons] = await Promise.all([api('/v1/orgs'),api('/v1/daemons')]);
-    ORGS = orgs.orgs||[];
-    const ds = (daemons.daemons||[]);
-    document.getElementById('ov-stats').innerHTML =
-      `<div class="card"><div class="stat">${ORGS.length}</div><div class="statlabel">orgs</div></div>`+
-      `<div class="card"><div class="stat">${ds.length}</div><div class="statlabel">daemons</div></div>`+
-      `<div class="card"><div class="stat">${ds.filter(d=>liveClass(d.last_seen_at)==='online').length}</div><div class="statlabel">online</div></div>`;
-    document.getElementById('ov-orgs').innerHTML = ORGS.map(o=>{
-      const d = ds.find(x=>x.org_id===o.id);
-      return `<div class="card"><div class="row"><h3>${esc(o.name)}</h3><div>${pill(o.compute)} ${d?pill(liveClass(d.last_seen_at)):'<span class="pill off">unlinked</span>'}</div></div>
-        <div class="mono" style="color:var(--ink-secondary);margin-top:6px">${esc(o.id)}${d?' · '+esc(d.role||'byo')+' · '+(d.label||''):''}</div></div>`;
-    }).join('') || '<div class="empty">No orgs yet — create one via the API.</div>';
-    // deployment page
-    const dph = [];
+    ORGS = orgs.orgs||[]; DS = daemons.daemons||[];
+    APPS=[]; METERS={};
     for(const o of ORGS){
       let ps=[]; try{ ps=(await api('/v1/placement?org_id='+encodeURIComponent(o.name))).placements||[]; }catch(e){}
-      const lines = ps.length
-        ? ps.map(p=>`<div class="mono" style="margin-top:4px">${esc(p.app_name)} · ${esc(p.release_id||'')} · ${esc(p.daemon_id)}${p.role?' · '+esc(p.role):''}</div>`).join('')
+      let meter=[]; try{ meter=(await api('/v1/metering?org_id='+encodeURIComponent(o.name))).metering||[]; }catch(e){}
+      METERS[o.name]=meter;
+      for(const p of ps) APPS.push({org:o.name, ...p});
+    }
+    const online = DS.filter(d=>liveClass(d.last_seen_at)==='online').length;
+    document.getElementById('daemon-state').textContent = online? 'daemon connected' : 'daemon offline';
+    document.getElementById('daemon-dot').className = 'dot'+(online?'':' off');
+    const spend = Object.values(METERS).flat().reduce((a,m)=>a+(m.delta_usd||0),0);
+    const qq = q();
+    const apps = APPS.filter(a=>!qq || (a.app_name||'').toLowerCase().includes(qq));
+
+    document.getElementById('ov-sub').textContent =
+      `${ORGS.length} org${ORGS.length==1?'':'s'} · ${APPS.length} application${APPS.length==1?'':'s'} · ${DS.length} node${DS.length==1?'':'s'}`;
+    document.getElementById('ov-stats').innerHTML =
+      `<div class="card"><div class="lab">Applications</div><div class="stat">${APPS.length} <small>${apps.length} shown</small></div><div class="statline">${ORGS.length} org${ORGS.length==1?'':'s'}</div></div>`+
+      `<div class="card"><div class="lab">Metered spend</div><div class="stat">${usd(spend)}</div><div class="statline">all orgs, this period</div>${bar(Math.min(100,spend*2))}</div>`+
+      `<div class="card"><div class="lab">Nodes</div><div class="stat">${DS.length} <small>${online} healthy</small></div><div class="statline">${DS.map(d=>esc(d.label||d.id)).join(' · ')||'—'}</div></div>`;
+
+    document.getElementById('ov-apps').innerHTML = apps.slice(0,8).map(a=>{
+      const spendA=(METERS[a.org]||[]).filter(m=>m.app_name===a.app_name).reduce((x,m)=>x+(m.delta_usd||0),0);
+      return `<div class="approw"><div><div class="name">${esc(a.app_name)} ${pill(a.role||'healthy')}</div>
+        <div class="meta mono">${esc(a.org)} · ${esc(a.daemon_id||'')}</div></div>
+        <div class="spend"><b>${usd(spendA)}</b> metered${bar(Math.min(100,spendA*3))}</div>
+        <div class="rel mono">${esc(a.release_id||'—')}</div></div>`;
+    }).join('') || '<div class="empty">No applications yet — <code>smallcloud deploy</code> to ship one.</div>';
+
+    // budget protection + events
+    let sub=null; try{ if(ORGS[0]) sub=(await api('/v1/subscription?org_id='+encodeURIComponent(ORGS[0].name))).subscription; }catch(e){}
+    const quota = sub && sub.quota_usd ? sub.quota_usd : 150;
+    const remain = Math.max(0, quota - spend);
+    document.getElementById('ov-lower').innerHTML =
+      `<div class="panel-dark"><div class="lab">Budget protection <span class="armed">ARMED</span></div>
+        <div class="big">${usd(remain)} remaining</div>
+        <div class="dim">org quota · metered spend only</div>
+        ${ORGS.map(o=>{const s=(METERS[o.name]||[]).reduce((a,m)=>a+(m.delta_usd||0),0);const p=Math.round(100*s/quota);
+          return `<div class="evrow"><span>${esc(o.name)} — ${p}% of quota</span>${p>=100?'<span class="halt">HALT</span>':''}</div>`}).join('')}
+        <div class="note">Circuit breaker halts app traffic at the monthly cap. Provider invoices may differ — SmallCloud meters its own runtime accounting.</div></div>
+      <div class="card"><div class="lab">Recent events</div><div class="events">
+        ${DS.slice(0,6).map(d=>`<div class="evrow"><span class="t">${esc((d.last_seen_at||'').slice(11,16)||'—')}</span><span>node <b>${esc(d.label||d.id)}</b> ${liveClass(d.last_seen_at)==='online'?'heartbeat ok':'went <b class="bad">offline</b>'}</span></div>`).join('')||'<div class="empty">No events.</div>'}
+      </div></div>`;
+
+    // applications page
+    document.getElementById('apps-list').innerHTML = apps.map(a=>{
+      const spendA=(METERS[a.org]||[]).filter(m=>m.app_name===a.app_name).reduce((x,m)=>x+(m.delta_usd||0),0);
+      return `<div class="approw"><div><div class="name">${esc(a.app_name)} ${pill(a.role||'healthy')}</div>
+        <div class="meta mono">${esc(a.org)} · ${esc(a.daemon_id||'')} · ${esc(a.release_id||'')}</div></div>
+        <div class="spend"><b>${usd(spendA)}</b> metered${bar(Math.min(100,spendA*3))}</div>
+        <div class="rel mono">${esc((a.deployed_at||'').slice(0,10)||'')}</div></div>`;
+    }).join('') || '<div class="empty">No applications yet.</div>';
+
+    // deployments page
+    document.getElementById('dp-list').innerHTML = ORGS.map(o=>{
+      const rows=APPS.filter(a=>a.org===o.name);
+      const lines = rows.length ? rows.map(p=>`<div class="mono" style="margin-top:4px">${esc(p.app_name)} · ${esc(p.release_id||'')} · ${esc(p.daemon_id)}${p.role?' · '+esc(p.role):''}</div>`).join('')
         : '<div class="mono" style="color:var(--ink-secondary);margin-top:4px">no deploys yet</div>';
-      dph.push(`<div class="card"><h3>${esc(o.name)}</h3><div class="mono" style="color:var(--ink-secondary)">${o.compute}</div>${lines}</div>`);
-    }
-    document.getElementById('dp-list').innerHTML = dph.join('') || '<div class="empty">No deployments.</div>';
+      return `<div class="card" style="margin-bottom:10px"><h3>${esc(o.name)}</h3><div class="mono" style="color:var(--ink-secondary)">${o.compute}</div>${lines}</div>`;
+    }).join('') || '<div class="empty">No deployments.</div>';
+
     // budget page
-    const bgh = [];
+    let approaching=0;
+    const bgh=[];
     for(const o of ORGS){
-      let sub=null,meter=[];
-      try{ sub=(await api('/v1/subscription?org_id='+encodeURIComponent(o.name))).subscription; }catch(e){}
-      try{ meter=(await api('/v1/metering?org_id='+encodeURIComponent(o.name))).metering||[]; }catch(e){}
-      const tot = meter.reduce((a,m)=>a+m.delta_usd,0);
-      const subAction = (!sub || sub.status==='canceled' || sub.status==='unpaid')
-        ? `<button onclick="subscribe('${esc(o.name)}')">Subscribe — $5/app/mo</button>` : '';
-      bgh.push(`<div class="card"><div class="row"><h3>${esc(o.name)}</h3>${pill(sub?sub.status:'no subscription')}</div>
-        <div class="row" style="margin-top:8px"><span class="mono">$${tot.toFixed(4)} metered</span>
-        <span class="mono" style="color:var(--ink-secondary)">${meter.length} entries</span></div>
-        ${subAction}</div>`);
+      let s=null; try{ s=(await api('/v1/subscription?org_id='+encodeURIComponent(o.name))).subscription; }catch(e){}
+      const tot=(METERS[o.name]||[]).reduce((a,m)=>a+(m.delta_usd||0),0);
+      const q2=s&&s.quota_usd?s.quota_usd:150, pct=Math.round(100*tot/q2);
+      if(pct>=80&&pct<100)approaching++;
+      const subAction=(!s||s.status==='canceled'||s.status==='unpaid')
+        ? `<button class="btn" style="margin-top:10px" onclick="subscribe('${esc(o.name)}')">Subscribe — $5/app/mo</button>`:'';
+      bgh.push(`<div class="card" style="margin-bottom:10px"><div style="display:flex;justify-content:space-between"><h3>${esc(o.name)}</h3>${pill(s?s.status:'no subscription')}</div>
+        <div class="spend" style="margin-top:8px"><b>${usd(tot)}</b> / ${usd(q2)} quota · ${pct}%${bar(pct,pct>=100?'over':pct>=80?'warn':'')}</div>${subAction}</div>`);
     }
-    document.getElementById('bg-list').innerHTML = bgh.join('') || '<div class="empty">No billing state.</div>';
-    // infra page
+    const badge=document.getElementById('budget-badge');
+    if(approaching){badge.style.display='';badge.textContent=approaching}else badge.style.display='none';
+    document.getElementById('bg-list').innerHTML=bgh.join('')||'<div class="empty">No billing state.</div>';
+
+    // nodes page
     document.getElementById('if-list').innerHTML = `<div class="card"><table><tr><th>daemon</th><th>role</th><th>label</th><th>last seen</th><th>state</th></tr>`+
-      ds.map(d=>`<tr><td class="mono">${esc(d.id)}</td><td>${esc(d.role)}</td><td>${esc(d.label||'')}</td>
+      DS.map(d=>`<tr><td class="mono">${esc(d.id)}</td><td>${esc(d.role)}</td><td>${esc(d.label||'')}</td>
         <td class="mono">${esc((d.last_seen_at||'').slice(0,19))}</td><td>${pill(liveClass(d.last_seen_at))}</td></tr>`).join('')+
       `</table></div>`;
   }catch(e){ console.error(e); }
@@ -175,7 +290,7 @@ async function render(){
 async function boot(){
   if(!T.get()) return;
   document.getElementById('login').style.display='none';
-  const app=document.getElementById('app'); app.style.display='flex';
+  document.getElementById('app').style.display='flex';
   await render(); setInterval(render, 15000);
 }
 boot();
