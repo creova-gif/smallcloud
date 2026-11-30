@@ -227,6 +227,7 @@ for i in 1 2 3 4 5 6 7; do /tmp/smallcloud-bin eval; done
 - `templates/node-sqlite/`: Zero-dependency Node.js 22 ESM HTTP starter (`Dockerfile`, `smallcloud.toml`, `server.mjs`, `test_server.mjs`).
 - `templates/go-sqlite/`: Zero-dependency Go starter (`Dockerfile`, `smallcloud.toml`, `main.go`, `main_test.go`).
 - `docs/`: Architecture Decision Records, Threat Model, and design documents.
+- `scripts/e2e-smoke/`: Binary-level smoke — spins up real `smallcloud-cp` + `smallcloud serve` processes over TCP and drives account → link → tunnel → `deploy --cloud` → signed GitHub webhook → `/mcp`. Run `go run ./scripts/e2e-smoke` from the repo root.
 
 ## Documentation
 
