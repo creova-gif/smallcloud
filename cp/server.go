@@ -573,8 +573,11 @@ func (s *Server) handleTunnelEvents(w http.ResponseWriter, r *http.Request) {
 	case "bindings_snapshot":
 		s.store.ReplaceBindingsFor(d.ID, ev.Repos)
 	case "metering":
-		usd, _ := strconv.ParseFloat(ev.Extra["delta_usd"], 64)
-		if usd > 0 {
+		// Cumulative reports upsert (self-healing on drops); a legacy
+		// delta-only report still appends.
+		if total, err := strconv.ParseFloat(ev.Extra["total_usd"], 64); err == nil && total > 0 {
+			s.store.SetMeteredTotal(d.OrgID, ev.Extra["app"], ev.Extra["month"], total)
+		} else if usd, _ := strconv.ParseFloat(ev.Extra["delta_usd"], 64); usd > 0 {
 			s.store.RecordMetering(d.OrgID, ev.Extra["app"], ev.Extra["month"], usd)
 		}
 	}

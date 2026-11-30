@@ -1044,6 +1044,24 @@ func (d *Daemon) RecordSpend(orgID, appName string, deltaUSD float64) (AppBudget
 	d.mu.Lock()
 	st, err := d.budget.RecordSpend(orgID, appName, deltaUSD)
 	d.mu.Unlock()
+	// Metering ingress (CP-2): ledger state flows UP to the control plane
+	// when linked — one direction only, CP never writes this ledger. The
+	// cumulative month total rides alongside the delta so CP can upsert
+	// rather than append — a dropped event self-heals on the next report.
+	// Applied spend reports even when the breaker tripped (the error still
+	// returns a state snapshot) — capping must not hide the cap-crossing
+	// spend from the console.
+	if st.BillingMonth != "" {
+		// The ledger mutated (the breaker error still returns the applied
+		// snapshot) — persist and report before surfacing the error, or a
+		// restart would forget both the cap-crossing spend and the halt.
+		d.persistNow()
+		go d.reportEvent("metering", map[string]string{
+			"org": orgID, "app": appName, "month": st.BillingMonth,
+			"delta_usd": fmt.Sprintf("%.6f", deltaUSD),
+			"total_usd": fmt.Sprintf("%.6f", st.CurrentUSD),
+		})
+	}
 	if err != nil {
 		return st, err
 	}
@@ -1063,12 +1081,6 @@ func (d *Daemon) RecordSpend(orgID, appName string, deltaUSD float64) (AppBudget
 		}
 	}
 	d.persistNow()
-	// Metering ingress (CP-2): ledger deltas flow UP to the control plane
-	// when linked — one direction only, CP never writes this ledger.
-	go d.reportEvent("metering", map[string]string{
-		"org": orgID, "app": appName,
-		"delta_usd": fmt.Sprintf("%.6f", deltaUSD),
-	})
 	return st, nil
 }
 

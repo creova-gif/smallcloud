@@ -539,6 +539,39 @@ func TestMeteringIngress(t *testing.T) {
 	}
 }
 
+func TestMeteringCumulativeUpsert(t *testing.T) {
+	store, h, _, _, org, reg := linkedFixture(t)
+	auth := "Bearer " + reg.Daemon.ID + ":" + reg.Secret
+
+	send := func(extra map[string]string) {
+		body, _ := json.Marshal(map[string]any{"kind": "metering", "extra": extra})
+		req := httptest.NewRequest(http.MethodPost, "/v1/tunnel/events", bytes.NewReader(body))
+		req.Header.Set("Authorization", auth)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("metering event: %d", rec.Code)
+		}
+	}
+
+	// Legacy delta report, then cumulative reports for the same month —
+	// the total supersedes the delta row and further totals upsert in place.
+	send(map[string]string{"app": "demo", "delta_usd": "0.42", "month": "2026-11"})
+	send(map[string]string{"app": "demo", "total_usd": "1.10", "month": "2026-11"})
+	send(map[string]string{"app": "demo", "total_usd": "1.55", "month": "2026-11"})
+
+	got := store.MeteringFor(org.ID)
+	if len(got) != 1 || got[0].DeltaUSD != 1.55 || got[0].Month != "2026-11" {
+		t.Fatalf("cumulative metering: %+v", got)
+	}
+
+	// A different month accumulates independently.
+	send(map[string]string{"app": "demo", "total_usd": "0.05", "month": "2026-12"})
+	if got := store.MeteringFor(org.ID); len(got) != 2 {
+		t.Fatalf("months should track independently: %+v", got)
+	}
+}
+
 func TestDaemonBucketProvisioning(t *testing.T) {
 	_, h, _, _, _, reg := linkedFixture(t)
 	auth := "Bearer " + reg.Daemon.ID + ":" + reg.Secret

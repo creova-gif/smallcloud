@@ -89,6 +89,29 @@ func (s *Store) RecordMetering(orgID, appName, month string, deltaUSD float64) {
 	s.persistLocked()
 }
 
+// SetMeteredTotal upserts a daemon-reported cumulative month total —
+// replaces all prior rows for the (org, app, month) key, which supersedes
+// any deltas already recorded and self-heals missed reports.
+func (s *Store) SetMeteredTotal(orgID, appName, month string, totalUSD float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if month == "" {
+		month = time.Now().UTC().Format("2006-01")
+	}
+	kept := s.metering[:0]
+	for _, m := range s.metering {
+		if m.OrgID == orgID && m.AppName == appName && m.Month == month {
+			continue
+		}
+		kept = append(kept, m)
+	}
+	s.metering = append(kept, MeteredSpend{
+		OrgID: orgID, AppName: appName, Month: month,
+		DeltaUSD: totalUSD, At: time.Now().UTC().Format(time.RFC3339),
+	})
+	s.persistLocked()
+}
+
 // MeteringFor returns recorded deltas for an org (console surface).
 func (s *Store) MeteringFor(orgID string) []MeteredSpend {
 	s.mu.Lock()

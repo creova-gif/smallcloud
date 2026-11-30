@@ -233,3 +233,35 @@ func TestMeteringEventSent(t *testing.T) {
 		t.Fatalf("metering not received: %+v", got)
 	}
 }
+
+func TestMeteringReportsOnBreakerTrip(t *testing.T) {
+	srv, store, code, _ := newCPFixture(t)
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	if _, err := d.CloudRegister(context.Background(), srv.URL, code, "home"); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if err := d.budget.RegisterApp("acme", "demo", 1.0, 80.0); err != nil {
+		t.Fatalf("register app: %v", err)
+	}
+	// The cap-crossing spend returns the breaker error but the ledger
+	// mutation must still reach CP — capping must not hide the bill.
+	if _, err := d.RecordSpend("acme", "demo", 1.5); err == nil {
+		t.Fatal("expected budget breaker")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var got []cp.MeteredSpend
+	for time.Now().Before(deadline) {
+		var orgID string
+		if dm := store.DaemonByID(d.CloudLinkState().DaemonID); dm != nil {
+			orgID = dm.OrgID
+		}
+		got = store.MeteringFor(orgID)
+		if len(got) > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(got) == 0 || got[0].DeltaUSD != 1.5 {
+		t.Fatalf("breaker spend not reported: %+v", got)
+	}
+}
