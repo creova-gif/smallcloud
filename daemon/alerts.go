@@ -76,6 +76,9 @@ type AlertEngine struct {
 	mu     sync.Mutex
 	rules  map[string]*AlertRule // tenantKey(orgID, appName) — appName may be ""
 	firing map[string]time.Time  // ruleID|appName → when it started firing
+	// onTransition fires after the engine lock is released for each
+	// fire/resolve edge — the daemon wires webhook notification here.
+	onTransition func(rule AlertRule, appName string, value float64, resolved bool)
 }
 
 func NewAlertEngine() *AlertEngine {
@@ -241,32 +244,58 @@ func ruleMatches(r *AlertRule, orgID, appName string) bool {
 // Evaluate checks every rule against one app's fresh budget state and
 // returns audit events for firing transitions. Called after each budget
 // recompute (post-unlock) and on alert-list reads.
-func (e *AlertEngine) Evaluate(orgID, appName string, st AppBudgetState) []AuditEvent {
+// SetTransitionCallback registers the fire/resolve notifier. Called
+// outside the engine lock; must not block on engine state.
+func (e *AlertEngine) SetTransitionCallback(fn func(rule AlertRule, appName string, value float64, resolved bool)) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.onTransition = fn
+}
+
+func (e *AlertEngine) Evaluate(orgID, appName string, st AppBudgetState) []AuditEvent {
+	e.mu.Lock()
+	type transition struct {
+		rule     AlertRule
+		appName  string
+		value    float64
+		resolved bool
+	}
 	var events []AuditEvent
+	var fired []transition
 	for _, r := range e.rules {
 		if !ruleMatches(r, orgID, appName) {
 			continue
 		}
-		firing := compareAlert(r.Op, alertValue(r.Metric, st), r.Threshold)
+		val := alertValue(r.Metric, st)
+		firing := compareAlert(r.Op, val, r.Threshold)
 		fk := fireKey(r.ID, appName)
 		_, wasFiring := e.firing[fk]
 		switch {
 		case firing && !wasFiring:
 			e.firing[fk] = time.Now()
+			rc := *r
+			fired = append(fired, transition{rule: rc, appName: appName, value: val})
 			events = append(events, AuditEvent{
 				Type: "alert_fired", OrgID: orgID, AppName: appName,
 				Detail: fmt.Sprintf("rule=%s metric=%s value=%.2f threshold=%.2f severity=%s",
-					r.ID, r.Metric, alertValue(r.Metric, st), r.Threshold, r.Severity),
+					r.ID, r.Metric, val, r.Threshold, r.Severity),
 			})
 		case !firing && wasFiring:
 			delete(e.firing, fk)
+			rc := *r
+			fired = append(fired, transition{rule: rc, appName: appName, resolved: true})
 			events = append(events, AuditEvent{
 				Type: "alert_resolved", OrgID: orgID, AppName: appName,
 				Detail: fmt.Sprintf("rule=%s metric=%s severity=%s",
 					r.ID, r.Metric, r.Severity),
 			})
+		}
+	}
+	onTransition := e.onTransition
+	e.mu.Unlock()
+	if onTransition != nil {
+		for _, tr := range fired {
+			onTransition(tr.rule, tr.appName, tr.value, tr.resolved)
 		}
 	}
 	return events

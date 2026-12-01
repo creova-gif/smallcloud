@@ -69,19 +69,20 @@ type AppUsage struct {
 }
 
 type DaemonState struct {
-	Seq         int                          `json:"seq"`
-	Budgets     map[string]*AppBudgetState   `json:"budgets"`
-	OrgQuotas   map[string]float64           `json:"org_quotas,omitempty"`
-	Routes      map[string]*RouteEntry       `json:"routes"`
-	Generations map[string]int               `json:"generations"`
-	Snapshots   map[string]*SnapshotMetadata `json:"snapshots"`
-	AppMeta     map[string]AppMeta           `json:"app_meta"`
-	AuditEvents []AuditEvent                 `json:"audit_events,omitempty"`
-	WorkerNodes []WorkerNode                 `json:"worker_nodes,omitempty"`
-	Bindings    map[string]RepoBinding       `json:"bindings,omitempty"`
-	Tokens      map[string]TokenRecord       `json:"tokens,omitempty"`
-	CloudLink   *CloudLink                   `json:"cloud_link,omitempty"`
-	Alerts      map[string]*AlertRule        `json:"alerts,omitempty"`
+	Seq           int                          `json:"seq"`
+	Budgets       map[string]*AppBudgetState   `json:"budgets"`
+	OrgQuotas     map[string]float64           `json:"org_quotas,omitempty"`
+	Routes        map[string]*RouteEntry       `json:"routes"`
+	Generations   map[string]int               `json:"generations"`
+	Snapshots     map[string]*SnapshotMetadata `json:"snapshots"`
+	AppMeta       map[string]AppMeta           `json:"app_meta"`
+	AuditEvents   []AuditEvent                 `json:"audit_events,omitempty"`
+	WorkerNodes   []WorkerNode                 `json:"worker_nodes,omitempty"`
+	Bindings      map[string]RepoBinding       `json:"bindings,omitempty"`
+	Tokens        map[string]TokenRecord       `json:"tokens,omitempty"`
+	CloudLink     *CloudLink                   `json:"cloud_link,omitempty"`
+	Alerts        map[string]*AlertRule        `json:"alerts,omitempty"`
+	AlertChannels map[string]AlertChannel      `json:"alert_channels,omitempty"`
 }
 
 type DeploymentResult struct {
@@ -135,6 +136,7 @@ type Daemon struct {
 	cloudMu       sync.Mutex
 	cloudLink     *CloudLink
 	alerts        *AlertEngine
+	alertChannels *alertChannelStore
 	serveCtx      context.Context
 	mcpHandler    atomic.Pointer[http.Handler]
 	tunnelRunning atomic.Bool
@@ -719,18 +721,19 @@ func (d *Daemon) ReconcileContainers(ctx context.Context) {
 
 func NewDaemon(cgroupRoot, replicaRoot string) *Daemon {
 	d := &Daemon{
-		cgroups:    NewCgroupManager(cgroupRoot),
-		storage:    NewStorageManager(replicaRoot),
-		router:     NewCaddyRouter(),
-		runtime:    NoopRuntime{},
-		audit:      NewAuditLog(defaultAuditMaxEvents),
-		pool:       NewWorkerPool(),
-		appMeta:    make(map[string]AppMeta),
-		bindings:   make(map[string]RepoBinding),
-		tokens:     make(map[string]TokenRecord),
-		deliveries: make(map[string]time.Time),
-		snapshots:  make(map[string]*SnapshotMetadata),
-		alerts:     NewAlertEngine(),
+		cgroups:       NewCgroupManager(cgroupRoot),
+		storage:       NewStorageManager(replicaRoot),
+		router:        NewCaddyRouter(),
+		runtime:       NoopRuntime{},
+		audit:         NewAuditLog(defaultAuditMaxEvents),
+		pool:          NewWorkerPool(),
+		appMeta:       make(map[string]AppMeta),
+		bindings:      make(map[string]RepoBinding),
+		tokens:        make(map[string]TokenRecord),
+		deliveries:    make(map[string]time.Time),
+		snapshots:     make(map[string]*SnapshotMetadata),
+		alerts:        NewAlertEngine(),
+		alertChannels: newAlertChannelStore(),
 	}
 	d.router.SetHealthPathProvider(func(orgID, appName string) string {
 		d.metaMu.RLock()
@@ -828,6 +831,10 @@ func NewDaemon(cgroupRoot, replicaRoot string) *Daemon {
 			d.audit.Record(ev)
 		}
 	})
+	// Alert-rule transitions fan out to the org's configured webhook
+	// channel (Paper 14b CHANNEL column). Delivery is async; failures
+	// audit as alert_notify_failed.
+	d.alerts.SetTransitionCallback(d.notifyAlertTransition)
 	return d
 }
 
@@ -1664,6 +1671,7 @@ func (d *Daemon) LoadState(path string) error {
 	d.seq = st.Seq
 	d.budget.RestoreStates(st.Budgets)
 	d.alerts.Restore(st.Alerts)
+	d.alertChannels.restore(st.AlertChannels)
 	d.budget.mu.Lock()
 	d.budget.orgQuotas = make(map[string]float64, len(st.OrgQuotas))
 	for k, v := range st.OrgQuotas {
@@ -1797,19 +1805,20 @@ func (d *Daemon) SaveState(path string) error {
 	}
 
 	st := DaemonState{
-		Seq:         d.seq,
-		Budgets:     d.budget.SnapshotStates(),
-		OrgQuotas:   orgQuotasCopy,
-		Routes:      d.router.SnapshotRoutes(),
-		Generations: d.storage.SnapshotGenerations(),
-		Snapshots:   snapCopy,
-		AppMeta:     metaCopy,
-		AuditEvents: d.audit.Snapshot(),
-		WorkerNodes: d.WorkerPool().ListNodes(),
-		Bindings:    bindingsCopy,
-		Tokens:      tokensCopy,
-		CloudLink:   d.cloudLink,
-		Alerts:      d.alerts.Snapshot(),
+		Seq:           d.seq,
+		Budgets:       d.budget.SnapshotStates(),
+		OrgQuotas:     orgQuotasCopy,
+		Routes:        d.router.SnapshotRoutes(),
+		Generations:   d.storage.SnapshotGenerations(),
+		Snapshots:     snapCopy,
+		AppMeta:       metaCopy,
+		AuditEvents:   d.audit.Snapshot(),
+		WorkerNodes:   d.WorkerPool().ListNodes(),
+		Bindings:      bindingsCopy,
+		Tokens:        tokensCopy,
+		CloudLink:     d.cloudLink,
+		Alerts:        d.alerts.Snapshot(),
+		AlertChannels: d.alertChannels.snapshot(),
 	}
 
 	data, err := json.MarshalIndent(st, "", "  ")

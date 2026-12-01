@@ -92,6 +92,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/alerts", s.handleAlertsList)
 	mux.HandleFunc("POST /v1/alerts", s.handleAlertPut)
 	mux.HandleFunc("DELETE /v1/alerts", s.handleAlertDelete)
+	mux.HandleFunc("GET /v1/alert-channels", s.handleAlertChannelGet)
+	mux.HandleFunc("PUT /v1/alert-channels", s.handleAlertChannelPut)
+	mux.HandleFunc("DELETE /v1/alert-channels", s.handleAlertChannelDelete)
 	mux.HandleFunc("GET /v1/bindings", s.handleBindingsList)
 	mux.HandleFunc("PUT /v1/bindings", s.handleBindingPut)
 	mux.HandleFunc("DELETE /v1/bindings", s.handleBindingDelete)
@@ -872,6 +875,58 @@ func (s *Server) handleAlertDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	s.relayOrgRequest(w, r, acct.ID, org.Name, "DELETE",
 		"/v1/alerts?org_id="+org.Name+"&id="+url.QueryEscape(id), nil, "")
+}
+
+// --- alert notification channels ------------------------------------------
+// One webhook endpoint per org; the daemon signs alert_fired/resolved
+// payloads with the channel secret (write-only — GET never returns it).
+
+func (s *Server) handleAlertChannelGet(w http.ResponseWriter, r *http.Request) {
+	acct, org := s.tokenOrg(w, r)
+	if org == nil {
+		return
+	}
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "GET",
+		"/v1/alert-channels?org_id="+org.Name, nil, "")
+}
+
+func (s *Server) handleAlertChannelPut(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var ch map[string]any
+	if err := json.Unmarshal(body, &ch); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	orgParam, _ := ch["org_id"].(string)
+	orgParam = strings.TrimSpace(orgParam)
+	if orgParam == "" {
+		writeErr(w, http.StatusBadRequest, "org_id required")
+		return
+	}
+	org := s.appOrg(w, acct, orgParam)
+	if org == nil {
+		return
+	}
+	ch["org_id"] = org.Name
+	out, _ := json.Marshal(ch)
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "PUT", "/v1/alert-channels", out, "application/json")
+}
+
+func (s *Server) handleAlertChannelDelete(w http.ResponseWriter, r *http.Request) {
+	acct, org := s.tokenOrg(w, r)
+	if org == nil {
+		return
+	}
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "DELETE",
+		"/v1/alert-channels?org_id="+org.Name, nil, "")
 }
 
 // --- git bindings (GitOps) ------------------------------------------------

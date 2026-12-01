@@ -259,7 +259,8 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
           <button class="btn primary" style="margin-top:6px;width:100%" onclick="saveAlert()">Save rule</button>
         </div>
         <div class="events" id="obs-alerts"></div>
-        <div class="note" style="margin-top:8px">Firing transitions audit as <span class="mono">alert_fired</span>/<span class="mono">alert_resolved</span> and appear above.</div></div>
+        <div id="obs-channels" style="margin-top:10px"></div>
+        <div class="note" style="margin-top:8px">Firing transitions audit as <span class="mono">alert_fired</span>/<span class="mono">alert_resolved</span>, appear above, and POST a signed webhook to the org's channel.</div></div>
     </div>
   </div>
 
@@ -331,14 +332,15 @@ async function render(){
   try{
     const [orgs,daemons] = await Promise.all([api('/v1/orgs'),api('/v1/daemons')]);
     ORGS = orgs.orgs||[]; DS = daemons.daemons||[];
-    APPS=[]; METERS={}; EVENTS=[]; ASTS={}; MTR={}; ALR={};
+    APPS=[]; METERS={}; EVENTS=[]; ASTS={}; MTR={}; ALR={}; CHANS={};
     for(const o of ORGS){
       let ps=[]; try{ ps=(await api('/v1/placement?org_id='+encodeURIComponent(o.name))).placements||[]; }catch(e){}
       let meter=[]; try{ meter=(await api('/v1/metering?org_id='+encodeURIComponent(o.name))).metering||[]; }catch(e){}
       let ast=[]; try{ ast=(await api('/v1/apps?org_id='+encodeURIComponent(o.name))).apps||[]; }catch(e){}
       let mx=''; try{ mx=await apiText('/v1/metrics?org_id='+encodeURIComponent(o.name)); }catch(e){}
       let al=[]; try{ al=(await api('/v1/alerts?org_id='+encodeURIComponent(o.name))).alerts||[]; }catch(e){}
-      METERS[o.name]=meter; ASTS[o.name]=ast; MTR[o.name]=mx; ALR[o.name]=al;
+      let ch=null; try{ ch=await api('/v1/alert-channels?org_id='+encodeURIComponent(o.name)); }catch(e){}
+      METERS[o.name]=meter; ASTS[o.name]=ast; MTR[o.name]=mx; ALR[o.name]=al; CHANS[o.name]=ch;
       try{ EVENTS.push(...(await api('/v1/events?org_id='+encodeURIComponent(o.name)+'&limit=25')).events||[]); }catch(e){}
       for(const p of ps) APPS.push({org:o.name, ...p});
     }
@@ -491,6 +493,13 @@ function renderObs(){
     + (alerts.length ? alerts.map(e=>
     `<div class="evrow"><span class="t">${esc((e.timestamp||'').slice(11,16)||'—')}</span><span>${pill(ALERT_TYPES[e.type]==='fail'?'failed':ALERT_TYPES[e.type]==='warn'?'warning':e.type==='alert_fired'?'failed':e.type==='alert_resolved'?'healthy':'healthy')} <b>${esc(e.type)}</b>${e.app_name?' · '+esc(e.app_name):''}${e.detail?' — '+esc(e.detail):''}</span></div>`).join('')
     : (rules.length?'':'<div class="empty">No alerts — all quiet.</div>'));
+  document.getElementById('obs-channels').innerHTML = ORGS.map(o=>{
+    const c=CHANS[o.name];
+    return `<div class="alrow"><span class="mono-s">${esc(o.name)}</span>
+     <span class="cond">${c?'<span class="mono-s">'+esc(c.url)+'</span>':'<span class="mono-s" style="color:var(--ink-secondary)">no webhook channel</span>'}</span>
+     <button class="btn ghost sm" onclick="saveChannel('${esc(o.name)}')">${c?'Update':'Set webhook'}</button>
+     ${c?`<button class="del" title="remove channel" onclick="clearChannel('${esc(o.name)}')">×</button>`:'<span></span>'}</div>`;
+  }).join('');
   const sel=document.getElementById('obs-app-sel'), cur=sel.value;
   sel.innerHTML='<option value="">select app…</option>'+APPS.map(a=>`<option value="${esc(a.org)}|${esc(a.app_name)}"${cur===a.org+'|'+a.app_name?' selected':''}>${esc(a.app_name)} (${esc(a.org)})</option>`).join('');
   if(cur) loadObsLogs();
@@ -510,6 +519,29 @@ async function saveAlert(){
   if(r.status===401){ logout(); return; }
   if(!r.ok){ alert('Save failed: '+await r.text()); return; }
   document.getElementById('alert-form').classList.add('hidden');
+  render();
+}
+async function saveChannel(org){
+  const url=prompt('Alert webhook URL (POSTs signed alert_fired/alert_resolved JSON):',(CHANS[org]||{}).url||'');
+  if(url===null)return;
+  if(!/^https?:\/\//.test(url.trim())){ alert('URL must start with http:// or https://'); return; }
+  const secret=prompt('HMAC signing secret (optional — blank keeps the existing one):','');
+  if(secret===null)return;
+  const body={org_id:org,url:url.trim()};
+  if(secret) body.secret=secret;
+  const r=await fetch('/v1/alert-channels',{method:'PUT',
+    headers:{Authorization:'Bearer '+T.get(),'Content-Type':'application/json'},
+    body:JSON.stringify(body)});
+  if(r.status===401){ logout(); return; }
+  if(!r.ok){ alert('Save failed: '+await r.text()); return; }
+  render();
+}
+async function clearChannel(org){
+  if(!confirm('Remove the alert webhook channel for '+org+'? Rules keep firing into the audit feed.'))return;
+  const r=await fetch('/v1/alert-channels?org_id='+encodeURIComponent(org),
+    {method:'DELETE',headers:{Authorization:'Bearer '+T.get()}});
+  if(r.status===401){ logout(); return; }
+  if(!r.ok){ alert('Delete failed: '+await r.text()); return; }
   render();
 }
 async function delAlert(id,org){
@@ -611,7 +643,7 @@ async function loadObsLogs(){
 }
 
 // ---------- app detail ----------
-let CUR=null, APPST=null, APPLOGS='', APPTAB='overview', MINTED='', METRICS='', APPENV=null, APPENVVALS=null, BINDINGS=null, PREVIEWS=null;
+let CUR=null, APPST=null, APPLOGS='', APPTAB='overview', MINTED='', METRICS='', APPENV=null, APPENVVALS=null, BINDINGS=null, PREVIEWS=null, CHANS={};
 async function apiText(path){
   const r=await fetch(path,{headers:{Authorization:'Bearer '+T.get()}});
   if(r.status===401){ logout(); throw new Error('unauthorized'); }

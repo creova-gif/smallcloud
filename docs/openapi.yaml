@@ -608,6 +608,19 @@ components:
               type: string
               format: date-time
 
+    AlertChannel:
+      type: object
+      required: [org_id, url]
+      properties:
+        org_id:
+          type: string
+        url:
+          type: string
+          format: uri
+        secret:
+          type: string
+          description: HMAC-SHA256 signing secret. Write-only — never returned by GET.
+
     CanaryDecision:
       type: object
       required: [org_id, app_name, standby_upstream, healthy, action]
@@ -1409,6 +1422,87 @@ paths:
                 properties:
                   deleted:
                     type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /v1/alert-channels:
+    get:
+      summary: Get the org's alert webhook channel (secret never returned)
+      operationId: getAlertChannel
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Alert channel
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlertChannel"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    put:
+      summary: Set the org's alert webhook channel
+      operationId: putAlertChannel
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AlertChannel"
+      responses:
+        "200":
+          description: Channel stored (secret write-only)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlertChannel"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    delete:
+      summary: Remove the org's alert webhook channel
+      operationId: deleteAlertChannel
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Channel deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted:
+                    type: string
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":

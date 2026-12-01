@@ -1830,3 +1830,78 @@ func TestAppPreviewRelays(t *testing.T) {
 		t.Fatalf("preview delete: %d %s", rec.Code, rec.Body)
 	}
 }
+
+// Alert-channel relays: org-scoped GET/PUT/DELETE; PUT canonicalizes
+// org_id to the slug and the secret passes through write-only.
+func TestAlertChannelRelays(t *testing.T) {
+	store, h, _, token, org, reg := linkedFixture(t)
+	store.NoteSeen(reg.Daemon.ID)
+	daemonID := reg.Daemon.ID
+	req := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		r := httptest.NewRequest(method, path, rdr)
+		r.Header.Set("Authorization", "Bearer "+token)
+		if body != nil {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+
+	// PUT: body org_id id-form → slug.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "PUT" || task.Path != "/v1/alert-channels" {
+			t.Errorf("bad channel put: %s %s", task.Method, task.Path)
+		}
+		var m map[string]any
+		_ = json.Unmarshal(task.Body, &m)
+		if m["org_id"] != "acme" || m["url"] != "https://hooks.example.com/x" || m["secret"] != "s3" {
+			t.Errorf("channel body wrong: %s", task.Body)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"org_id":"acme","url":"https://hooks.example.com/x"}`)})
+	}()
+	rec := req("PUT", "/v1/alert-channels", map[string]any{
+		"org_id": org.ID, "url": "https://hooks.example.com/x", "secret": "s3",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("channel put: %d %s", rec.Code, rec.Body)
+	}
+
+	// GET: org query carries slug; daemon's secret-free response passes.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "GET" || task.Path != "/v1/alert-channels?org_id=acme" {
+			t.Errorf("bad channel get: %s %s", task.Method, task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"org_id":"acme","url":"https://hooks.example.com/x"}`)})
+	}()
+	rec = req("GET", "/v1/alert-channels?org_id="+org.ID, nil)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("hooks.example.com")) {
+		t.Fatalf("channel get: %d %s", rec.Code, rec.Body)
+	}
+	if bytes.Contains(rec.Body.Bytes(), []byte("s3")) {
+		t.Fatal("secret leaked through relay")
+	}
+
+	// DELETE.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "DELETE" || task.Path != "/v1/alert-channels?org_id=acme" {
+			t.Errorf("bad channel delete: %s %s", task.Method, task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"deleted":"acme"}`)})
+	}()
+	rec = req("DELETE", "/v1/alert-channels?org_id="+org.ID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("channel delete: %d %s", rec.Code, rec.Body)
+	}
+}
