@@ -8,12 +8,15 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+
+	"github.com/creova-gif/smallcloud/pkg/config"
 )
 
 // sealPrefix marks values encrypted by sealSecret so unsealSecret can
 // distinguish sealed values from plaintext written before
-// SMALLCLOUD_STATE_KEY was set.
-const sealPrefix = "enc:v1:"
+// SMALLCLOUD_STATE_KEY was set. Shared with pkg/config, which rejects
+// tenant env values carrying it (ValidateEnvEntries).
+const sealPrefix = config.StateSealPrefix
 
 // deriveStateKey turns a passphrase into a 32-byte AES-256 key.
 func deriveStateKey(passphrase string) []byte {
@@ -38,10 +41,17 @@ func sealSecret(key, plaintext []byte) (string, error) {
 	return sealPrefix + base64.RawStdEncoding.EncodeToString(out), nil
 }
 
+// errNotSealedBlob marks values that carry the seal prefix but are not
+// structurally a sealed blob — plaintext that happens to start with
+// "enc:v1:". GCM authentication failures (wrong key) are NOT this error:
+// a real blob must keep failing loudly rather than silently persisting
+// ciphertext as plaintext.
+var errNotSealedBlob = errors.New("not a sealed blob")
+
 func unsealSecret(key []byte, value string) (string, error) {
 	raw, err := base64.RawStdEncoding.DecodeString(value[len(sealPrefix):])
 	if err != nil {
-		return "", fmt.Errorf("decode sealed secret: %w", err)
+		return "", fmt.Errorf("%w: decode sealed secret: %v", errNotSealedBlob, err)
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -51,8 +61,8 @@ func unsealSecret(key []byte, value string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(raw) < gcm.NonceSize() {
-		return "", errors.New("sealed secret too short")
+	if len(raw) < gcm.NonceSize()+gcm.Overhead() {
+		return "", fmt.Errorf("%w: sealed secret too short", errNotSealedBlob)
 	}
 	plain, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], nil)
 	if err != nil {
@@ -72,7 +82,14 @@ func sealEnvMap(key []byte, env map[string]string) (map[string]string, error) {
 		if len(v) >= len(sealPrefix) && v[:len(sealPrefix)] == sealPrefix {
 			pv, err := unsealSecret(key, v)
 			if err != nil {
-				return nil, err
+				if !errors.Is(err, errNotSealedBlob) {
+					return nil, err
+				}
+				// Not a valid sealed blob — plaintext that happens to
+				// carry the prefix (legacy data written before
+				// ValidateEnvEntries rejected it). Seal it literally
+				// instead of failing every SaveState for all tenants.
+				pv = v
 			}
 			v = pv
 		}
@@ -94,7 +111,15 @@ func unsealEnvMap(key []byte, env map[string]string) (map[string]string, error) 
 		if len(v) >= len(sealPrefix) && v[:len(sealPrefix)] == sealPrefix {
 			plain, err := unsealSecret(key, v)
 			if err != nil {
-				return nil, err
+				if !errors.Is(err, errNotSealedBlob) {
+					return nil, err
+				}
+				// Not a valid sealed blob — plaintext that happens to
+				// carry the prefix (legacy data written before
+				// ValidateEnvEntries rejected it). Keep it as-is; the
+				// next SaveState seals it properly.
+				out[k] = v
+				continue
 			}
 			out[k] = plain
 		} else {

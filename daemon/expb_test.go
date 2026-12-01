@@ -259,3 +259,38 @@ func TestScopedTokenPathRouteAuthorize(t *testing.T) {
 		t.Fatalf("sibling app should 403: %d", rec.Code)
 	}
 }
+
+func TestScopedTokenDeployTargetedByConfigApp(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	d.SetStateDir(t.TempDir(), 1<<20)
+	h := d.HandlerWithAuth("admin-token")
+
+	_, orgSecret, err := d.MintToken("relay", "org-alpha", "")
+	if err != nil {
+		t.Fatalf("mint org: %v", err)
+	}
+
+	deploy := func(secret, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/deploy", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+secret)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// deployRequest ignores top-level org_id/app_name — the deploy target
+	// is config.app.*. A scoped token must be authorized against that,
+	// not the attacker-padded top-level fields.
+	crossTenant := `{"org_id":"org-alpha","app_name":"x","config":{"app":{"org_id":"org-beta","name":"victim-app"}}}`
+	if rec := deploy(orgSecret, crossTenant); rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-tenant deploy should 403, got %d: %s", rec.Code, rec.Body)
+	}
+
+	// Same-org deploy passes authorization (fails later on validation —
+	// any non-403 proves the scope check saw config.app).
+	ownTenant := `{"org_id":"org-beta","app_name":"y","config":{"app":{"org_id":"org-alpha","name":"demo"}}}`
+	if rec := deploy(orgSecret, ownTenant); rec.Code == http.StatusForbidden {
+		t.Fatalf("own-org deploy wrongly denied: %d %s", rec.Code, rec.Body)
+	}
+}

@@ -59,20 +59,21 @@ func (s *Store) SubscriptionFor(orgID string) *Subscription {
 	return &out
 }
 
-// SubscriptionBlocks reports whether billing state blocks deploys: an
-// existing subscription in a terminal/overdue state. Absent subscription
-// = trial semantics (allowed) — the daemon's own spend breaker still
-// applies regardless.
+// SubscriptionBlocks reports whether billing state blocks deploys. Only
+// trialing|active subscriptions allow mutating relays — every other status
+// (canceled, unpaid, past_due, incomplete, paused, unknown) fails closed.
+// Absent subscription = trial semantics (allowed) — the daemon's own
+// spend breaker still applies regardless.
 func (s *Store) SubscriptionBlocks(orgID string) bool {
 	sub := s.SubscriptionFor(orgID)
 	if sub == nil {
 		return false
 	}
 	switch sub.Status {
-	case "canceled", "unpaid", "past_due", "incomplete_expired":
-		return true
+	case "trialing", "active":
+		return false
 	}
-	return false
+	return true
 }
 
 // OrgForStripeRef resolves the org that owns a Stripe subscription or

@@ -382,3 +382,12 @@ func TestEnvValidationRejectsInvalidEntries(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateEnvEntriesRejectsSealPrefix(t *testing.T) {
+	if err := ValidateEnvEntries(map[string]string{"X": "enc:v1:abc"}); err == nil {
+		t.Fatal("env value with state-seal prefix must be rejected")
+	}
+	if err := ValidateEnvEntries(map[string]string{"X": "plain"}); err != nil {
+		t.Fatalf("plain value rejected: %v", err)
+	}
+}

@@ -714,6 +714,11 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 		fmt.Fprintln(os.Stderr, "warning: SMALLCLOUD_RUNTIME is not 'docker' — container runtime is noop; deploys will register routes but no containers will run")
 	}
 	statePath := filepath.Join(stateDir, "state.json")
+	// The key must be installed before LoadState: sealed AppMeta.Env values
+	// cannot be unsealed without it, and LoadState hard-fails on them.
+	if key := strings.TrimSpace(os.Getenv("SMALLCLOUD_STATE_KEY")); key != "" {
+		d.SetStateKey(key)
+	}
 	if err := d.LoadState(statePath); err != nil {
 		return err
 	}
@@ -724,9 +729,6 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 		}
 	}
 	d.SetStateDir(stateDir, maxUpload)
-	if key := strings.TrimSpace(os.Getenv("SMALLCLOUD_STATE_KEY")); key != "" {
-		d.SetStateKey(key)
-	}
 	// Optional EdgeGate egress: apps receive SMALLCLOUD_EGRESS_* env vars
 	// pointing at the gateway; upstream secrets never enter the container.
 	// Fail closed — enabling without addr/token would silently run apps
@@ -980,6 +982,11 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 	} else {
 		d = daemon.NewDaemon(filepath.Join(stateDir, "cgroups"), filepath.Join(stateDir, "replicas"))
 		if cmd != "eval" {
+			// Install the state key before LoadState so sealed env values
+			// can be unsealed (LoadState fails on them when the key is unset).
+			if key := strings.TrimSpace(os.Getenv("SMALLCLOUD_STATE_KEY")); key != "" {
+				d.SetStateKey(key)
+			}
 			if err := d.LoadState(statePath); err != nil {
 				return err
 			}

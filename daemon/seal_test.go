@@ -107,3 +107,31 @@ func TestPlaintextStateMigratesOnNextSave(t *testing.T) {
 		t.Fatal("expected sealed env after re-save")
 	}
 }
+
+func TestSealEnvMapPrefixedPlaintextDoesNotFail(t *testing.T) {
+	key := deriveStateKey("k")
+	env := map[string]string{"X": "enc:v1:not-a-real-blob"}
+	sealed, err := sealEnvMap(key, env)
+	if err != nil {
+		t.Fatalf("sealEnvMap must not fail on prefix-colliding plaintext: %v", err)
+	}
+	back, err := unsealEnvMap(key, sealed)
+	if err != nil {
+		t.Fatalf("unseal: %v", err)
+	}
+	if back["X"] != "enc:v1:not-a-real-blob" {
+		t.Fatalf("round-trip mismatch: %q", back["X"])
+	}
+}
+
+func TestUnsealEnvMapPrefixedPlaintextDoesNotFail(t *testing.T) {
+	key := deriveStateKey("k")
+	env := map[string]string{"X": "enc:v1:not-a-real-blob"}
+	back, err := unsealEnvMap(key, env)
+	if err != nil {
+		t.Fatalf("unsealEnvMap must not fail on prefix-colliding plaintext: %v", err)
+	}
+	if back["X"] != "enc:v1:not-a-real-blob" {
+		t.Fatalf("round-trip mismatch: %q", back["X"])
+	}
+}

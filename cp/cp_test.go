@@ -1979,3 +1979,33 @@ func TestAlertChannelRelays(t *testing.T) {
 		t.Fatalf("channel delete: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestCreateOrgRejectsNonSlugNames(t *testing.T) {
+	_, h, _, token, _, _ := linkedFixture(t)
+	for _, name := range []string{"*", "Acme", "my org", "a"} {
+		rec := postAuth(t, h, "/v1/orgs", map[string]string{"name": name}, token)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("org name %q should 400, got %d", name, rec.Code)
+		}
+	}
+	rec := postAuth(t, h, "/v1/orgs", map[string]string{"name": "acme-corp"}, token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("slug org name should pass, got %d: %s", rec.Code, rec.Body)
+	}
+}
+
+func TestSubscriptionBlocksFailsClosed(t *testing.T) {
+	store := NewStore(t.TempDir() + "/state.json")
+	for _, st := range []string{"incomplete", "paused", "bogus", "", "canceled", "unpaid", "past_due", "incomplete_expired"} {
+		store.UpsertSubscription("org-x", Subscription{OrgID: "org-x", Status: st})
+		if !store.SubscriptionBlocks("org-x") {
+			t.Fatalf("status %q should block", st)
+		}
+	}
+	for _, st := range []string{"trialing", "active"} {
+		store.UpsertSubscription("org-x", Subscription{OrgID: "org-x", Status: st})
+		if store.SubscriptionBlocks("org-x") {
+			t.Fatalf("status %q should allow", st)
+		}
+	}
+}

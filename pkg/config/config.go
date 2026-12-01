@@ -345,9 +345,16 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// StateSealPrefix marks env values encrypted at rest in state.json by the
+// daemon's SMALLCLOUD_STATE_KEY sealing (daemon/seal.go). Env values are
+// tenant-controlled, so ValidateEnvEntries rejects plaintext carrying this
+// prefix — it would collide with sealed blobs and break SaveState/LoadState.
+const StateSealPrefix = "enc:v1:"
+
 // ValidateEnvEntries enforces the env-key rules shared by smallcloud.toml
 // parsing and the daemon's env-write API: non-empty keys, no '=' or
-// whitespace, no loader-injection keys, no NUL in values.
+// whitespace, no loader-injection keys, no NUL in values, and no values
+// colliding with the state-seal prefix.
 func ValidateEnvEntries(env map[string]string) error {
 	if len(env) == 0 {
 		return nil
@@ -369,6 +376,9 @@ func ValidateEnvEntries(env map[string]string) error {
 		}
 		if strings.ContainsRune(env[k], '\x00') {
 			return fmt.Errorf("env value for %q contains NUL byte", k)
+		}
+		if strings.HasPrefix(env[k], StateSealPrefix) {
+			return fmt.Errorf("env value for %q uses the reserved state-seal prefix %q", k, StateSealPrefix)
 		}
 	}
 	return nil

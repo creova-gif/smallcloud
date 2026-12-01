@@ -19,6 +19,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/creova-gif/smallcloud/pkg/config"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -581,6 +583,14 @@ func (s *Store) DaemonForRepo(repo string) *LinkedDaemon {
 }
 
 func (s *Store) CreateOrg(accountID, name, compute string) (Org, error) {
+	name = strings.TrimSpace(name)
+	// Org.Name is the daemon tenant slug: it becomes the relay token's
+	// OrgScope ("*" would mint a daemon-admin credential) and the org_id
+	// on every relayed call, which the daemon validates with IsValidSlug.
+	// Reject non-slug names here or the org is permanently broken.
+	if !config.IsValidSlug(name) {
+		return Org{}, fmt.Errorf("org name must be a lowercase slug (2-63 chars, [a-z0-9-_]), got %q", name)
+	}
 	if compute == "" {
 		compute = "linked"
 	}

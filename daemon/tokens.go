@@ -201,7 +201,13 @@ func extractTargetOrgApp(r *http.Request) (orgID, appName string) {
 	}
 	if err := json.Unmarshal(body, &peek); err == nil {
 		orgID, appName = peek.OrgID, peek.AppName
-		if orgID == "" {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/deploy" && peek.Config.App.OrgID != "" {
+			// deployRequest has no top-level org fields — it ignores
+			// org_id/app_name and deploys into config.app.*. Authorize
+			// against the real target or a scoped token could deploy
+			// into a foreign tenant by padding the ignored fields.
+			orgID, appName = peek.Config.App.OrgID, peek.Config.App.Name
+		} else if orgID == "" {
 			// /v1/deploy nests identity under config.app.
 			orgID, appName = peek.Config.App.OrgID, peek.Config.App.Name
 		}
