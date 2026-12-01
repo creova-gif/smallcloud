@@ -169,6 +169,43 @@
     ],
     "cp/console/index.html": [
       "cp/cp_test.go"
+    ],
+    ".github/workflows/release.yml": [
+      "cli/release_workflow_test.go"
     ]
-  }
+  },
+  "allowlist": [
+    {
+      "finding": "env.kv",
+      "paths": [
+        "cp/store.go"
+      ],
+      "patterns": [
+        "file:smallcloud-cp-mem",
+        "relaySecret"
+      ],
+      "reason": "in-memory SQLite DSN literal and a variable reference, not credentials"
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "daemon/cloudlink.go"
+      ],
+      "patterns": [
+        "out\\.Bucket\\.(AccessKey|SecretKey)"
+      ],
+      "reason": "struct fields copying bucket credentials at runtime, no literal secret"
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "docs/DEPLOYMENT.md"
+      ],
+      "patterns": [
+        "sk_live_\\.\\.\\.",
+        "/etc/smallcloud-cp/tls\\.key"
+      ],
+      "reason": "documentation placeholders and file paths, not credentials"
+    }
+  ]
 }
