@@ -1630,3 +1630,68 @@ func TestCLIAlertsAndChannelsLocal(t *testing.T) {
 		t.Fatalf("alert-channel-del failed: %v", err)
 	}
 }
+
+func TestCLIEnvAndReleasesLocal(t *testing.T) {
+	templateDir := filepath.Join("..", "templates", "fastapi-sqlite")
+	stateDir := t.TempDir()
+
+	if err := Run([]string{"deploy", templateDir, "v1.0.0"}, stateDir, &bytes.Buffer{}); err != nil {
+		t.Fatalf("local deploy failed: %v", err)
+	}
+
+	// env set merges keys and returns names only — never values.
+	var setOut bytes.Buffer
+	if err := Run([]string{"env", "set", templateDir, "API_KEY=s3cret", "EXISTING=1"}, stateDir, &setOut); err != nil {
+		t.Fatalf("env set failed: %v", err)
+	}
+	if strings.Contains(setOut.String(), "s3cret") {
+		t.Fatal("env set output leaked a value")
+	}
+
+	// env list shows names only.
+	var listOut bytes.Buffer
+	if err := Run([]string{"env", templateDir}, stateDir, &listOut); err != nil {
+		t.Fatalf("env list failed: %v", err)
+	}
+	if !strings.Contains(listOut.String(), "API_KEY") || strings.Contains(listOut.String(), "s3cret") {
+		t.Fatalf("env list wrong: %s", listOut.String())
+	}
+
+	// env reveal returns values through the audited path.
+	var revOut bytes.Buffer
+	if err := Run([]string{"env", "reveal", templateDir, "API_KEY"}, stateDir, &revOut); err != nil {
+		t.Fatalf("env reveal failed: %v", err)
+	}
+	if !strings.Contains(revOut.String(), "s3cret") {
+		t.Fatalf("env reveal missing value: %s", revOut.String())
+	}
+	if strings.Contains(revOut.String(), "EXISTING") {
+		t.Fatal("env reveal ignored key filter")
+	}
+
+	// env unset removes the key.
+	var unsetOut bytes.Buffer
+	if err := Run([]string{"env", "unset", templateDir, "API_KEY"}, stateDir, &unsetOut); err != nil {
+		t.Fatalf("env unset failed: %v", err)
+	}
+	if strings.Contains(unsetOut.String(), "API_KEY") {
+		t.Fatalf("env unset kept the key: %s", unsetOut.String())
+	}
+
+	// releases reports the traffic split + history.
+	var relOut bytes.Buffer
+	if err := Run([]string{"releases", templateDir}, stateDir, &relOut); err != nil {
+		t.Fatalf("releases failed: %v", err)
+	}
+	var rel struct {
+		Active    map[string]any `json:"active"`
+		CanaryPct int            `json:"canary_pct"`
+		History   []any          `json:"history"`
+	}
+	if err := json.Unmarshal(relOut.Bytes(), &rel); err != nil {
+		t.Fatalf("unmarshal releases: %v", err)
+	}
+	if rel.Active["release_id"] == nil {
+		t.Fatalf("releases missing active release: %s", relOut.String())
+	}
+}

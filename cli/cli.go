@@ -17,6 +17,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -495,6 +497,162 @@ func runMeter(args []string, d *daemon.Daemon, client *DaemonClient, statePath s
 		return err
 	}
 	return writeJSON(stdout, st)
+}
+
+// envKeyRe matches a plausible env var name — used to tell a directory
+// argument from a key argument in `env unset`/`env reveal`.
+var envKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// splitEnvArgs peels a leading directory argument off rest: the first arg
+// counts as a dir when it can't be an env key (contains '/', '.', or
+// isn't key-shaped). Bare words like "myapp" are treated as keys — write
+// ./myapp or myapp/ for the directory form.
+func splitEnvArgs(rest []string) (dir string, keys []string) {
+	dir = "."
+	if len(rest) > 0 && !envKeyRe.MatchString(rest[0]) {
+		dir = rest[0]
+		rest = rest[1:]
+	}
+	return dir, rest
+}
+
+// runEnv implements the Paper 16 `sc env` surface: names are listed
+// masked, set/unset merge into persisted config and restart containers,
+// and reveal goes through the audited reveal path.
+func runEnv(args []string, d *daemon.Daemon, client *DaemonClient, statePath string, stdout io.Writer) error {
+	usage := "usage: smallcloud env [dir] | env set [dir] K=V [K=V...] | env unset [dir] K [K...] | env reveal [dir] [K ...]"
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	sub, rest := args[0], args[1:]
+	dir := "."
+	var set map[string]string
+	var unset []string
+	var revealFilter []string
+
+	switch sub {
+	case "set":
+		if len(rest) > 0 && !strings.Contains(rest[0], "=") {
+			dir, rest = rest[0], rest[1:]
+		}
+		set = make(map[string]string, len(rest))
+		for _, kv := range rest {
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok || k == "" {
+				return fmt.Errorf("env assignments must be K=V, got %q", kv)
+			}
+			set[k] = v
+		}
+		if len(set) == 0 {
+			return errors.New("env set requires at least one K=V")
+		}
+	case "unset":
+		dir, unset = splitEnvArgs(rest)
+		if len(unset) == 0 {
+			return errors.New("env unset requires at least one key")
+		}
+	case "reveal":
+		dir, revealFilter = splitEnvArgs(rest)
+	default:
+		// bare `env [dir]` lists names — the lone arg, if any, is the dir
+		// (there are no key arguments in list mode).
+		if len(rest) > 0 {
+			return errors.New(usage)
+		}
+		if sub != "list" {
+			dir = sub
+		}
+		sub = "list"
+	}
+
+	cfg, err := config.LoadFile(filepath.Join(dir, "smallcloud.toml"))
+	if err != nil {
+		return err
+	}
+	orgID, appName := cfg.App.OrgID, cfg.App.Name
+
+	switch sub {
+	case "list":
+		var names []string
+		if client != nil {
+			names, err = client.AppEnvKeys(context.Background(), orgID, appName)
+		} else {
+			var env map[string]string
+			env, err = d.AppEnv(orgID, appName)
+			if err == nil {
+				names = make([]string, 0, len(env))
+				for k := range env {
+					names = append(names, k)
+				}
+				sort.Strings(names)
+			}
+		}
+		if err != nil {
+			return err
+		}
+		return writeJSON(stdout, map[string]any{
+			"org_id": orgID, "app_name": appName, "env_keys": names,
+		})
+
+	case "set", "unset":
+		var names []string
+		if client != nil {
+			names, err = client.UpdateAppEnv(context.Background(), orgID, appName, set, unset)
+		} else {
+			names, err = d.UpdateAppEnv(context.Background(), orgID, appName, set, unset)
+			if err == nil {
+				if serr := d.SaveState(statePath); serr != nil {
+					return serr
+				}
+			}
+		}
+		if err != nil {
+			return err
+		}
+		return writeJSON(stdout, map[string]any{
+			"org_id": orgID, "app_name": appName, "env_keys": names,
+		})
+
+	case "reveal":
+		var env map[string]string
+		if client != nil {
+			env, err = client.RevealAppEnv(context.Background(), orgID, appName)
+		} else {
+			env, err = d.AppEnv(orgID, appName)
+			if err == nil {
+				d.Audit().Record(daemon.AuditEvent{Type: "env_revealed", OrgID: orgID,
+					AppName: appName, Detail: "keys=" + strings.Join(sortedKeys(env), ",")})
+				if serr := d.SaveState(statePath); serr != nil {
+					return serr
+				}
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if len(revealFilter) > 0 {
+			filtered := make(map[string]string, len(revealFilter))
+			for _, k := range revealFilter {
+				if v, ok := env[k]; ok {
+					filtered[k] = v
+				}
+			}
+			env = filtered
+		}
+		return writeJSON(stdout, map[string]any{
+			"org_id": orgID, "app_name": appName, "env": env,
+		})
+	}
+	return errors.New(usage)
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func parsePositiveDurationEnv(name string, fallback time.Duration) (time.Duration, error) {
@@ -1417,6 +1575,64 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 		}
 		return writeJSON(stdout, rolled)
 
+	case "promote":
+		// Blue/green has no separate commit step — promotion IS the
+		// active↔standby swap with canary drained, identical mechanics to
+		// rollback. Same call, promote-framed output (Paper 16).
+		dir := "."
+		if len(args) > 1 {
+			dir = args[1]
+		}
+		manifest, err := PackageApp(dir)
+		if err != nil {
+			return err
+		}
+		if client != nil {
+			route, err := client.Rollback(context.Background(), manifest.Config.App.OrgID, manifest.Config.App.Name)
+			if err != nil {
+				return err
+			}
+			return writeJSON(stdout, map[string]any{"action": "promote", "route": route})
+		}
+		route, err := d.Rollback(manifest.Config.App.OrgID, manifest.Config.App.Name)
+		if err != nil {
+			return err
+		}
+		if err := d.SaveState(statePath); err != nil {
+			return err
+		}
+		return writeJSON(stdout, map[string]any{"action": "promote", "route": route})
+
+	case "releases":
+		// Paper 16 `sc releases` — traffic split per release plus history.
+		dir := "."
+		if len(args) > 1 {
+			dir = args[1]
+		}
+		cfg, err := config.LoadFile(filepath.Join(dir, "smallcloud.toml"))
+		if err != nil {
+			return err
+		}
+		var st daemon.AppStatus
+		if client != nil {
+			st, err = client.Status(context.Background(), cfg.App.OrgID, cfg.App.Name)
+		} else {
+			st, err = d.Status(cfg.App.OrgID, cfg.App.Name)
+		}
+		if err != nil {
+			return err
+		}
+		return writeJSON(stdout, map[string]any{
+			"org_id":     cfg.App.OrgID,
+			"app_name":   cfg.App.Name,
+			"active":     map[string]any{"release_id": st.Route.ActiveReleaseID, "color": st.Route.ActiveColor, "upstream": st.Route.ActiveUpstream},
+			"standby":    map[string]any{"release_id": st.Route.StandbyReleaseID, "color": st.Route.StandbyColor, "upstream": st.Route.StandbyUpstream},
+			"canary_pct": st.Route.CanaryWeight,
+			"halted":     st.Route.Halted,
+			"history":    st.Route.History,
+			"usage":      st.Usage,
+		})
+
 	case "status":
 		dir := "."
 		if len(args) > 1 {
@@ -1576,16 +1792,24 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 		}
 		return writeJSON(stdout, map[string]any{"events": d.Audit().List(orgID, appName, 50)})
 
+	case "env":
+		return runEnv(args[1:], d, client, statePath, stdout)
+
 	case "logs":
 		errorsOnly := false
+		follow := false
 		pos := args[:0]
 		for _, a := range args {
-			if a == "--errors" {
+			switch a {
+			case "--errors":
 				errorsOnly = true
-				continue
+			case "-f", "--follow":
+				follow = true
+			default:
+				pos = append(pos, a)
 			}
-			pos = append(pos, a)
 		}
+		args = pos
 		args = pos
 		dir := "."
 		if len(args) > 1 {
@@ -1599,32 +1823,66 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
-		var logs string
-		if client != nil {
-			ctx := context.Background()
-			if releaseID == "" {
-				st, err := client.Status(ctx, cfg.App.OrgID, cfg.App.Name)
-				if err != nil {
-					return err
+		fetchLogs := func() (string, error) {
+			if client != nil {
+				ctx := context.Background()
+				if releaseID == "" {
+					st, err := client.Status(ctx, cfg.App.OrgID, cfg.App.Name)
+					if err != nil {
+						return "", err
+					}
+					releaseID = st.Route.ActiveReleaseID
 				}
-				releaseID = st.Route.ActiveReleaseID
+				return client.Logs(ctx, cfg.App.OrgID, cfg.App.Name, releaseID, 200)
 			}
-			logs, err = client.Logs(ctx, cfg.App.OrgID, cfg.App.Name, releaseID, 100)
-			if err != nil {
-				return err
-			}
-		} else {
 			if releaseID == "" {
 				st, err := d.Status(cfg.App.OrgID, cfg.App.Name)
 				if err != nil {
-					return err
+					return "", err
 				}
 				releaseID = st.Route.ActiveReleaseID
 			}
-			logs, err = d.Runtime().Logs(context.Background(), cfg.App.OrgID, cfg.App.Name, releaseID, 100)
-			if err != nil {
-				return err
+			return d.Runtime().Logs(context.Background(), cfg.App.OrgID, cfg.App.Name, releaseID, 200)
+		}
+
+		if follow {
+			// sc logs -f (Paper 16): stream new lines as they appear. The
+			// daemon returns a tail window, so dedupe by line count — a
+			// shrinking window (rotation) resets without re-emitting.
+			seen := -1
+			for {
+				logs, err := fetchLogs()
+				if err != nil {
+					return err
+				}
+				if errorsOnly {
+					logs = agent.FilterErrorLines(logs)
+				}
+				lines := strings.Split(strings.TrimRight(logs, "\n"), "\n")
+				if len(lines) == 1 && lines[0] == "" {
+					lines = nil
+				}
+				if seen < 0 {
+					// Initial window — print history like `tail -f` does.
+					for _, ln := range lines {
+						fmt.Fprintln(stdout, ln)
+					}
+					seen = len(lines)
+				} else if len(lines) < seen {
+					seen = len(lines) // window shifted — don't re-emit
+				} else if len(lines) > seen {
+					for _, ln := range lines[seen:] {
+						fmt.Fprintln(stdout, ln)
+					}
+					seen = len(lines)
+				}
+				time.Sleep(2 * time.Second)
 			}
+		}
+
+		logs, err := fetchLogs()
+		if err != nil {
+			return err
 		}
 		if errorsOnly {
 			logs = agent.FilterErrorLines(logs)

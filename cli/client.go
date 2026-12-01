@@ -526,6 +526,48 @@ func (c *DaemonClient) ReconcileCanary(ctx context.Context, orgID, appName, heal
 	return out, nil
 }
 
+// AppEnvKeys lists an app's env var names — values never leave the daemon.
+func (c *DaemonClient) AppEnvKeys(ctx context.Context, orgID, appName string) ([]string, error) {
+	path := fmt.Sprintf("/v1/apps/%s/%s/env", url.PathEscape(orgID), url.PathEscape(appName))
+	var out struct {
+		EnvKeys []string `json:"env_keys"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.EnvKeys, nil
+}
+
+// UpdateAppEnv merges set keys and removes unset keys; the daemon restarts
+// running containers so values apply without a redeploy.
+func (c *DaemonClient) UpdateAppEnv(ctx context.Context, orgID, appName string, set map[string]string, unset []string) ([]string, error) {
+	path := fmt.Sprintf("/v1/apps/%s/%s/env", url.PathEscape(orgID), url.PathEscape(appName))
+	req := struct {
+		Env   map[string]string `json:"env,omitempty"`
+		Unset []string          `json:"unset,omitempty"`
+	}{Env: set, Unset: unset}
+	var out struct {
+		EnvKeys []string `json:"env_keys"`
+	}
+	if err := c.doJSON(ctx, http.MethodPut, path, req, &out); err != nil {
+		return nil, err
+	}
+	return out.EnvKeys, nil
+}
+
+// RevealAppEnv returns env values to the authenticated caller — the audited
+// reveal path (env_revealed event, key names only in the audit detail).
+func (c *DaemonClient) RevealAppEnv(ctx context.Context, orgID, appName string) (map[string]string, error) {
+	path := fmt.Sprintf("/v1/apps/%s/%s/env/reveal", url.PathEscape(orgID), url.PathEscape(appName))
+	var out struct {
+		Env map[string]string `json:"env"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, path, map[string]any{}, &out); err != nil {
+		return nil, err
+	}
+	return out.Env, nil
+}
+
 func (c *DaemonClient) Logs(ctx context.Context, orgID, appName, releaseID string, tail int) (string, error) {
 	q := url.Values{}
 	q.Set("org_id", orgID)

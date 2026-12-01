@@ -106,11 +106,14 @@ docker compose up -d
 | `mcp` | Run the MCP agent server over stdio; the same tool surface is also mounted at `POST /mcp` on a serving daemon | `SMALLCLOUD_DAEMON_URL=… smallcloud mcp` |
 | `manifest` | Print the agent capability registry (JSON: CLI command ↔ `/v1` route ↔ MCP tool) | `smallcloud manifest` |
 | `rollback` | Roll back an application to its previous active release | `smallcloud rollback ./templates/fastapi-sqlite` |
+| `promote` | Promote the standby release to active at 100% (same blue/green swap as rollback, promote-framed) | `smallcloud promote ./templates/fastapi-sqlite` |
+| `releases` | Show per-release traffic split, canary weight, and release history | `smallcloud releases ./templates/fastapi-sqlite` |
+| `env` | Manage app env vars — `env [dir]` lists names (masked), `env set [dir] K=V...`, `env unset [dir] K...`, `env reveal [dir] [K...]` prints values via the audited reveal path | `smallcloud env set ./my-app API_KEY=…` |
 | `canary` | Shift a percentage of traffic to the canary upstream | `smallcloud canary ./templates/fastapi-sqlite 20` |
 | `canary-reconcile` | Evaluate canary health and promote or roll back automatically | `smallcloud canary-reconcile ./templates/fastapi-sqlite` |
 | `status` | Inspect current release, route color, cgroups, and budget state | `smallcloud status ./templates/fastapi-sqlite` |
 | `list` / `ps` | List all deployed applications managed by the control plane | `smallcloud list` |
-| `logs` | Stream or fetch container logs for an application | `smallcloud logs ./templates/fastapi-sqlite` |
+| `logs` | Fetch container logs (`--errors` filters); `-f`/`--follow` streams new lines like `tail -f` | `smallcloud logs -f ./templates/fastapi-sqlite` |
 | `events` | Query the append-only control-plane audit event stream | `smallcloud events` |
 | `budget` | View or update an application's `max_monthly_usd` cap | `smallcloud budget set ./templates/fastapi-sqlite 10.00` |
 | `org-quota` | Set or inspect organization-level aggregate monthly spend quotas | `smallcloud org-quota set acme 100.00` |

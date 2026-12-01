@@ -459,6 +459,27 @@ func (d *Daemon) RestoreSnapshot(ctx context.Context, orgID, appName string) (*S
 	return snap, nil
 }
 
+// AppEnv returns the app's persisted env map (copy) for local/CLI callers —
+// the same data GET /v1/apps/{o}/{a}/env names and the reveal endpoint
+// returns. Values may be sealed at rest; callers must not log them.
+func (d *Daemon) AppEnv(orgID, appName string) (map[string]string, error) {
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		return nil, err
+	}
+	key := tenantKey(orgID, appName)
+	d.metaMu.RLock()
+	meta, ok := d.appMeta[key]
+	d.metaMu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("app %s/%s not found", orgID, appName)
+	}
+	out := make(map[string]string, len(meta.Env))
+	for k, v := range meta.Env {
+		out[k] = v
+	}
+	return out, nil
+}
+
 // UpdateAppEnv merges set keys and removes unset keys on an app's persisted
 // env, then restarts running containers so the new environment takes effect.
 // Values are never logged — the audit event records key names only.
