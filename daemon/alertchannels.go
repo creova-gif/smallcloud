@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +22,58 @@ type AlertChannel struct {
 	OrgID  string `json:"org_id"`
 	URL    string `json:"url"`
 	Secret string `json:"secret,omitempty"`
+}
+
+// ErrWebhookTargetBlocked rejects channel URLs pointing at loopback,
+// private, or link-local addresses. Tenant-controlled webhook URLs are an
+// SSRF surface: without this a scoped org token could aim alert POSTs at
+// internal services. Set SMALLCLOUD_ALERT_WEBHOOK_ALLOW_PRIVATE=1 to
+// permit them (self-hosted daemons whose alert endpoints live on the LAN).
+var ErrWebhookTargetBlocked = errors.New("channel url targets a private or loopback address")
+
+func webhookPrivateAllowed() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("SMALLCLOUD_ALERT_WEBHOOK_ALLOW_PRIVATE")), "1")
+}
+
+func isPrivateIP(ip net.IP) bool {
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+}
+
+// checkWebhookTarget rejects literal private IPs outright and resolves
+// hostnames best-effort — a name that resolves only to private space is
+// blocked, while resolution failures pass through (delivery will fail on
+// its own). DNS-rebinding between check and notify is out of scope for a
+// fixed-JSON POST; the guard exists to stop trivial internal targeting.
+func checkWebhookTarget(u *url.URL) error {
+	if webhookPrivateAllowed() {
+		return nil
+	}
+	host := u.Hostname()
+	if host == "" {
+		return ErrInvalidChannel
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if isPrivateIP(ip) {
+			return ErrWebhookTargetBlocked
+		}
+		return nil
+	}
+	if strings.EqualFold(host, "localhost") {
+		return ErrWebhookTargetBlocked
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+	if err != nil || len(ips) == 0 {
+		return nil // unresolvable now — Notify will surface the failure
+	}
+	for _, ip := range ips {
+		if isPrivateIP(ip) {
+			return ErrWebhookTargetBlocked
+		}
+	}
+	return nil
 }
 
 var (
@@ -47,6 +101,9 @@ func (s *alertChannelStore) set(orgID, rawURL, secret string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return ErrInvalidChannel
+	}
+	if err := checkWebhookTarget(u); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

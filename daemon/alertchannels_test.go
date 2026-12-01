@@ -106,6 +106,8 @@ func TestAlertChannelSecretPersistsAcrossURLUpdate(t *testing.T) {
 }
 
 func TestAlertChannelNotifiesOnFire(t *testing.T) {
+	// The notify test server is loopback — opt out of the SSRF guard.
+	t.Setenv("SMALLCLOUD_ALERT_WEBHOOK_ALLOW_PRIVATE", "1")
 	var got struct {
 		body []byte
 		sig  string
@@ -181,5 +183,34 @@ func TestAlertChannelPersistsInState(t *testing.T) {
 	ch, ok := d2.alertChannels.get("acme")
 	if !ok || ch.URL != "https://hooks.example.com/x" || ch.Secret != "s3" {
 		t.Fatalf("channel not restored: %+v", ch)
+	}
+}
+
+func TestAlertChannelBlocksPrivateTargets(t *testing.T) {
+	d := newTestServerDaemon(t)
+	h := d.HandlerWithAuth("")
+	for _, u := range []string{
+		"http://127.0.0.1:8080/hook",
+		"http://169.254.169.254/latest/meta-data",
+		"http://[::1]/hook",
+		"http://localhost:9000/hook",
+		"http://10.0.0.5/internal",
+	} {
+		body := `{"org_id":"acme","url":"` + u + `"}`
+		req := httptest.NewRequest(http.MethodPut, "/v1/alert-channels", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("private target %s accepted: %d", u, rec.Code)
+		}
+	}
+	// Opt-out env allows private targets (LAN webhook endpoints).
+	t.Setenv("SMALLCLOUD_ALERT_WEBHOOK_ALLOW_PRIVATE", "1")
+	req := httptest.NewRequest(http.MethodPut, "/v1/alert-channels",
+		strings.NewReader(`{"org_id":"acme","url":"http://127.0.0.1:9/hook"}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("opt-out put: %d %s", rec.Code, rec.Body)
 	}
 }
