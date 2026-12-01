@@ -85,7 +85,7 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 	mux.HandleFunc("GET /healthz", d.handleHealthz)
 	mux.HandleFunc("GET /readyz", d.handleReadyz)
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
-		d.writeMetrics(w, metrics, startedAt)
+		d.writeMetrics(w, metrics, startedAt, r.URL.Query().Get("org_id"))
 	})
 	mux.HandleFunc("POST /v1/deploy", d.handleDeploy)
 	mux.HandleFunc("POST /v1/preview", d.handlePreviewDeploy)
@@ -653,8 +653,17 @@ func escapePromLabel(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(s)
 }
 
-func (d *Daemon) writeMetrics(w http.ResponseWriter, metrics *HTTPMetrics, startedAt time.Time) {
+func (d *Daemon) writeMetrics(w http.ResponseWriter, metrics *HTTPMetrics, startedAt time.Time, orgFilter string) {
 	apps := d.ListApps()
+	if orgFilter != "" {
+		filtered := apps[:0]
+		for _, app := range apps {
+			if app.OrgID == orgFilter {
+				filtered = append(filtered, app)
+			}
+		}
+		apps = filtered
+	}
 	nodes := d.WorkerPool().ListNodes()
 	healthyNodes := 0
 	for _, node := range nodes {

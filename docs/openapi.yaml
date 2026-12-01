@@ -885,6 +885,12 @@ paths:
     get:
       summary: Prometheus metrics
       operationId: getMetrics
+      parameters:
+        - name: org_id
+          in: query
+          required: false
+          description: When set, per-app series are limited to this org (tenant-scoped relays).
+          schema: {type: string}
       responses:
         "200":
           description: Prometheus text exposition format metrics

@@ -2144,3 +2144,38 @@ func TestMaxInFlightOnServer(t *testing.T) {
 		t.Fatalf("expected 200 after in-flight request completed, got %d: %s", afterRec.Code, afterRec.Body.String())
 	}
 }
+
+// The org_id query filter keeps a relayed (customer-scoped) caller from
+// seeing other tenants' app series on a shared daemon.
+func TestMetricsOrgFilter(t *testing.T) {
+	d := newTestServerDaemon(t)
+	h := d.HandlerWithAuth("secret")
+	for _, spec := range []struct{ org, app string }{
+		{"acme", "api"}, {"beta", "web"},
+	} {
+		cfg := &config.Config{
+			App: config.AppConfig{
+				Name: spec.app, OrgID: spec.org, Domain: spec.app + ".x.dev",
+				Port: 8000, Healthcheck: "/healthz", Runtime: "dockerfile",
+			},
+			Resources: config.ResourcesConfig{CPUMillicores: 250, MemoryMB: 128},
+			Budget:    config.BudgetConfig{MaxMonthlyUSD: 10, AlertAtPct: 80, HardStop: true},
+			Storage:   config.StorageConfig{SQLitePath: "/data/" + spec.app + ".db", SyncMs: 1000},
+		}
+		if _, err := d.Deploy(cfg, "v1"); err != nil {
+			t.Fatalf("deploy %s/%s: %v", spec.org, spec.app, err)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/metrics?org_id=acme", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	body := rec.Body.String()
+	if !strings.Contains(body, "smallcloud_apps_total 1\n") {
+		t.Fatalf("filtered count wrong:\n%s", body)
+	}
+	if !strings.Contains(body, `org_id="acme"`) || strings.Contains(body, `org_id="beta"`) {
+		t.Fatalf("org filter leaked foreign series:\n%s", body)
+	}
+}

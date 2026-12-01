@@ -656,6 +656,81 @@ func TestSettingsRelays(t *testing.T) {
 	}
 }
 
+// Budget-cap set and metrics relay: cap goes to /v1/meter with delta_usd
+// stripped; metrics pass the org filter through to the daemon.
+func TestBudgetAndMetricsRelays(t *testing.T) {
+	store, h, _, token, org, reg := linkedFixture(t)
+	store.NoteSeen(reg.Daemon.ID)
+	daemonID := reg.Daemon.ID
+	req := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		r := httptest.NewRequest(method, path, rdr)
+		r.Header.Set("Authorization", "Bearer "+token)
+		if body != nil {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+
+	// Cap set → /v1/meter, org canonicalized, delta_usd never forwarded.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "POST" || task.Path != "/v1/meter" {
+			t.Errorf("bad budget task: %s %s", task.Method, task.Path)
+		}
+		var m map[string]any
+		_ = json.Unmarshal(task.Body, &m)
+		if m["org_id"] != "acme" || m["app_name"] != "demo" ||
+			m["max_monthly_usd"] != float64(25) {
+			t.Errorf("bad budget body: %s", task.Body)
+		}
+		if _, has := m["delta_usd"]; has {
+			t.Errorf("delta_usd leaked: %s", task.Body)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"max_monthly_usd":25}`)})
+	}()
+	rec := req("POST", "/v1/apps/"+org.ID+"/demo/budget",
+		map[string]any{"max_monthly_usd": 25, "delta_usd": 999})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("budget set: %d %s", rec.Code, rec.Body)
+	}
+
+	// Non-positive cap → 400 before relay.
+	rec = req("POST", "/v1/apps/acme/demo/budget",
+		map[string]any{"max_monthly_usd": 0})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("zero cap: %d", rec.Code)
+	}
+
+	// Metrics: org filter injected into the daemon query; text verbatim.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "GET" || task.Path != "/metrics?org_id=acme" {
+			t.Errorf("bad metrics task: %s %s", task.Method, task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Headers: map[string]string{"Content-Type": "text/plain"},
+			Body:    []byte("smallcloud_apps_total 1\n")})
+	}()
+	rec = req("GET", "/v1/metrics?org_id="+org.ID, nil)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("smallcloud_apps_total")) {
+		t.Fatalf("metrics: %d %s", rec.Code, rec.Body)
+	}
+
+	// Missing org_id → 400.
+	rec = req("GET", "/v1/metrics", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("metrics no org: %d", rec.Code)
+	}
+}
+
 func answerTaskInner(t *testing.T, store *Store, daemonID string) TunnelTask {
 	t.Helper()
 	for i := 0; i < 200; i++ {

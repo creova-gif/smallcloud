@@ -347,7 +347,13 @@ async function render(){
   }catch(e){ console.error(e); }
 }
 // ---------- app detail ----------
-let CUR=null, APPST=null, APPLOGS='', APPTAB='overview', MINTED='';
+let CUR=null, APPST=null, APPLOGS='', APPTAB='overview', MINTED='', METRICS='';
+async function apiText(path){
+  const r=await fetch(path,{headers:{Authorization:'Bearer '+T.get()}});
+  if(r.status===401){ logout(); throw new Error('unauthorized'); }
+  if(!r.ok) throw new Error(await r.text());
+  return r.text();
+}
 function appBase(){ return '/v1/apps/'+encodeURIComponent(CUR.org)+'/'+encodeURIComponent(CUR.app); }
 async function openApp(org,app){
   CUR={org,app}; APPTAB='overview'; APPST=null; APPLOGS=''; MINTED='';
@@ -361,10 +367,11 @@ async function openApp(org,app){
 async function loadApp(){
   if(!CUR)return;
   try{
-    const [st,lg]=await Promise.all([
+    const [st,lg,mt]=await Promise.all([
       api(appBase()+'/status'),
-      api(appBase()+'/logs?tail=60').catch(()=>({logs:''}))]);
-    APPST=st; APPLOGS=lg.logs||'';
+      api(appBase()+'/logs?tail=60').catch(()=>({logs:''})),
+      apiText('/v1/metrics?org_id='+encodeURIComponent(CUR.org)).catch(()=> '')]);
+    APPST=st; APPLOGS=lg.logs||''; METRICS=mt;
   }catch(e){ APPST=null; APPLOGS=''; }
   renderAppDetail();
 }
@@ -386,6 +393,22 @@ async function setCanary(w){
 }
 async function setVis(v){
   if(await appApi('PUT','/visibility',{visibility:v})){ await loadApp(); render(); }
+}
+async function setCap(){
+  const v=parseFloat(document.getElementById('cap-in').value);
+  if(!(v>0)){ alert('Enter a positive USD/month cap'); return; }
+  if(await appApi('POST','/budget',{max_monthly_usd:v})){ await loadApp(); }
+}
+function parseMetrics(){
+  const o={req:null,err:null,up:null,budgetExceeded:null};
+  for(const line of (METRICS||'').split('\n')){
+    let m;
+    if((m=line.match(/^smallcloud_http_requests_total (\d+)/))) o.req=+m[1];
+    else if((m=line.match(/^smallcloud_http_errors_total (\d+)/))) o.err=+m[1];
+    else if((m=line.match(/^smallcloud_budget_exceeded_total (\d+)/))) o.budgetExceeded=+m[1];
+    else if((m=line.match(/^smallcloud_daemon_uptime_seconds ([\d.]+)/))) o.up=+m[1];
+  }
+  return o;
 }
 async function mintShare(){
   const j=await appApi('POST','/shares',{});
@@ -453,13 +476,22 @@ function renderAppDetail(){
        <div class="kv"><span>Daemon month</span><b>${usd(curB)} ${pill(b.status||'ok')}</b></div>
        ${maxB?bar(bpct,bpct>=100?'over':bpct>=80?'warn':''):''}
        ${b.halted?'<div class="pill fail" style="margin-top:8px">HALTED — budget cap reached</div>':''}
+       <div style="display:flex;gap:6px;margin-top:12px;align-items:center">
+        <input id="cap-in" type="number" min="0.01" step="0.01" value="${maxB||''}" placeholder="USD/mo"
+         style="width:110px;padding:6px 9px;border:1px solid var(--mist);border-radius:8px;font:12px Inter,sans-serif">
+        <button class="btn ghost sm" onclick="setCap()">Save cap</button></div>
+       <div class="mono-s" style="margin-top:6px">Cap is enforced by the daemon budget circuit breaker — app traffic halts at 100% of the monthly cap.</div>
       </div>
       <div class="card"><div class="lab">Resources</div>
        ${kv('Requests (boot)', u.requests!=null?u.requests.toLocaleString():'—')}
        ${kv('Bytes out (boot)', u.bytes_out!=null?(u.bytes_out/1048576).toFixed(1)+' MiB':'—')}
        ${kv('Snapshot', APPST.last_snapshot?APPST.last_snapshot.generation+' · '+(APPST.last_snapshot.size_bytes/1048576).toFixed(1)+' MiB':'none')}
        ${kv('Litestream', (APPST.litestream&&APPST.litestream.state)||'—')}
-       <div class="mono-s" style="margin-top:8px">CPU/memory quotas are enforced by the runtime; per-app live utilization is not yet exported.</div>
+       ${(()=>{const pm=parseMetrics();return pm.req!=null?
+         kv('Node HTTP requests', pm.req.toLocaleString())+kv('Node HTTP errors', (pm.err||0).toLocaleString())+
+         (pm.budgetExceeded?kv('Budget halts (node)', pm.budgetExceeded):'')+
+         kv('Daemon uptime', pm.up!=null?(Math.floor(pm.up/3600)+'h '+Math.floor(pm.up%3600/60)+'m'):'—'):''})()}
+       <div class="mono-s" style="margin-top:8px">CPU/memory quotas are enforced by the runtime; per-app live utilization is not yet exported. Node counters come from the daemon's Prometheus endpoint, org-filtered.</div>
       </div>
      </div></div>`;
   }else if(APPTAB==='releases'){

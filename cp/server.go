@@ -74,10 +74,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/apps/{org}/{app}/shares", s.handleAppShareMint)
 	mux.HandleFunc("DELETE /v1/apps/{org}/{app}/shares", s.handleAppShareRevoke)
 	mux.HandleFunc("GET /v1/apps/{org}/{app}/env", s.handleAppEnvKeys)
+	mux.HandleFunc("POST /v1/apps/{org}/{app}/budget", s.handleAppBudget)
 	mux.HandleFunc("GET /v1/tokens", s.handleTokensList)
 	mux.HandleFunc("PUT /v1/tokens", s.handleTokenMint)
 	mux.HandleFunc("DELETE /v1/tokens", s.handleTokenRevoke)
 	mux.HandleFunc("GET /v1/events", s.handleEvents)
+	mux.HandleFunc("GET /v1/metrics", s.handleMetrics)
 	mux.HandleFunc("POST /v1/webhooks/github", s.handleGitHubWebhook)
 	mux.HandleFunc("POST /v1/tunnel/events", s.handleTunnelEvents)
 	// CP-2: Stripe webhook (own signature verify), subscription +
@@ -604,6 +606,59 @@ func (s *Server) handleAppEnvKeys(w http.ResponseWriter, r *http.Request) {
 	}
 	path := "/v1/apps/" + orgParam + "/" + r.PathValue("app") + "/env"
 	s.relayOrgRequest(w, r, acct.ID, orgParam, "GET", path, nil, "")
+}
+
+// handleAppBudget relays a per-app monthly cap set to the daemon's meter
+// endpoint. Only max_monthly_usd is forwarded — delta_usd stays a
+// daemon-local manual adjustment.
+func (s *Server) handleAppBudget(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	org := s.appOrg(w, acct, r.PathValue("org"))
+	if org == nil {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var req struct {
+		MaxMonthlyUSD float64 `json:"max_monthly_usd"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil || req.MaxMonthlyUSD <= 0 {
+		writeErr(w, http.StatusBadRequest, "max_monthly_usd must be a positive number")
+		return
+	}
+	out, _ := json.Marshal(map[string]any{
+		"org_id":          org.Name,
+		"app_name":        r.PathValue("app"),
+		"max_monthly_usd": req.MaxMonthlyUSD,
+	})
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "POST", "/v1/meter", out, "application/json")
+}
+
+// handleMetrics relays the daemon's Prometheus exposition verbatim.
+// Per-app series carry org_id/app labels; daemon-global counters are
+// node-scoped — the console filters client-side.
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	orgParam := r.URL.Query().Get("org_id")
+	if orgParam == "" {
+		writeErr(w, http.StatusBadRequest, "org_id required")
+		return
+	}
+	org := s.appOrg(w, acct, orgParam)
+	if org == nil {
+		return
+	}
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "GET",
+		"/metrics?org_id="+org.Name, nil, "")
 }
 
 // --- scoped API tokens (Settings & Secrets) -----------------------------
