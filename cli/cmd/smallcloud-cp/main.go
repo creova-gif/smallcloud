@@ -5,6 +5,7 @@
 //
 //	SMALLCLOUD_CP_ADDR        listen address (default 127.0.0.1:9100)
 //	SMALLCLOUD_CP_STATE       state file path (default ~/.smallcloud-cp/state.json)
+//	SMALLCLOUD_CP_STORE       state backend: json (default) | sqlite[:path]
 //	SMALLCLOUD_STRIPE_WEBHOOK_SECRET  whsec_ for /v1/webhooks/stripe
 //	STRIPE_SECRET_KEY / STRIPE_PRICE_ID   subscription checkout (POST /v1/billing/checkout)
 //	SMALLCLOUD_CP_PUBLIC_URL  base URL for checkout redirects (default http://addr)
@@ -48,7 +49,12 @@ func run() int {
 		statePath = filepath.Join(home, ".smallcloud-cp", "state.json")
 	}
 
-	srv := cp.NewServer(cp.NewStore(statePath))
+	store, err := cp.NewStoreFromEnv(statePath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "smallcloud-cp: %v\n", err)
+		return 1
+	}
+	srv := cp.NewServer(store)
 	if secret := strings.TrimSpace(os.Getenv("SMALLCLOUD_STRIPE_WEBHOOK_SECRET")); secret != "" {
 		srv.SetStripeSecret(secret)
 	}
@@ -101,6 +107,7 @@ func run() int {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		_ = httpSrv.Shutdown(ctx)
+		store.Close()
 		return 0
 	case err := <-serveErr:
 		if !errors.Is(err, http.ErrServerClosed) {

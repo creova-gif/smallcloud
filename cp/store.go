@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	_ "modernc.org/sqlite"
 )
 
 var (
@@ -87,12 +90,22 @@ func newID(prefix string) string {
 	return prefix + "_" + hex.EncodeToString(b)
 }
 
+// stateBackend is the durable-state seam (ADR-013). The Store keeps every
+// collection in memory — reads, auth, and the tunnel machinery never touch
+// the backend — and persists the whole snapshot on each mutation. JSON file
+// is the single-node default; SQLite (WAL) is the dogfooded step toward the
+// design doc's SQLite+Litestream preference, and a Postgres backend slots
+// into the same two-method interface when multi-writer scale demands it.
+type stateBackend interface {
+	Load() (*persisted, error)
+	Save(p *persisted) error
+}
+
 // Store is the CP's whole state for CP-0 — JSON-persisted like the
-// daemon's state.json (SQLite+Litestream per the design doc when the CP
-// grows real durability needs in CP-2).
+// daemon's state.json, pluggable via SMALLCLOUD_CP_STORE (ADR-013).
 type Store struct {
 	mu       sync.Mutex
-	path     string
+	backend  stateBackend
 	Accounts map[string]Account      `json:"accounts"`
 	Orgs     map[string]Org          `json:"orgs"`
 	Links    map[string]Link         `json:"links"`
@@ -128,8 +141,41 @@ type persisted struct {
 }
 
 func NewStore(path string) *Store {
+	return newStoreWithBackend(jsonFileBackend{path: path})
+}
+
+// NewStoreFromEnv resolves the backend from SMALLCLOUD_CP_STORE:
+//
+//	(unset)|json          → JSON file at statePath (default ~/.smallcloud-cp/state.json)
+//	sqlite                → SQLite at statePath with .json → .db suffix
+//	sqlite:<path>         → SQLite at <path> ('sqlite::memory:' for ephemeral)
+//
+// Anything else is an error — a typo must not silently downgrade durability.
+func NewStoreFromEnv(statePath string) (*Store, error) {
+	spec := strings.TrimSpace(os.Getenv("SMALLCLOUD_CP_STORE"))
+	if spec == "" || spec == "json" {
+		return NewStore(statePath), nil
+	}
+	if spec == "sqlite" {
+		spec = "sqlite:" + strings.TrimSuffix(statePath, ".json") + ".db"
+	}
+	if !strings.HasPrefix(spec, "sqlite:") {
+		return nil, fmt.Errorf("SMALLCLOUD_CP_STORE: unknown backend %q (want json|sqlite[:path])", spec)
+	}
+	dbPath := strings.TrimPrefix(spec, "sqlite:")
+	if dbPath == "" {
+		return nil, errors.New("SMALLCLOUD_CP_STORE=sqlite: requires a path")
+	}
+	b, err := openSQLiteBackend(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	return newStoreWithBackend(b), nil
+}
+
+func newStoreWithBackend(b stateBackend) *Store {
 	s := &Store{
-		path:       path,
+		backend:    b,
 		Accounts:   make(map[string]Account),
 		Orgs:       make(map[string]Org),
 		Links:      make(map[string]Link),
@@ -146,18 +192,11 @@ func NewStore(path string) *Store {
 	return s
 }
 
-// load restores durable state from path (no-op when unset or absent).
+// load restores durable state from the backend (fresh state on absence).
 func (s *Store) load() {
-	if s.path == "" {
+	p, err := s.backend.Load()
+	if err != nil || p == nil {
 		return
-	}
-	raw, err := os.ReadFile(s.path)
-	if err != nil {
-		return // fresh state
-	}
-	var p persisted
-	if json.Unmarshal(raw, &p) != nil {
-		return // corrupt state file — start clean rather than refuse
 	}
 	if p.Accounts != nil {
 		s.Accounts = p.Accounts
@@ -188,26 +227,170 @@ func (s *Store) load() {
 	}
 }
 
-// persistLocked writes the durable snapshot atomically. Caller holds s.mu.
+// persistLocked writes the durable snapshot. Caller holds s.mu. Unlike the
+// old silent-drop JSON path, backend failures are loud — a CP that can't
+// persist must not look healthy.
 func (s *Store) persistLocked() {
-	if s.path == "" {
-		return
-	}
-	raw, err := json.Marshal(persisted{
+	if err := s.backend.Save(&persisted{
 		Accounts: s.Accounts, Orgs: s.Orgs, Links: s.Links,
 		Daemons: s.Daemons, RepoIndex: s.repoIndex, Subs: s.subs,
 		Metering: s.metering, Buckets: s.buckets, Placements: s.placements,
-	})
-	if err != nil {
-		return
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "smallcloud-cp: state persist failed: %v\n", err)
 	}
-	_ = os.MkdirAll(filepath.Dir(s.path), 0o700)
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return
-	}
-	_ = os.Rename(tmp, s.path)
 }
+
+// --- backends ---------------------------------------------------------
+
+// jsonFileBackend is the original single-file snapshot store.
+type jsonFileBackend struct {
+	path string
+}
+
+func (b jsonFileBackend) Load() (*persisted, error) {
+	if b.path == "" {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(b.path)
+	if err != nil {
+		return nil, nil // fresh state (or unreadable — start clean)
+	}
+	var p persisted
+	if json.Unmarshal(raw, &p) != nil {
+		return nil, nil // corrupt state file — start clean rather than refuse
+	}
+	return &p, nil
+}
+
+// Save writes the durable snapshot atomically (tmp + rename).
+func (b jsonFileBackend) Save(p *persisted) error {
+	if b.path == "" {
+		return nil
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(b.path), 0o700); err != nil {
+		return err
+	}
+	tmp := b.path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, b.path)
+}
+
+// sqliteBackend persists each persisted-collection as a JSON blob under a
+// stable key in a single table — same snapshot semantics as the JSON file,
+// but in WAL-mode SQLite (dogfooding the design doc's preferred engine and
+// leaving the door open to Litestream replication and per-entity tables).
+type sqliteBackend struct {
+	db *sql.DB
+}
+
+func openSQLiteBackend(path string) (*sqliteBackend, error) {
+	dsn := path
+	if path == ":memory:" {
+		dsn = "file:smallcloud-cp-mem?mode=memory&cache=shared"
+	} else if !strings.HasPrefix(path, "file:") {
+		dsn = "file:" + path
+	}
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	dsn += sep + "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
+	}
+	// Single connection: writes are already serialized by Store.mu, and this
+	// keeps :memory: databases alive and SQLITE_BUSY impossible.
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS cp_state (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL
+	)`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("init sqlite %s: %w", path, err)
+	}
+	return &sqliteBackend{db: db}, nil
+}
+
+// sqliteKeys maps each persisted field to its row key, in write order.
+var sqliteKeys = []struct {
+	key string
+	get func(*persisted) any
+	set func(*persisted, []byte) error
+}{
+	{"accounts", func(p *persisted) any { return p.Accounts }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.Accounts) }},
+	{"orgs", func(p *persisted) any { return p.Orgs }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.Orgs) }},
+	{"links", func(p *persisted) any { return p.Links }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.Links) }},
+	{"daemons", func(p *persisted) any { return p.Daemons }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.Daemons) }},
+	{"repo_index", func(p *persisted) any { return p.RepoIndex }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.RepoIndex) }},
+	{"subs", func(p *persisted) any { return p.Subs }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.Subs) }},
+	{"metering", func(p *persisted) any { return p.Metering }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.Metering) }},
+	{"buckets", func(p *persisted) any { return p.Buckets }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.Buckets) }},
+	{"placements", func(p *persisted) any { return p.Placements }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.Placements) }},
+}
+
+func (b *sqliteBackend) Load() (*persisted, error) {
+	rows, err := b.db.Query(`SELECT key, value FROM cp_state`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	p := &persisted{}
+	for rows.Next() {
+		var key, val string
+		if err := rows.Scan(&key, &val); err != nil {
+			return nil, err
+		}
+		for _, col := range sqliteKeys {
+			if col.key != key {
+				continue
+			}
+			if err := col.set(p, []byte(val)); err != nil {
+				return nil, fmt.Errorf("decode %s: %w", key, err)
+			}
+		}
+	}
+	return p, rows.Err()
+}
+
+// Save upserts every collection in one transaction — a crash mid-write
+// leaves the previous snapshot intact.
+func (b *sqliteBackend) Save(p *persisted) error {
+	tx, err := b.db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, col := range sqliteKeys {
+		raw, err := json.Marshal(col.get(p))
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO cp_state (key, value) VALUES (?, ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value`, col.key, string(raw)); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// Close releases backend resources (SQLite handle); JSON is a no-op.
+func (s *Store) Close() {
+	if c, ok := s.backend.(interface{ Close() error }); ok {
+		_ = c.Close()
+	}
+}
+
+func (b *sqliteBackend) Close() error { return b.db.Close() }
+
+func (b jsonFileBackend) Close() error { return nil }
 
 func (s *Store) CreateAccount(email string) (Account, string) {
 	s.mu.Lock()

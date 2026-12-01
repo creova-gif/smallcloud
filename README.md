@@ -181,7 +181,7 @@ SMALLCLOUD_CP_URL=http://cp:9100 SMALLCLOUD_CP_TOKEN=sc_acct_... \
   smallcloud deploy --cloud ./my-app v1.0.0
 ```
 
-CP env vars: `SMALLCLOUD_CP_ADDR` (listen), `SMALLCLOUD_CP_STATE` (state.json path), `SMALLCLOUD_HOSTED_COMPUTE=true` (lifts the THREAT_MODEL §4.2 hosted-compute gate), `SMALLCLOUD_STRIPE_API_KEY` + `SMALLCLOUD_STRIPE_PRICE_ID` + `SMALLCLOUD_STRIPE_WEBHOOK_SECRET` + `SMALLCLOUD_CP_PUBLIC_URL` (billing), `SMALLCLOUD_TLS_CERT`/`SMALLCLOUD_TLS_KEY`. Full design: [docs/designs/hosted-control-plane.md](docs/designs/hosted-control-plane.md) and [ADR-010](docs/adr/010-hosted-control-plane.md).
+CP env vars: `SMALLCLOUD_CP_ADDR` (listen), `SMALLCLOUD_CP_STATE` (state file path), `SMALLCLOUD_CP_STORE` (`json` default, or `sqlite[:path]` for a WAL-mode SQLite backend — see [ADR-013](docs/adr/013-cp-state-backend.md)), `SMALLCLOUD_HOSTED_COMPUTE=true` (lifts the THREAT_MODEL §4.2 hosted-compute gate), `SMALLCLOUD_STRIPE_API_KEY` + `SMALLCLOUD_STRIPE_PRICE_ID` + `SMALLCLOUD_STRIPE_WEBHOOK_SECRET` + `SMALLCLOUD_CP_PUBLIC_URL` (billing), `SMALLCLOUD_TLS_CERT`/`SMALLCLOUD_TLS_KEY`. Full design: [docs/designs/hosted-control-plane.md](docs/designs/hosted-control-plane.md) and [ADR-010](docs/adr/010-hosted-control-plane.md).
 
 ## Environment Variables
 
