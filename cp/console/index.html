@@ -410,19 +410,21 @@ async function render(){
         const relTxt = rel ? `rel_${esc(String(rel).replace(/^rel_/,''))}` : '';
         const traffic = cw>0 ? ` · ${cw}% canary` : (rel ? ' · 100%' : '');
         const note = halted ? ' · cap reached' : (s.metering_stale ? ' · metering stale' : '');
+        const u=s.usage||{};
+        const errPct=(u.requests>0)?(100*u.errors/u.requests).toFixed(1)+'% err':'—';
         const cap=b.max_monthly_usd||0, cur=b.current_usd||0;
         const bp=cap>0?Math.min(100,Math.round(100*cur/cap)):0;
         appRows.push(`<tr style="cursor:pointer" onclick='openApp(${JSON.stringify(o.name)},${JSON.stringify(n)})'>
           <td><b>${esc(n)}</b>${p.visibility==='private'||s.visibility==='private'?' <span class="pill off" style="margin-left:4px">private</span>':''}<div class="meta mono">${esc(o.name)}${p.daemon_id?' · '+esc(p.daemon_id):''}</div></td>
           <td>${pill(status)}</td>
-          <td class="mono">${rel?relTxt+traffic+note:'no releases yet'}</td>
+          <td class="mono">${rel?relTxt+traffic+note:'no releases yet'}<div class="meta" style="font-size:11px;color:var(--ink-secondary)">${esc(errPct)}${u.requests?` · ${u.requests} req since boot`:''}</div></td>
           <td>${cap>0?`${bar(bp,bp>=100?'over':bp>=80?'warn':'')}<span class="mono" style="font-size:11px">${bp}%</span>`:'<span class="mono" style="color:var(--ink-secondary);font-size:11px">uncapped</span>'}</td>
           <td class="mono">${cap>0?`${usd(cur)} / ${usd(cap)}`:'—'}</td></tr>`);
       }
     }
     document.getElementById('apps-list').innerHTML = appRows.length
       ? `<div class="card"><table><tr><th>APP</th><th>STATUS</th><th>RELEASE / TRAFFIC</th><th>BUDGET (METERED)</th><th>SPEND</th></tr>${appRows.join('')}</table>
-        <div class="note">Budget column is a metered estimate · rows clickable · per-app error rates are not yet exported</div></div>`
+        <div class="note">Budget column is a metered estimate · error rate is 5xx/requests since daemon boot (access-log derived) · rows clickable</div></div>`
       : onboardHTML();
 
     // deployments page

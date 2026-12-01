@@ -62,6 +62,35 @@ func mustRead(t *testing.T, path string) []byte {
 	return b
 }
 
+func writeAccessLinesStatus(t *testing.T, dir, domain string, lines []int) {
+	t.Helper()
+	f, err := os.OpenFile(filepath.Join(dir, domain+".access.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatalf("open log: %v", err)
+	}
+	defer f.Close()
+	for _, st := range lines {
+		fmt.Fprintf(f, `{"size":10,"status":%d,"request":{"host":%q,"method":"GET","uri":"/"}}`, st, domain)
+		f.WriteString("\n")
+	}
+}
+
+func TestAccessLogCountsErrors(t *testing.T) {
+	dir := t.TempDir()
+	src := newAccessLogSource(dir)
+	writeAccessLinesStatus(t, dir, "crm.smallcloud.dev", []int{200, 200, 500, 502, 404, 429, 0})
+	_ = src.Sample(context.Background(), testRoutes()) // first sight → skip
+
+	writeAccessLinesStatus(t, dir, "crm.smallcloud.dev", []int{200, 500, 503, 400})
+	deltas := src.Sample(context.Background(), testRoutes())
+	if len(deltas) != 1 {
+		t.Fatalf("deltas: %+v", deltas)
+	}
+	if deltas[0].Requests != 4 || deltas[0].Errors != 2 {
+		t.Fatalf("expected 4 reqs / 2 errs (5xx only), got %+v", deltas[0])
+	}
+}
+
 func TestAccessLogTruncationResetsOffset(t *testing.T) {
 	dir := t.TempDir()
 	src := newAccessLogSource(dir)

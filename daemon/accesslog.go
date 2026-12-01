@@ -33,6 +33,7 @@ func newAccessLogSource(dir string) *accessLogSource {
 // caddyAccessEntry is the subset of Caddy's JSON access-log record used here.
 type caddyAccessEntry struct {
 	Size    int64 `json:"size"`
+	Status  int   `json:"status"`
 	Request struct {
 		Host string `json:"host"`
 	} `json:"request"`
@@ -118,6 +119,9 @@ func (s *accessLogSource) scanFile(path string, byDomain map[string]tenantRef, a
 				}
 				d.Requests++
 				d.BytesOut += rec.Size
+				if rec.Status >= 500 {
+					d.Errors++
+				}
 			}
 			off = lastNL
 			if off > st.Size() {

@@ -27,6 +27,7 @@ type UsageDelta struct {
 	AppName      string
 	Requests     int64
 	BytesOut     int64
+	Errors       int64 // 5xx responses observed in the sample window
 	RuntimeHours float64
 }
 
@@ -76,6 +77,7 @@ type meterLedger struct {
 	pending   float64
 	requests  int64
 	bytesOut  int64
+	errors    int64
 	lastFlush time.Time
 }
 
@@ -149,7 +151,7 @@ func (d *Daemon) meterTick(cfg MeteringConfig, now time.Time) {
 			usd := delta.RuntimeHours*cfg.RateUSDPerHour +
 				float64(delta.Requests)*cfg.RateUSDPerMReq/1e6 +
 				float64(delta.BytesOut)*cfg.RateUSDPerGB/(1<<30)
-			if usd == 0 && delta.Requests == 0 && delta.BytesOut == 0 {
+			if usd == 0 && delta.Requests == 0 && delta.BytesOut == 0 && delta.Errors == 0 {
 				continue
 			}
 			key := tenantKey(delta.OrgID, delta.AppName)
@@ -165,9 +167,10 @@ func (d *Daemon) meterTick(cfg MeteringConfig, now time.Time) {
 			l.pending += usd
 			l.requests += delta.Requests
 			l.bytesOut += delta.BytesOut
+			l.errors += delta.Errors
 			due := l.pending >= cfg.FlushThreshold || now.Sub(l.lastFlush) >= cfg.FlushAfter
 			pending := l.pending
-			reqs, bytes := l.requests, l.bytesOut
+			reqs, bytes, errs := l.requests, l.bytesOut, l.errors
 			if due {
 				l.pending = 0
 				l.lastFlush = now
@@ -183,7 +186,8 @@ func (d *Daemon) meterTick(cfg MeteringConfig, now time.Time) {
 						AppName: delta.AppName,
 						Detail: strconv.FormatFloat(pending, 'f', 4, 64) + " usd" +
 							" reqs=" + strconv.FormatInt(reqs, 10) +
-							" bytes=" + strconv.FormatInt(bytes, 10),
+							" bytes=" + strconv.FormatInt(bytes, 10) +
+							" errs=" + strconv.FormatInt(errs, 10),
 					})
 				}
 			}

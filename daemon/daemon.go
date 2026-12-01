@@ -66,6 +66,7 @@ type AppStatus struct {
 type AppUsage struct {
 	Requests int64 `json:"requests"`
 	BytesOut int64 `json:"bytes_out"`
+	Errors   int64 `json:"errors"` // 5xx responses since boot
 }
 
 type DaemonState struct {
@@ -238,10 +239,10 @@ func (d *Daemon) usageFor(orgID, appName string) *AppUsage {
 	d.meterMu.Lock()
 	defer d.meterMu.Unlock()
 	l, ok := d.meterLedger[tenantKey(orgID, appName)]
-	if !ok || (l.requests == 0 && l.bytesOut == 0) {
+	if !ok || (l.requests == 0 && l.bytesOut == 0 && l.errors == 0) {
 		return nil
 	}
-	return &AppUsage{Requests: l.requests, BytesOut: l.bytesOut}
+	return &AppUsage{Requests: l.requests, BytesOut: l.bytesOut, Errors: l.errors}
 }
 
 // replicas returns the litestream supervisor, or nil until SetStateDir runs.
