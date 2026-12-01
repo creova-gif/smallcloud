@@ -552,6 +552,110 @@ func TestAppRelays(t *testing.T) {
 	}
 }
 
+// Settings relays: env-key names and scoped-token CRUD. Token scope is
+// always forced to the resolved org — "*" admin escalation is impossible.
+func TestSettingsRelays(t *testing.T) {
+	store, h, _, token, org, reg := linkedFixture(t)
+	store.NoteSeen(reg.Daemon.ID)
+	daemonID := reg.Daemon.ID
+	req := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		r := httptest.NewRequest(method, path, rdr)
+		r.Header.Set("Authorization", "Bearer "+token)
+		if body != nil {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+
+	// Env keys: path-scoped relay, verbatim names-only body.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "GET" || task.Path != "/v1/apps/acme/demo/env" {
+			t.Errorf("bad env task: %s %s", task.Method, task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"env_keys":["DATABASE_URL","API_KEY"]}`)})
+	}()
+	rec := req("GET", "/v1/apps/acme/demo/env", nil)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("DATABASE_URL")) {
+		t.Fatalf("env keys: %d %s", rec.Code, rec.Body)
+	}
+
+	// Token list: org_scope filter injected, admin "*" tokens excluded
+	// daemon-side.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Path != "/v1/tokens?org_scope=acme" {
+			t.Errorf("bad tokens task: %s", task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"tokens":[{"id":"tok_1","org_scope":"acme"}]}`)})
+	}()
+	rec = req("GET", "/v1/tokens?org_id="+org.ID, nil)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("tok_1")) {
+		t.Fatalf("tokens list: %d %s", rec.Code, rec.Body)
+	}
+
+	// Token mint: org_id resolves to the org name; org_scope is forced —
+	// a client-supplied "*" must not survive.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "PUT" || task.Path != "/v1/tokens" {
+			t.Errorf("bad mint task: %s %s", task.Method, task.Path)
+		}
+		var m map[string]any
+		_ = json.Unmarshal(task.Body, &m)
+		if m["org_scope"] != "acme" {
+			t.Errorf("scope not forced to org: %v", m["org_scope"])
+		}
+		if _, has := m["org_id"]; has {
+			t.Errorf("org_id leaked into daemon body: %s", task.Body)
+		}
+		if m["app_scope"] != "demo" {
+			t.Errorf("app_scope not preserved: %v", m)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"token":"sc_once","record":{"id":"tok_9"}}`)})
+	}()
+	rec = req("PUT", "/v1/tokens", map[string]any{
+		"org_id": org.ID, "label": "ci", "app_scope": "demo",
+		"org_scope": "*", // escalation attempt — must be overwritten
+	})
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("sc_once")) {
+		t.Fatalf("token mint: %d %s", rec.Code, rec.Body)
+	}
+
+	// Token revoke: org_scope proof appended so the daemon refuses
+	// cross-org revocation.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "DELETE" ||
+			!strings.HasPrefix(task.Path, "/v1/tokens?id=tok_9") ||
+			!strings.Contains(task.Path, "org_scope=acme") {
+			t.Errorf("bad revoke task: %s %s", task.Method, task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"revoked":"tok_9"}`)})
+	}()
+	rec = req("DELETE", "/v1/tokens?id=tok_9&org_id="+org.ID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("token revoke: %d %s", rec.Code, rec.Body)
+	}
+
+	// Missing org_id → 400 before any tunnel traffic.
+	rec = req("GET", "/v1/tokens", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("tokens no org: %d", rec.Code)
+	}
+}
+
 func answerTaskInner(t *testing.T, store *Store, daemonID string) TunnelTask {
 	t.Helper()
 	for i := 0; i < 200; i++ {

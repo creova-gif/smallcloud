@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 )
 
@@ -88,6 +89,32 @@ func (d *Daemon) handleGate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleAppEnv lists an app's env var names — values never leave the
+// daemon (they may be sealed at rest and are injected into containers).
+func (d *Daemon) handleAppEnv(w http.ResponseWriter, r *http.Request) {
+	orgID, appName := r.PathValue("org"), r.PathValue("app")
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		writeHTTPError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	key := tenantKey(orgID, appName)
+	d.metaMu.RLock()
+	meta, ok := d.appMeta[key]
+	d.metaMu.RUnlock()
+	if !ok {
+		writeHTTPError(w, http.StatusNotFound, "app not found")
+		return
+	}
+	names := make([]string, 0, len(meta.Env))
+	for k := range meta.Env {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	writeHTTPJSON(w, http.StatusOK, map[string]any{
+		"org_id": orgID, "app_name": appName, "env_keys": names,
+	})
 }
 
 func (d *Daemon) handleSetVisibility(w http.ResponseWriter, r *http.Request) {

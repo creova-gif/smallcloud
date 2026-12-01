@@ -112,6 +112,31 @@ td{padding:9px 10px;border-bottom:1px solid var(--cloud)}
 .relrow:last-child{border-bottom:0}
 .mono-s{font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--sage)}
 .tokenbox{background:var(--forest);color:var(--mint);border-radius:10px;padding:12px 14px;font-family:"JetBrains Mono",monospace;font-size:11.5px;word-break:break-all;margin-top:10px}
+/* ---------- onboarding / settings / modal ---------- */
+.hero{background:#fff;border:1px solid var(--mist);border-radius:14px;padding:34px 36px;margin-bottom:16px}
+.hero .mark{width:44px;height:44px;border-radius:12px;background:var(--mint-deep);display:grid;place-items:center;font-size:20px;color:#fff;margin-bottom:14px}
+.steps3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:18px}
+.stepcard{border:1px solid var(--mist);border-radius:12px;padding:16px;background:var(--cloud)}
+.stepcard .n{width:22px;height:22px;border-radius:50%;background:var(--evergreen);color:#fff;font-size:11px;font-weight:700;display:grid;place-items:center;margin-bottom:10px}
+.stepcard h4{font-family:"Space Grotesk",sans-serif;font-size:14px;margin-bottom:4px}
+.stepcard p{font-size:12px;color:var(--ink-secondary);line-height:1.5;margin-bottom:10px}
+.stepcard code{display:block;background:var(--forest);color:var(--mint);border-radius:8px;padding:8px 10px;font-family:"JetBrains Mono",monospace;font-size:11px}
+.checklist{display:flex;gap:18px;flex-wrap:wrap;align-items:center;background:#fff;border:1px solid var(--mist);border-radius:12px;padding:14px 18px;margin-bottom:14px;font-size:12.5px}
+.checklist .ck{display:flex;align-items:center;gap:6px}
+.checklist .ck.done{color:var(--mint-deep)}
+.checklist .ck.todo{color:var(--sage)}
+.chip{display:inline-block;background:var(--cloud);border:1px solid var(--mist);border-radius:6px;padding:3px 9px;font-family:"JetBrains Mono",monospace;font-size:11px;margin:2px 4px 2px 0}
+.setcard{background:#fff;border:1px solid var(--mist);border-radius:12px;padding:18px 20px;margin-bottom:14px}
+.setcard h3{font-family:"Space Grotesk",sans-serif;font-size:15px;margin-bottom:4px}
+.setcard .sub2{font-size:12px;color:var(--ink-secondary);margin-bottom:14px}
+.tokrow{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--cloud);font-size:12.5px}
+.tokrow:last-of-type{border-bottom:0}
+#modal .overlay{position:fixed;inset:0;background:rgba(18,37,31,.45);display:flex;align-items:center;justify-content:center;z-index:50}
+#modal .dlg{background:#fff;border-radius:14px;padding:26px 28px;width:520px;max-width:92vw}
+#modal .dlg h3{font-family:"Space Grotesk",sans-serif;font-size:17px;margin-bottom:6px}
+#modal .dlg p{font-size:12.5px;color:var(--ink-secondary);line-height:1.6;margin-bottom:12px}
+#modal .dlg ul{font-size:12.5px;color:var(--ink-secondary);margin:0 0 14px 18px;line-height:1.7}
+#modal .dlg input{width:100%;padding:9px 12px;border:1px solid var(--mist);border-radius:8px;font-family:"JetBrains Mono",monospace;font-size:13px;margin:6px 0 14px}
 .approw{cursor:pointer}.approw:hover{border-color:var(--sage)}
 input[type=range]{width:130px;accent-color:var(--mint-deep)}
 @media (max-width:860px){aside{width:64px;padding:14px 6px}nav a,.brand,.foot{font-size:0;padding:10px}.brand .mark{font-size:12px}.approw{grid-template-columns:1fr}.search{display:none}.detail-grid{grid-template-columns:1fr}}
@@ -134,6 +159,7 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
     <a href="#" data-p="deploy" onclick="show('deploy');return false">Deployments</a>
     <a href="#" data-p="infra" onclick="show('infra');return false">Nodes</a>
     <a href="#" data-p="budget" onclick="show('budget');return false">Budget <span class="badge" id="budget-badge" style="display:none"></span></a>
+    <a href="#" data-p="settings" onclick="show('settings');return false">Settings</a>
   </nav>
   <div class="foot"><span class="dot" id="daemon-dot"></span><span id="daemon-state">daemon…</span><br>
     <a href="#" onclick="logout();return false">sign out</a></div>
@@ -177,7 +203,13 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
   </div>
 
   <div class="page" id="p-app"><div id="app-detail"></div></div>
+
+  <div class="page" id="p-settings">
+    <h1 class="title">Settings</h1><div class="sub" id="set-sub"></div>
+    <div id="set-list"></div>
+  </div>
 </main>
+<div id="modal"></div>
 </div>
 <script>
 const T = { get(){ return localStorage.getItem('sc_token')||'' } };
@@ -197,7 +229,9 @@ function show(p){
   document.querySelectorAll('.page').forEach(e=>e.classList.remove('active'));
   document.querySelectorAll('nav a').forEach(e=>e.classList.toggle('active', e.dataset.p===p));
   document.getElementById('p-'+p).classList.add('active');
-  document.getElementById('crumb').textContent = document.querySelector('nav a.active').textContent.trim().replace(/\s+\d+$/,'');
+  const navHit=document.querySelector('nav a.active');
+  document.getElementById('crumb').textContent = navHit?navHit.textContent.trim().replace(/\s+\d+$/,''):p;
+  if(p==='settings') loadSettings();
 }
 async function subscribe(org){
   const r = await fetch('/v1/billing/checkout',{method:'POST',
@@ -253,7 +287,7 @@ async function render(){
         <div class="meta mono">${esc(a.org)} · ${esc(a.daemon_id||'')}</div></div>
         <div class="spend"><b>${usd(spendA)}</b> metered${bar(Math.min(100,spendA*3))}</div>
         <div class="rel mono">${esc(a.release_id||'—')}</div></div>`;
-    }).join('') || '<div class="empty">No applications yet — <code>smallcloud init --template go</code> then <code>smallcloud deploy</code> to ship one.</div>';
+    }).join('') || onboardHTML();
 
     // budget protection + events
     let sub=null; try{ if(ORGS[0]) sub=(await api('/v1/subscription?org_id='+encodeURIComponent(ORGS[0].name))).subscription; }catch(e){}
@@ -278,7 +312,7 @@ async function render(){
         <div class="meta mono">${esc(a.org)} · ${esc(a.daemon_id||'')} · ${esc(a.release_id||'')}</div></div>
         <div class="spend"><b>${usd(spendA)}</b> metered${bar(Math.min(100,spendA*3))}</div>
         <div class="rel mono">${esc((a.deployed_at||'').slice(0,10)||'')}</div></div>`;
-    }).join('') || '<div class="empty">No applications yet.</div>';
+    }).join('') || onboardHTML();
 
     // deployments page
     document.getElementById('dp-list').innerHTML = ORGS.map(o=>{
@@ -361,10 +395,6 @@ async function revokeShare(){
   const tok=prompt('Paste the sc_share_* token to revoke (shown once at mint time):');
   if(!tok)return;
   if(await appApi('DELETE','/shares',{token:tok})){ MINTED=''; renderAppDetail(); }
-}
-async function delApp(){
-  if(!confirm('Delete '+CUR.app+'? This stops its containers and removes the route.'))return;
-  if(await appApi('DELETE','')){ CUR=null; show('apps'); render(); }
 }
 function kv(k,v){ return `<div class="kv"><span>${esc(k)}</span><b>${v}</b></div>`; }
 function relRow(rec,activeId){
@@ -492,6 +522,108 @@ function renderAppDetail(){
       <button class="btn danger sm" style="margin-top:12px" onclick="delApp()">Delete application</button>
      </div></div></div>`;
   }
+}
+// ---------- onboarding (Paper XK-0 / 1NC-0) ----------
+function onboardHTML(){
+  const dismissed=localStorage.getItem('sc_onboard_dismissed')==='1';
+  const steps=[
+    ['Account created','sc_acct_* token — you are signed in.','done'],
+    ['CLI signed in','smallcloud login links your machine to this org.','todo'],
+    ['Repo initialized','sc init scaffolds smallcloud.toml + source.','todo'],
+    ['First deploy live','Build, health check, live traffic — canary optional.','todo']];
+  steps[3][2]=APPS.length>0?'done':'todo';
+  return `<div class="hero"><div class="mark">◩</div>
+   <h1 class="title" style="font-size:22px">Welcome to SmallCloud</h1>
+   <div class="sub" style="margin-bottom:0">Your control plane is running. Deploy your first app — three commands from a repo with a Dockerfile.</div>
+   <div class="steps3">
+    <div class="stepcard"><div class="n">1</div><h4>Init in your repo</h4><p>Any app with a Dockerfile — or let init generate one from a template.</p><code>$ smallcloud init --template go</code></div>
+    <div class="stepcard"><div class="n">2</div><h4>Deploy</h4><p>Build, health check, live traffic. Canary optional.</p><code>$ smallcloud deploy</code></div>
+    <div class="stepcard"><div class="n">3</div><h4>Set a budget cap</h4><p>Pick a monthly cap — traffic halts if metered spend reaches it.</p><code>$ smallcloud budget set my-app 10</code></div>
+   </div>
+   <div style="margin-top:16px;font-size:12px;color:var(--ink-secondary)">Deploy from a Git repo with <code>smallcloud deploy --git</code>, or read the quickstart in the README.</div></div>
+  ${!dismissed?`<div class="checklist"><b>Getting started</b>
+    ${steps.map(s=>`<span class="ck ${s[2]==='done'?'done':'todo'}">${s[2]==='done'?'✓':'○'} ${s[0]}</span>`).join('')}
+    <span style="flex:1"></span>
+    <a href="#" onclick="localStorage.setItem('sc_onboard_dismissed','1');render();return false" style="color:var(--sage);font-size:12px">dismiss</a></div>`:''}`;
+}
+
+// ---------- settings & secrets (Paper XJ-0) ----------
+async function loadSettings(){
+  const el=document.getElementById('set-list'); if(!el)return;
+  document.getElementById('set-sub').textContent=ORGS.map(o=>o.name).join(' · ')||'';
+  let html='';
+  for(const o of ORGS){
+    let toks=[],sub=null;
+    try{toks=(await api('/v1/tokens?org_id='+encodeURIComponent(o.name))).tokens||[];}catch(e){}
+    try{sub=(await api('/v1/subscription?org_id='+encodeURIComponent(o.name))).subscription;}catch(e){}
+    const liveToks=toks.filter(t=>!t.revoked);
+    let envHTML='';
+    for(const a of APPS.filter(x=>x.org===o.name)){
+      try{
+        const e=await api('/v1/apps/'+encodeURIComponent(o.name)+'/'+encodeURIComponent(a.app_name)+'/env');
+        envHTML+=`<div style="margin-top:8px"><b class="mono-s">${esc(a.app_name)}</b> ${((e.env_keys||[]).map(k=>`<span class="chip">${esc(k)}</span>`).join(''))||'<span class="mono-s">no env vars</span>'}</div>`;
+      }catch(e){ envHTML+=`<div class="mono-s" style="margin-top:6px">${esc(a.app_name)} — env unavailable</div>`; }
+    }
+    html+=`<div class="setcard"><h3>${esc(o.name)}</h3>
+     <div class="sub2">organization settings · budget cap · API tokens · app secrets</div>
+     <div class="kv"><span>Organization budget cap</span><b>${sub&&sub.quota_usd?usd(sub.quota_usd)+'/mo':'default '+usd(150)+'/mo'}</b></div>
+     <div class="kv"><span>Subscription</span><b>${pill(sub?sub.status:'none')}</b></div>
+     <div style="margin-top:14px;border-top:1px solid var(--cloud);padding-top:12px">
+      <div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:12px;letter-spacing:.06em;color:var(--ink-secondary)">API TOKENS</b>
+       <button class="btn ghost sm" onclick="mintToken('${esc(o.name)}')">+ Create token</button></div>
+      <div id="tok-out-${esc(o.name)}"></div>
+      ${liveToks.length?liveToks.map(t=>`<div class="tokrow"><div><b>${esc(t.label||t.id)}</b> <span class="pill off">${esc(t.app_scope||'org-wide')}</span><div class="mono-s">created ${esc((t.created_at||'').slice(0,10))} · ${esc(t.id)}</div></div>
+        <button class="btn ghost sm" onclick="revokeToken('${esc(o.name)}','${esc(t.id)}')">Revoke</button></div>`).join('')
+        :'<div class="mono-s" style="padding:8px 0">No tokens yet — mint one for CI or agents.</div>'}
+      <div class="mono-s" style="margin-top:8px">Tokens are shown once at creation; only name, scope and created date persist.</div>
+     </div>
+     <div style="margin-top:14px;border-top:1px solid var(--cloud);padding-top:12px">
+      <b style="font-size:12px;letter-spacing:.06em;color:var(--ink-secondary)">SECRETS — ENV VARS</b>
+      <div class="mono-s" style="margin:6px 0 4px">Values are masked by design — set them in smallcloud.toml and redeploy; sealed at rest on the node when SMALLCLOUD_STATE_KEY is configured.</div>
+      ${envHTML||'<div class="mono-s">No applications in this org.</div>'}
+     </div></div>`;
+  }
+  el.innerHTML=html||'<div class="empty">No organizations.</div>';
+}
+async function mintToken(org){
+  const label=prompt('Token label (e.g. ci-deploy):'); if(!label)return;
+  const appScope=prompt('App scope (optional — blank = whole org):')||'';
+  const body={org_id:org,label}; if(appScope)body.app_scope=appScope;
+  const r=await fetch('/v1/tokens',{method:'PUT',headers:{Authorization:'Bearer '+T.get(),'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if(r.status===401){logout();return}
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok){alert('Mint failed: '+JSON.stringify(j));return}
+  const out=document.getElementById('tok-out-'+org);
+  if(out)out.innerHTML=`<div class="tokenbox">${esc(j.token)}<div style="color:var(--sage);font-family:Inter,sans-serif;font-size:11px;margin-top:6px">Shown once — store it now.</div></div>`;
+  loadSettings();
+}
+async function revokeToken(org,id){
+  if(!confirm('Revoke token '+id+'?'))return;
+  await fetch('/v1/tokens?id='+encodeURIComponent(id)+'&org_id='+encodeURIComponent(org),{method:'DELETE',headers:{Authorization:'Bearer '+T.get()}});
+  loadSettings();
+}
+
+// ---------- offboarding — type-to-confirm delete (Paper 1ND-0) ----------
+function delApp(){
+  const app=CUR.app;
+  document.getElementById('modal').innerHTML=`<div class="overlay" onclick="if(event.target===this)closeModal()">
+   <div class="dlg"><h3>Delete ${esc(app)}</h3>
+    <p>This stops metering immediately and removes the route at the edge.</p>
+    <ul><li>Running containers are stopped</li><li>The Caddy route is removed</li><li>Release history and snapshots are removed</li><li>Metered spend for the period is retained</li></ul>
+    <div class="mono-s">Type <b>${esc(app)}</b> to confirm</div>
+    <input id="del-confirm" placeholder="${esc(app)}" autocomplete="off"
+     oninput="document.getElementById('del-go').disabled=this.value!==${JSON.stringify(app)}">
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+     <button class="btn ghost sm" onclick="closeModal()">Cancel</button>
+     <button class="btn danger sm" id="del-go" disabled onclick="confirmDelete()">Delete application</button></div>
+    <div class="mono-s" style="margin-top:8px">Button stays disabled until the name matches exactly.</div></div></div>`;
+  setTimeout(()=>{const i=document.getElementById('del-confirm');if(i)i.focus()},50);
+}
+function closeModal(){ document.getElementById('modal').innerHTML=''; }
+function confirmDelete(){
+  const v=document.getElementById('del-confirm').value;
+  if(!CUR||v!==CUR.app)return;
+  appApi('DELETE','').then(ok=>{ if(ok!==null){ closeModal(); CUR=null; show('apps'); render(); }});
 }
 async function boot(){
   if(!T.get()) return;

@@ -1824,6 +1824,12 @@ paths:
       operationId: listTokens
       security:
         - BearerAuth: []
+      parameters:
+        - name: org_scope
+          in: query
+          required: false
+          description: When set, only tokens scoped to this org are returned (admin `*` tokens excluded).
+          schema: {type: string}
       responses:
         "200":
           description: Token records (secrets are never returned)
@@ -1882,6 +1888,11 @@ paths:
           required: true
           schema:
             type: string
+        - name: org_scope
+          in: query
+          required: false
+          description: When set, the token must belong to this org scope or the revoke is refused (404).
+          schema: {type: string}
       responses:
         "200":
           description: Token revoked
@@ -2202,6 +2213,35 @@ paths:
       responses:
         '204':
           description: Token revoked
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/apps/{org}/{app}/env:
+    get:
+      summary: List an app's env var names
+      description: >-
+        Returns env var *names* only — values never leave the daemon
+        (they may be sealed at rest and are injected into containers at
+        start). Set values via `smallcloud.toml` env and redeploy.
+      parameters:
+        - $ref: '#/components/parameters/Org'
+        - $ref: '#/components/parameters/App'
+      responses:
+        '200':
+          description: Env var names for the app
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  org_id: {type: string}
+                  app_name: {type: string}
+                  env_keys:
+                    type: array
+                    items: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':

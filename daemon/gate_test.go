@@ -153,3 +153,87 @@ func TestPrivateRouteEmitsForwardAuth(t *testing.T) {
 		t.Fatal("public route got forward_auth")
 	}
 }
+
+func TestAppEnvKeysNamesOnly(t *testing.T) {
+	d, _ := gateDaemon(t, "")
+	d.metaMu.Lock()
+	m := d.appMeta["acme/demo"]
+	m.Env = map[string]string{"DATABASE_URL": "s3cr3t-value", "API_KEY": "topsecret"}
+	d.appMeta["acme/demo"] = m
+	d.metaMu.Unlock()
+
+	req := httptest.NewRequest("GET", "/v1/apps/acme/demo/env", nil)
+	req.SetPathValue("org", "acme")
+	req.SetPathValue("app", "demo")
+	rec := httptest.NewRecorder()
+	d.handleAppEnv(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("env keys: %d", rec.Code)
+	}
+	var res struct {
+		EnvKeys []string `json:"env_keys"`
+	}
+	json.NewDecoder(rec.Body).Decode(&res)
+	if len(res.EnvKeys) != 2 || res.EnvKeys[0] != "API_KEY" || res.EnvKeys[1] != "DATABASE_URL" {
+		t.Fatalf("env keys: %v", res.EnvKeys)
+	}
+	if strings.Contains(rec.Body.String(), "s3cr3t") || strings.Contains(rec.Body.String(), "topsecret") {
+		t.Fatal("env values leaked in names-only response")
+	}
+}
+
+func TestAppEnvKeysUnknownApp(t *testing.T) {
+	d, _ := gateDaemon(t, "")
+	req := httptest.NewRequest("GET", "/v1/apps/acme/ghost/env", nil)
+	req.SetPathValue("org", "acme")
+	req.SetPathValue("app", "ghost")
+	rec := httptest.NewRecorder()
+	d.handleAppEnv(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown app: %d", rec.Code)
+	}
+}
+
+func TestTokenOrgScopeFilterAndRevoke(t *testing.T) {
+	d := NewDaemon(t.TempDir()+"/cg", t.TempDir()+"/rep")
+	recA, _, err := d.MintToken("ci", "acme", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recB, _, err := d.MintToken("ci", "beta", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = d.MintToken("root", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// org_scope filter returns only that org's tokens — never "*" admin.
+	req := httptest.NewRequest("GET", "/v1/tokens?org_scope=acme", nil)
+	rec := httptest.NewRecorder()
+	d.handleListTokens(rec, req)
+	var list struct {
+		Tokens []TokenRecord `json:"tokens"`
+	}
+	json.NewDecoder(rec.Body).Decode(&list)
+	if len(list.Tokens) != 1 || list.Tokens[0].ID != recA.ID {
+		t.Fatalf("scope filter: %+v", list.Tokens)
+	}
+
+	// Revoking another org's token with a scope claim → 404.
+	req = httptest.NewRequest("DELETE", "/v1/tokens?id="+recB.ID+"&org_scope=acme", nil)
+	rec = httptest.NewRecorder()
+	d.handleDeleteToken(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("cross-org revoke: %d", rec.Code)
+	}
+
+	// Owning org can revoke.
+	req = httptest.NewRequest("DELETE", "/v1/tokens?id="+recB.ID+"&org_scope=beta", nil)
+	rec = httptest.NewRecorder()
+	d.handleDeleteToken(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("own-org revoke: %d %s", rec.Code, rec.Body)
+	}
+}

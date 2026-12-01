@@ -92,6 +92,7 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 	mux.HandleFunc("DELETE /v1/preview", d.handlePreviewDelete)
 	mux.HandleFunc("GET /v1/previews", d.handlePreviewList)
 	mux.HandleFunc("PUT /v1/apps/{org}/{app}/source", d.handleUploadSource)
+	mux.HandleFunc("GET /v1/apps/{org}/{app}/env", d.handleAppEnv)
 	mux.HandleFunc("PUT /v1/apps/{org}/{app}/visibility", d.handleSetVisibility)
 	mux.HandleFunc("POST /v1/apps/{org}/{app}/shares", d.handleMintShare)
 	mux.HandleFunc("DELETE /v1/apps/{org}/{app}/shares", d.handleRevokeShare)
@@ -502,11 +503,37 @@ func (d *Daemon) handlePutToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleListTokens(w http.ResponseWriter, r *http.Request) {
-	writeHTTPJSON(w, http.StatusOK, map[string]any{"tokens": d.ListTokens()})
+	tokens := d.ListTokens()
+	if scope := r.URL.Query().Get("org_scope"); scope != "" {
+		filtered := tokens[:0]
+		for _, t := range tokens {
+			if t.OrgScope == scope {
+				filtered = append(filtered, t)
+			}
+		}
+		tokens = filtered
+	}
+	writeHTTPJSON(w, http.StatusOK, map[string]any{"tokens": tokens})
 }
 
 func (d *Daemon) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
-	id := r.URL.Query().Get("id")
+	q := r.URL.Query()
+	id := q.Get("id")
+	// org_scope lets a relayed (non-admin) caller prove ownership: the
+	// record must belong to that org or the revoke is refused.
+	if scope := q.Get("org_scope"); scope != "" {
+		owned := false
+		for _, t := range d.ListTokens() {
+			if t.ID == id && t.OrgScope == scope {
+				owned = true
+				break
+			}
+		}
+		if !owned {
+			writeHTTPErrorCode(w, http.StatusNotFound, "NOT_FOUND", "token not found for org")
+			return
+		}
+	}
 	if err := d.RevokeToken(id); err != nil {
 		if errors.Is(err, ErrTokenNotFound) {
 			writeHTTPErrorCode(w, http.StatusNotFound, "NOT_FOUND", err.Error())

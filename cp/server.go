@@ -73,6 +73,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/apps/{org}/{app}/visibility", s.handleAppVisibility)
 	mux.HandleFunc("POST /v1/apps/{org}/{app}/shares", s.handleAppShareMint)
 	mux.HandleFunc("DELETE /v1/apps/{org}/{app}/shares", s.handleAppShareRevoke)
+	mux.HandleFunc("GET /v1/apps/{org}/{app}/env", s.handleAppEnvKeys)
+	mux.HandleFunc("GET /v1/tokens", s.handleTokensList)
+	mux.HandleFunc("PUT /v1/tokens", s.handleTokenMint)
+	mux.HandleFunc("DELETE /v1/tokens", s.handleTokenRevoke)
 	mux.HandleFunc("GET /v1/events", s.handleEvents)
 	mux.HandleFunc("POST /v1/webhooks/github", s.handleGitHubWebhook)
 	mux.HandleFunc("POST /v1/tunnel/events", s.handleTunnelEvents)
@@ -585,6 +589,103 @@ func (s *Server) relayAppShare(w http.ResponseWriter, r *http.Request, method st
 	}
 	path := "/v1/apps/" + orgParam + "/" + r.PathValue("app") + "/shares"
 	s.relayOrgRequest(w, r, acct.ID, orgParam, method, path, body, "application/json")
+}
+
+// handleAppEnvKeys relays the env-var *names* listing — the daemon never
+// returns values, so this is safe to expose through the console.
+func (s *Server) handleAppEnvKeys(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	orgParam := r.PathValue("org")
+	if s.appOrg(w, acct, orgParam) == nil {
+		return
+	}
+	path := "/v1/apps/" + orgParam + "/" + r.PathValue("app") + "/env"
+	s.relayOrgRequest(w, r, acct.ID, orgParam, "GET", path, nil, "")
+}
+
+// --- scoped API tokens (Settings & Secrets) -----------------------------
+//
+// Tokens are daemon-global records with an org_scope; the CP scopes every
+// call to the caller's org so a customer can only ever see or mint tokens
+// for their own org — never the daemon's "*" admin credential.
+
+func (s *Server) tokenOrg(w http.ResponseWriter, r *http.Request) (*Account, *Org) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return nil, nil
+	}
+	orgParam := r.URL.Query().Get("org_id")
+	if orgParam == "" {
+		writeErr(w, http.StatusBadRequest, "org_id required")
+		return nil, nil
+	}
+	return acct, s.appOrg(w, acct, orgParam)
+}
+
+func (s *Server) handleTokensList(w http.ResponseWriter, r *http.Request) {
+	acct, org := s.tokenOrg(w, r)
+	if org == nil {
+		return
+	}
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "GET",
+		"/v1/tokens?org_scope="+org.Name, nil, "")
+}
+
+func (s *Server) handleTokenMint(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var req map[string]any
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid token body")
+			return
+		}
+	}
+	if req == nil {
+		req = map[string]any{}
+	}
+	orgParam, _ := req["org_id"].(string)
+	if q := r.URL.Query().Get("org_id"); orgParam == "" {
+		orgParam = q
+	}
+	if orgParam == "" {
+		writeErr(w, http.StatusBadRequest, "org_id required")
+		return
+	}
+	org := s.appOrg(w, acct, orgParam)
+	if org == nil {
+		return
+	}
+	// Scope is always forced to the resolved org — customers cannot mint
+	// "*" admin tokens through the control plane.
+	delete(req, "org_id")
+	req["org_scope"] = org.Name
+	out, _ := json.Marshal(req)
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "PUT", "/v1/tokens", out, "application/json")
+}
+
+func (s *Server) handleTokenRevoke(w http.ResponseWriter, r *http.Request) {
+	acct, org := s.tokenOrg(w, r)
+	if org == nil {
+		return
+	}
+	id := r.URL.Query().Get("id")
+	if id == "" {
+		writeErr(w, http.StatusBadRequest, "id required")
+		return
+	}
+	path := "/v1/tokens?id=" + id + "&org_scope=" + org.Name
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "DELETE", path, nil, "")
 }
 
 // canonicalizeOrgRef rewrites an id-form org reference to the canonical
