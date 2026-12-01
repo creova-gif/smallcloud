@@ -314,7 +314,57 @@ hard_stop = true
 	}
 	step("signed push webhook -> CP -> tunnel -> daemon = deploy:true")
 
-	// 8. MCP endpoint answers initialize over the daemon listener.
+	// 8. Alert rule + notification channel relayed CP -> daemon. The
+	// channel secret must never come back on GET.
+	alertBody, _ := json.Marshal(map[string]any{
+		"org_id": orgID, "app_name": "e2eapp",
+		"metric": "budget_spend_usd", "op": "gte", "threshold": 999.0,
+		"severity": "info", "enabled": true,
+	})
+	code, body = req("POST", cpURL+"/v1/alerts", acctToken, alertBody)
+	if code != 200 {
+		fatalf("alert rule create: %d %s", code, body)
+	}
+	code, body = req("GET", cpURL+"/v1/alerts?org_id="+orgID, acctToken, nil)
+	if code != 200 || !bytes.Contains(body, []byte("budget_spend_usd")) {
+		fatalf("alert rule list: %d %s", code, body)
+	}
+	step("alert rule created and listed via CP relay")
+
+	chanBody, _ := json.Marshal(map[string]string{
+		"org_id": orgID, "url": "https://example.com/sc-hook", "secret": "e2e-channel-secret",
+	})
+	code, body = req("PUT", cpURL+"/v1/alert-channels", acctToken, chanBody)
+	if code != 200 {
+		fatalf("alert channel set: %d %s", code, body)
+	}
+	code, body = req("GET", cpURL+"/v1/alert-channels?org_id="+orgID, acctToken, nil)
+	if code != 200 {
+		fatalf("alert channel get: %d %s", code, body)
+	}
+	if bytes.Contains(body, []byte("e2e-channel-secret")) {
+		fatalf("alert channel GET leaked the signing secret: %s", body)
+	}
+	step("alert channel set; GET never returns the secret")
+
+	// 9. Preview lifecycle: create from the parent's staged source, list,
+	// delete — all through the CP app-scoped relays.
+	prevBody, _ := json.Marshal(map[string]any{"preview_id": "e2e1", "ttl_seconds": 600})
+	code, body = req("POST", cpURL+"/v1/apps/"+orgID+"/e2eapp/previews", acctToken, prevBody)
+	if code != 200 {
+		fatalf("preview create: %d %s", code, body)
+	}
+	code, body = req("GET", cpURL+"/v1/apps/"+orgID+"/e2eapp/previews", acctToken, nil)
+	if code != 200 || !bytes.Contains(body, []byte("e2eapp-pe2e1")) {
+		fatalf("preview list: %d %s", code, body)
+	}
+	code, body = req("DELETE", cpURL+"/v1/apps/"+orgID+"/e2eapp/previews?preview_id=e2e1", acctToken, nil)
+	if code != 200 {
+		fatalf("preview delete: %d %s", code, body)
+	}
+	step("preview create/list/delete relayed through CP")
+
+	// 10. MCP endpoint answers initialize over the daemon listener.
 	mcpBody := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"e2e","version":"1"}}}`)
 	r, _ := http.NewRequest("POST", dURL+"/mcp", bytes.NewReader(mcpBody))
 	r.Header.Set("Content-Type", "application/json")
