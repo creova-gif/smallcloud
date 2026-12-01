@@ -392,6 +392,67 @@ func (d *Daemon) Drill(ctx context.Context, orgID, appName string) (*DrillReceip
 	return receipt, nil
 }
 
+// RestoreSnapshot overwrites the app's live SQLite file with the latest
+// verified litestream replica, then restarts the containers so they
+// reopen the restored DB. Explicit and audited — the console gates it
+// behind a confirm dialog (restore is a confirmed action, Paper 13).
+func (d *Daemon) RestoreSnapshot(ctx context.Context, orgID, appName string) (*SnapshotMetadata, error) {
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		return nil, err
+	}
+	d.metaMu.RLock()
+	meta, ok := d.appMeta[tenantKey(orgID, appName)]
+	d.metaMu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("%w for %s/%s", ErrNoRouteFound, orgID, appName)
+	}
+	if meta.SQLitePath == "" {
+		return nil, fmt.Errorf("app %s/%s has no sqlite storage", orgID, appName)
+	}
+	if !d.storage.HasReplica(orgID, appName) {
+		return nil, fmt.Errorf("no replica snapshot for %s/%s", orgID, appName)
+	}
+	route, ok := d.router.GetRoute(orgID, appName)
+	if !ok {
+		return nil, fmt.Errorf("%w for %s/%s", ErrNoRouteFound, orgID, appName)
+	}
+
+	rt := d.Runtime()
+	// Stop live containers before overwriting the DB file — a running
+	// process holding the old inode would keep writing to unlinked data.
+	for _, rel := range []string{route.ActiveReleaseID, route.StandbyReleaseID} {
+		if rel == "" {
+			continue
+		}
+		if err := rt.Stop(ctx, orgID, appName, rel); err != nil {
+			return nil, fmt.Errorf("stop release %s before restore: %w", rel, err)
+		}
+	}
+
+	resolved := d.resolveHostSQLitePath(orgID, appName, meta.SQLitePath)
+	snap, err := d.storage.Restore(orgID, appName, resolved)
+	if err != nil {
+		// Restore is atomic (stage+rename) — the live file is untouched on
+		// failure, so bring the app back up on the old data.
+		_, _ = d.ensureReleaseRunning(ctx, route, route.ActiveReleaseID, route.ActiveUpstream)
+		return nil, err
+	}
+	d.recordSnapshot(orgID, appName, snap)
+
+	if _, err := d.ensureReleaseRunning(ctx, route, route.ActiveReleaseID, route.ActiveUpstream); err != nil {
+		d.audit.Record(AuditEvent{Type: "snapshot_restore_failed", OrgID: orgID,
+			AppName: appName, Detail: "restart failed: " + err.Error()})
+		return snap, fmt.Errorf("snapshot restored but restart failed: %w", err)
+	}
+	if route.StandbyReleaseID != "" {
+		_, _ = d.ensureReleaseRunning(ctx, route, route.StandbyReleaseID, route.StandbyUpstream)
+	}
+
+	d.audit.Record(AuditEvent{Type: "snapshot_restored", OrgID: orgID, AppName: appName,
+		Detail: fmt.Sprintf("sha256=%s size_bytes=%d generation=%d", snap.SHA256, snap.SizeBytes, snap.Generation)})
+	return snap, nil
+}
+
 func splitTenantKey(key string) (orgID, appName string) {
 	orgID, appName, _ = strings.Cut(key, "/")
 	return orgID, appName

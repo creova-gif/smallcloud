@@ -267,6 +267,17 @@ func (c *DaemonClient) Drill(ctx context.Context, orgID, appName string) (*daemo
 	return &out, nil
 }
 
+// RestoreSnapshot rolls the app's SQLite file back to the latest verified
+// replica and restarts its containers (POST /v1/apps/{org}/{app}/restore).
+func (c *DaemonClient) RestoreSnapshot(ctx context.Context, orgID, appName string) (*daemon.SnapshotMetadata, error) {
+	var out daemon.SnapshotMetadata
+	path := "/v1/apps/" + url.PathEscape(orgID) + "/" + url.PathEscape(appName) + "/restore"
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *DaemonClient) CloudLink(ctx context.Context, cpURL, code, label string) (map[string]any, error) {
 	var out map[string]any
 	err := c.doJSON(ctx, http.MethodPost, "/v1/cloud/link",

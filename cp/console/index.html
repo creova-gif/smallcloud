@@ -626,7 +626,9 @@ function renderAppDetail(){
      <div><div class="card"><div class="lab">Last snapshot</div>
       ${sn?`${kv('Generation', sn.generation)}${kv('Size', (sn.size_bytes/1048576).toFixed(2)+' MiB')}${kv('SHA-256', '<span class="mono-s">'+esc((sn.sha256||'').slice(0,16))+'…</span>')}${kv('Synced', esc((sn.synced_at||'').slice(0,19).replace('T',' ')))}`
         :'<div class="empty" style="border:0;padding:16px">No snapshot yet — snapshots run on the litestream schedule after deploy.</div>'}
-      <div class="mono-s" style="margin-top:10px">Restore a snapshot by redeploying with the generation pinned in smallcloud.toml.</div>
+      ${sn?`<div style="margin-top:12px"><button class="btn" onclick="confirmRestore()">Restore latest replica…</button>
+        <div class="mono-s" style="margin-top:8px">Overwrites the live SQLite file with the newest verified replica and restarts the app.</div></div>`
+        :'<div class="mono-s" style="margin-top:10px">Restore becomes available once a replica snapshot exists.</div>'}
      </div></div></div>`;
   }else if(APPTAB==='settings'){
     body.innerHTML=`<div class="detail-grid"><div>
@@ -761,6 +763,25 @@ async function doResume(org,app){
      body:JSON.stringify({max_monthly_usd:v})});
   if(r.status===401){ logout(); return; }
   closeModal(); render();
+}
+
+// ---------- storage — explicit confirmed snapshot restore (Paper 13) ----------
+function confirmRestore(){
+  const sn=APPST&&APPST.last_snapshot;
+  document.getElementById('modal').innerHTML=`<div class="overlay" onclick="if(event.target===this)closeModal()">
+   <div class="dlg"><h3>Restore ${esc(CUR.app)} from replica</h3>
+    <p>The app's containers stop, the live SQLite file is overwritten with the latest verified replica, and the app restarts.</p>
+    <ul><li>Any writes since the last sync are lost</li><li>Generation ${sn?sn.generation:'?'} · ${(sn?(sn.size_bytes/1048576):0).toFixed(2)} MiB · synced ${sn?esc((sn.synced_at||'').slice(0,19).replace('T',' ')):'—'}</li><li>Audited as snapshot_restored</li></ul>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+     <button class="btn ghost sm" onclick="closeModal()">Cancel</button>
+     <button class="btn sm" id="rst-go" onclick="doRestore()">Restore snapshot</button></div></div></div>`;
+}
+async function doRestore(){
+  const b=document.getElementById('rst-go'); if(b)b.disabled=true;
+  const r=await fetch(appBase()+'/restore',{method:'POST',headers:{Authorization:'Bearer '+T.get()}});
+  if(r.status===401){ logout(); return; }
+  if(!r.ok){ alert('Restore failed: '+await r.text()); closeModal(); return; }
+  closeModal(); await loadApp(); render();
 }
 
 // ---------- offboarding — type-to-confirm delete (Paper 1ND-0) ----------

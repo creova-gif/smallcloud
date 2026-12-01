@@ -721,7 +721,7 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 
 func Run(args []string, stateDir string, stdout io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: smallcloud <init|doctor|package|deploy|rollback|status|budget|org-quota|meter|rollover|list|destroy|events|logs|canary|canary-reconcile|previews|preview-delete|bind|unbind|bindings|drill|token|cloud|prune|verify-snapshot|backup|restore-bundle|nodes|serve|open|costs|config|completion|version|eval> [args]")
+		return errors.New("usage: smallcloud <init|doctor|package|deploy|rollback|status|budget|org-quota|meter|rollover|list|destroy|events|logs|canary|canary-reconcile|previews|preview-delete|bind|unbind|bindings|drill|restore|token|cloud|prune|verify-snapshot|backup|restore-bundle|nodes|serve|open|costs|config|completion|version|eval> [args]")
 	}
 
 	cmd := args[0]
@@ -806,7 +806,7 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 	var d *daemon.Daemon
 	var client *DaemonClient
 	statePath := filepath.Join(stateDir, "state.json")
-	if daemonURL := strings.TrimSpace(os.Getenv("SMALLCLOUD_DAEMON_URL")); daemonURL != "" && (cmd == "deploy" || cmd == "rollback" || cmd == "status" || cmd == "budget" || cmd == "org-quota" || cmd == "meter" || cmd == "rollover" || cmd == "list" || cmd == "ps" || cmd == "destroy" || cmd == "events" || cmd == "logs" || cmd == "canary" || cmd == "canary-reconcile" || cmd == "prune" || cmd == "backup" || cmd == "restore-bundle" || cmd == "nodes" || cmd == "costs" || cmd == "bind" || cmd == "unbind" || cmd == "bindings" || cmd == "previews" || cmd == "preview-delete" || cmd == "token" || cmd == "drill" || cmd == "cloud") {
+	if daemonURL := strings.TrimSpace(os.Getenv("SMALLCLOUD_DAEMON_URL")); daemonURL != "" && (cmd == "deploy" || cmd == "rollback" || cmd == "status" || cmd == "budget" || cmd == "org-quota" || cmd == "meter" || cmd == "rollover" || cmd == "list" || cmd == "ps" || cmd == "destroy" || cmd == "events" || cmd == "logs" || cmd == "canary" || cmd == "canary-reconcile" || cmd == "prune" || cmd == "backup" || cmd == "restore-bundle" || cmd == "nodes" || cmd == "costs" || cmd == "bind" || cmd == "unbind" || cmd == "bindings" || cmd == "previews" || cmd == "preview-delete" || cmd == "token" || cmd == "drill" || cmd == "restore" || cmd == "cloud") {
 		client = NewDaemonClient(daemonURL, os.Getenv("SMALLCLOUD_API_TOKEN"))
 	} else {
 		d = daemon.NewDaemon(filepath.Join(stateDir, "cgroups"), filepath.Join(stateDir, "replicas"))
@@ -1145,6 +1145,30 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 			return writeJSON(stdout, out)
 		}
 		out, err := d.Drill(context.Background(), cfg.App.OrgID, cfg.App.Name)
+		if err != nil {
+			return err
+		}
+		return writeJSON(stdout, out)
+
+	case "restore":
+		// smallcloud restore [dir] — roll the app's SQLite file back to
+		// the latest verified replica and restart its containers.
+		dir := "."
+		if len(args) > 1 {
+			dir = args[1]
+		}
+		cfg, err := config.LoadFile(filepath.Join(dir, "smallcloud.toml"))
+		if err != nil {
+			return err
+		}
+		if client != nil {
+			out, err := client.RestoreSnapshot(context.Background(), cfg.App.OrgID, cfg.App.Name)
+			if err != nil {
+				return err
+			}
+			return writeJSON(stdout, out)
+		}
+		out, err := d.RestoreSnapshot(context.Background(), cfg.App.OrgID, cfg.App.Name)
 		if err != nil {
 			return err
 		}

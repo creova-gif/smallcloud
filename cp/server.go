@@ -75,6 +75,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/apps/{org}/{app}/shares", s.handleAppShareRevoke)
 	mux.HandleFunc("GET /v1/apps/{org}/{app}/env", s.handleAppEnvKeys)
 	mux.HandleFunc("POST /v1/apps/{org}/{app}/budget", s.handleAppBudget)
+	mux.HandleFunc("POST /v1/apps/{org}/{app}/restore", s.handleAppRestore)
 	mux.HandleFunc("GET /v1/tokens", s.handleTokensList)
 	mux.HandleFunc("PUT /v1/tokens", s.handleTokenMint)
 	mux.HandleFunc("DELETE /v1/tokens", s.handleTokenRevoke)
@@ -613,6 +614,22 @@ func (s *Server) relayAppShare(w http.ResponseWriter, r *http.Request, method st
 	}
 	path := "/v1/apps/" + orgParam + "/" + r.PathValue("app") + "/shares"
 	s.relayOrgRequest(w, r, acct.ID, orgParam, method, path, body, "application/json")
+}
+
+// handleAppRestore relays a snapshot-restore request — the daemon stops
+// the app's containers, rolls the SQLite file back to the latest verified
+// replica, and restarts. Audited daemon-side as snapshot_restored.
+func (s *Server) handleAppRestore(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	orgParam := r.PathValue("org")
+	if s.appOrg(w, acct, orgParam) == nil {
+		return
+	}
+	path := "/v1/apps/" + orgParam + "/" + r.PathValue("app") + "/restore"
+	s.relayOrgRequest(w, r, acct.ID, orgParam, "POST", path, nil, "application/json")
 }
 
 // handleAppEnvKeys relays the env-var *names* listing — the daemon never

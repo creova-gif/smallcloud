@@ -2252,6 +2252,39 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+  /v1/apps/{org}/{app}/restore:
+    post:
+      summary: Restore app SQLite from latest replica
+      description: >-
+        Stops the app's containers, overwrites the live SQLite file with the
+        latest checksum-verified litestream replica (atomic stage+rename),
+        and restarts them. Audited as `snapshot_restored` /
+        `snapshot_restore_failed`. Explicit, confirmed action.
+      parameters:
+        - $ref: '#/components/parameters/Org'
+        - $ref: '#/components/parameters/App'
+      responses:
+        '200':
+          description: Snapshot restored and app restarted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  org_id: {type: string}
+                  app_name: {type: string}
+                  generation: {type: integer}
+                  size_bytes: {type: integer}
+                  sha256: {type: string}
+                  synced_at: {type: string, format: date-time}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          description: Restore or container restart failed
   /v1/gate/{org}/{app}:
     get:
       summary: Share-token gate (forward_auth target)

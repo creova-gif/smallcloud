@@ -62,7 +62,7 @@ Parity status: `cp/console/index.html` was rebuilt to the Paper console page (p-
 | API surface integrity | ✅ OpenAPI drift test locks 41 routes to spec; registry drift test locks MCP tools |
 | Billing | ⚠️ code-complete in Stripe test mode; live-mode keys + tax/legal review needed |
 | Data protection | ✅ per-org isolation tested; account-scoped org resolution; audit log ring-buffered |
-| Backup/recovery | ✅ litestream replication + `/v1/drill` restore-drill receipt; GCS CAS leases **planned** |
+| Backup/recovery | ✅ litestream replication + `/v1/drill` RPO receipt + per-app snapshot restore (`POST /v1/apps/{o}/{a}/restore` → stop → checksum-verified replica overwrite → restart; CLI `smallcloud restore`, console confirm dialog); GCS CAS leases **planned** |
 | Docs | ✅ README, DEPLOYMENT.md, openapi.yaml, 12 ADRs, design docs |
 | Design fidelity | ✅ console at Paper fidelity for Overview + App Detail (XI-0); observability/alerts + onboarding screens outstanding |
 | Demo walkthrough | ✅ e2e-smoke is the scripted agent-creates-app→deploys→shares demo |

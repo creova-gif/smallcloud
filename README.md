@@ -98,6 +98,7 @@ docker compose up -d
 | `previews` / `preview-delete` | List or delete preview environments for an app | `smallcloud previews ./my-app` |
 | `bind` / `unbind` / `bindings` | Bind a GitHub repo to an app for push/PR webhook deploys, or inspect bindings | `smallcloud bind acme/my-app ./my-app main` |
 | `drill` | Run a replica restore drill and record an RPO receipt | `smallcloud drill ./my-app` |
+| `restore` | Roll the app's SQLite file back to the latest verified replica and restart | `smallcloud restore ./my-app` |
 | `token` | Mint, list, and revoke org/app-scoped `sc_*` API tokens | `smallcloud token create ci acme` |
 | `cloud` | Link this daemon to a `smallcloud-cp` control plane (`link`/`unlink`/`status`) | `smallcloud cloud link http://cp:9100 <code>` |
 | `mcp` | Run the MCP agent server over stdio; the same tool surface is also mounted at `POST /mcp` on a serving daemon | `SMALLCLOUD_DAEMON_URL=… smallcloud mcp` |

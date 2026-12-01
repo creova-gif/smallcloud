@@ -241,3 +241,76 @@ func ExampleLitestreamSupervisor_Start() {
 	fmt.Println(st.State)
 	// Output: no_replica
 }
+
+func TestRestoreSnapshotRollsBackDB(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	rt := &stubContainerRuntime{upstream: "10.0.0.9:18001"}
+	d.SetRuntime(rt)
+	cfg := sampleConfig()
+	dbPath := filepath.Join(t.TempDir(), "app.db")
+	cfg.Storage.SQLitePath = dbPath
+	if _, err := d.Deploy(cfg, "v1"); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+
+	// Replica captures v1; live file then diverges to v2 without a sync.
+	if err := os.WriteFile(dbPath, []byte("v1-payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.storage.SyncWAL(cfg.App.OrgID, cfg.App.Name, dbPath); err != nil {
+		t.Fatalf("sync wal: %v", err)
+	}
+	if err := os.WriteFile(dbPath, []byte("v2-corrupted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate the container dying on Stop so ensureReleaseRunning restarts.
+	rt.dead = true
+	snap, err := d.RestoreSnapshot(context.Background(), cfg.App.OrgID, cfg.App.Name)
+	if err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	got, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "v1-payload" {
+		t.Fatalf("live db = %q, want replica payload", got)
+	}
+	if snap.SHA256 == "" {
+		t.Fatal("expected snapshot metadata")
+	}
+	if len(rt.stopped) == 0 || len(rt.started) != 2 {
+		t.Fatalf("expected stop+restart, stopped=%v started=%d", rt.stopped, len(rt.started))
+	}
+	found := false
+	for _, e := range d.audit.Snapshot() {
+		if e.Type == "snapshot_restored" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("expected snapshot_restored audit event")
+	}
+}
+
+func TestRestoreSnapshotNoReplica(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	d.SetRuntime(&stubContainerRuntime{upstream: "10.0.0.9:18001"})
+	cfg := sampleConfig()
+	cfg.Storage.ReplicaURL = ""
+	cfg.Storage.SQLitePath = filepath.Join(t.TempDir(), "app.db")
+	if err := os.WriteFile(cfg.Storage.SQLitePath, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Deploy(cfg, "v1"); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	// Deploy auto-syncs a replica — remove it to simulate none available.
+	if err := os.RemoveAll(d.storage.ReplicaDir()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RestoreSnapshot(context.Background(), cfg.App.OrgID, cfg.App.Name); err == nil {
+		t.Fatal("expected error with no replica")
+	}
+}

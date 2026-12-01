@@ -94,6 +94,7 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 	mux.HandleFunc("PUT /v1/apps/{org}/{app}/source", d.handleUploadSource)
 	mux.HandleFunc("GET /v1/apps/{org}/{app}/env", d.handleAppEnv)
 	mux.HandleFunc("PUT /v1/apps/{org}/{app}/visibility", d.handleSetVisibility)
+	mux.HandleFunc("POST /v1/apps/{org}/{app}/restore", d.handleSnapshotRestore)
 	mux.HandleFunc("POST /v1/apps/{org}/{app}/shares", d.handleMintShare)
 	mux.HandleFunc("DELETE /v1/apps/{org}/{app}/shares", d.handleRevokeShare)
 	mux.HandleFunc("GET /v1/gate/{org}/{app}", d.handleGate)
@@ -543,6 +544,28 @@ func (d *Daemon) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeHTTPJSON(w, http.StatusOK, map[string]any{"revoked": id})
+}
+
+// handleSnapshotRestore rolls the app's SQLite file back to the latest
+// verified litestream replica and restarts its containers. Explicit,
+// audited — callers gate it behind a confirm step.
+func (d *Daemon) handleSnapshotRestore(w http.ResponseWriter, r *http.Request) {
+	orgID, appName := r.PathValue("org"), r.PathValue("app")
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		writeHTTPError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	snap, err := d.RestoreSnapshot(r.Context(), orgID, appName)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrNoRouteFound):
+			writeHTTPError(w, http.StatusNotFound, err.Error())
+		default:
+			writeHTTPError(w, http.StatusBadGateway, err.Error())
+		}
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, snap)
 }
 
 func (d *Daemon) handleDeleteApp(w http.ResponseWriter, r *http.Request) {

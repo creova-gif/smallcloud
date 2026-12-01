@@ -550,6 +550,25 @@ func TestAppRelays(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("foreign status: %d", rec.Code)
 	}
+
+	// Snapshot restore → POST /v1/apps/{org}/{app}/restore, id-form org
+	// canonicalized to the tenant slug in the daemon path.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "POST" || task.Path != "/v1/apps/acme/demo/restore" {
+			t.Errorf("bad restore task: %s %s", task.Method, task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Headers: map[string]string{"Content-Type": "application/json"},
+			Body:    []byte(`{"org_id":"acme","app_name":"demo","sha256":"abc"}`)})
+	}()
+	r = httptest.NewRequest("POST", "/v1/apps/"+org.ID+"/demo/restore", nil)
+	r.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"sha256"`)) {
+		t.Fatalf("restore: %d %s", rec.Code, rec.Body)
+	}
 }
 
 // Settings relays: env-key names and scoped-token CRUD. Token scope is
