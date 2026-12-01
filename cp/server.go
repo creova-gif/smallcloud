@@ -79,6 +79,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/tokens", s.handleTokenMint)
 	mux.HandleFunc("DELETE /v1/tokens", s.handleTokenRevoke)
 	mux.HandleFunc("GET /v1/events", s.handleEvents)
+	mux.HandleFunc("GET /v1/apps", s.handleAppsList)
 	mux.HandleFunc("GET /v1/metrics", s.handleMetrics)
 	mux.HandleFunc("POST /v1/webhooks/github", s.handleGitHubWebhook)
 	mux.HandleFunc("POST /v1/tunnel/events", s.handleTunnelEvents)
@@ -430,6 +431,27 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	s.relayOrgRequest(w, r, acct.ID, org.Name, "GET", "/v1/events?"+q.Encode(), nil, "")
 }
 
+// handleAppsList relays the daemon's app list (AppStatus incl. per-app
+// budget state) for the org. The relay token's OrgScope makes the
+// daemon filter to this tenant — no org_id param reaches the daemon.
+func (s *Server) handleAppsList(w http.ResponseWriter, r *http.Request) {
+	acct := s.accountAuth(r)
+	if acct == nil {
+		writeErr(w, http.StatusUnauthorized, "account token required")
+		return
+	}
+	orgParam := strings.TrimSpace(r.URL.Query().Get("org_id"))
+	if orgParam == "" {
+		writeErr(w, http.StatusBadRequest, "org_id required")
+		return
+	}
+	org := s.appOrg(w, acct, orgParam)
+	if org == nil {
+		return
+	}
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "GET", "/v1/apps", nil, "")
+}
+
 // appOrg resolves the {org} path value (id- or name-form) for app-scoped
 // relays; writes the error response and returns nil on failure.
 func (s *Server) appOrg(w http.ResponseWriter, acct *Account, orgParam string) *Org {
@@ -641,8 +663,8 @@ func (s *Server) handleAppBudget(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleMetrics relays the daemon's Prometheus exposition verbatim.
-// Per-app series carry org_id/app labels; daemon-global counters are
-// node-scoped — the console filters client-side.
+// Per-app series carry org_id/app labels; the daemon's org_id filter
+// keeps foreign tenants' series off shared daemons.
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	acct := s.appAuth(w, r)
 	if acct == nil {

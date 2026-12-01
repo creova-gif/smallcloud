@@ -253,16 +253,17 @@ function usd(v){ return '$'+Number(v||0).toFixed(2); }
 function bar(pct, cls){ return `<div class="bar"><i class="${cls||''}" style="width:${Math.min(100,pct)}%"></i></div>`; }
 function q(){ return (document.getElementById('q').value||'').toLowerCase(); }
 
-let ORGS=[], DS=[], APPS=[], METERS={}, EVENTS=[];
+let ORGS=[], DS=[], APPS=[], METERS={}, EVENTS=[], ASTS={};
 async function render(){
   try{
     const [orgs,daemons] = await Promise.all([api('/v1/orgs'),api('/v1/daemons')]);
     ORGS = orgs.orgs||[]; DS = daemons.daemons||[];
-    APPS=[]; METERS={}; EVENTS=[];
+    APPS=[]; METERS={}; EVENTS=[]; ASTS={};
     for(const o of ORGS){
       let ps=[]; try{ ps=(await api('/v1/placement?org_id='+encodeURIComponent(o.name))).placements||[]; }catch(e){}
       let meter=[]; try{ meter=(await api('/v1/metering?org_id='+encodeURIComponent(o.name))).metering||[]; }catch(e){}
-      METERS[o.name]=meter;
+      let ast=[]; try{ ast=(await api('/v1/apps?org_id='+encodeURIComponent(o.name))).apps||[]; }catch(e){}
+      METERS[o.name]=meter; ASTS[o.name]=ast;
       try{ EVENTS.push(...(await api('/v1/events?org_id='+encodeURIComponent(o.name)+'&limit=25')).events||[]); }catch(e){}
       for(const p of ps) APPS.push({org:o.name, ...p});
     }
@@ -322,7 +323,7 @@ async function render(){
       return `<div class="card" style="margin-bottom:10px"><h3>${esc(o.name)}</h3><div class="mono" style="color:var(--ink-secondary)">${o.compute}</div>${lines}</div>`;
     }).join('') || '<div class="empty">No deployments.</div>';
 
-    // budget page
+    // budget page — org quota cards + per-app circuit breakers (Paper 12)
     let approaching=0;
     const bgh=[];
     for(const o of ORGS){
@@ -334,6 +335,27 @@ async function render(){
         ? `<button class="btn" style="margin-top:10px" onclick="subscribe('${esc(o.name)}')">Subscribe — $5/app/mo</button>`:'';
       bgh.push(`<div class="card" style="margin-bottom:10px"><div style="display:flex;justify-content:space-between"><h3>${esc(o.name)}</h3>${pill(s?s.status:'no subscription')}</div>
         <div class="spend" style="margin-top:8px"><b>${usd(tot)}</b> / ${usd(q2)} quota · ${pct}%${bar(pct,pct>=100?'over':pct>=80?'warn':'')}</div>${subAction}</div>`);
+      // per-app circuit breaker rows from daemon budget state
+      for(const a of (ASTS[o.name]||[])){
+        const b=a.budget||{};
+        const cap=b.max_monthly_usd||0, cur=b.current_usd||0;
+        const bp=cap>0?Math.min(100,Math.round(100*cur/cap)):0;
+        const st=b.halted?'hard_stop':(b.status==='warning'?'warning':'ok');
+        if(bp>=80&&bp<100)approaching++;
+        bgh.push(`<div class="card" style="margin-bottom:10px;margin-left:18px">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div><b class="mono">${esc(a.app_name)}</b> ${b.halted?'<span class="pill fail" style="margin-left:6px">HALTED</span>':''}</div>
+            ${pill(st==='ok'?'healthy':st)}</div>
+          <div class="spend" style="margin-top:6px"><b>${usd(cur)}</b> / ${cap>0?usd(cap):'no cap'} · ${cap>0?bp+'%':'uncapped'}</div>
+          ${cap>0?bar(bp,bp>=100?'over':bp>=80?'warn':''):''}
+          <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
+            <input id="cap-${esc(o.name)}-${esc(a.app_name)}" type="number" min="0.01" step="0.01"
+             style="width:110px;padding:6px 9px;border:1px solid var(--mist);border-radius:8px;font:12px Inter,sans-serif"
+             placeholder="cap $/mo" value="${cap||''}">
+            <button class="btn" onclick="setCap('${esc(o.name)}','${esc(a.app_name)}',this)">Set cap</button>
+            ${b.halted?`<button class="btn" onclick="confirmResume('${esc(o.name)}','${esc(a.app_name)}','${esc(a.app_name)} is halted — traffic stopped at its monthly cap. Raising the cap resumes traffic automatically.')">Resume…</button>`:''}
+          </div></div>`);
+      }
     }
     const badge=document.getElementById('budget-badge');
     if(approaching){badge.style.display='';badge.textContent=approaching}else badge.style.display='none';
@@ -633,6 +655,42 @@ async function revokeToken(org,id){
   if(!confirm('Revoke token '+id+'?'))return;
   await fetch('/v1/tokens?id='+encodeURIComponent(id)+'&org_id='+encodeURIComponent(org),{method:'DELETE',headers:{Authorization:'Bearer '+T.get()}});
   loadSettings();
+}
+
+// ---------- budget page — per-app cap set + resume confirm (Paper 12) ----------
+async function setCap(org,app,btn){
+  const inp=document.getElementById('cap-'+org+'-'+app);
+  const v=parseFloat(inp?inp.value:'');
+  if(!(v>0)){ inp&&inp.focus(); return; }
+  btn.disabled=true; btn.textContent='Saving…';
+  try{
+    const r=await fetch('/v1/apps/'+encodeURIComponent(org)+'/'+encodeURIComponent(app)+'/budget',
+      {method:'POST',headers:{Authorization:'Bearer '+T.get(),'Content-Type':'application/json'},
+       body:JSON.stringify({max_monthly_usd:v})});
+    if(r.status===401){ logout(); return; }
+    if(!r.ok) throw new Error(await r.text());
+    render();
+  }catch(e){ alert('Cap not saved: '+e.message); btn.disabled=false; btn.textContent='Set cap'; }
+}
+function confirmResume(org,app,msg){
+  document.getElementById('modal').innerHTML=`<div class="overlay" onclick="if(event.target===this)closeModal()">
+   <div class="dlg"><h3>Resume ${esc(app)}</h3>
+    <p>${esc(msg)}</p>
+    <ul><li>Metered spend stays — only the cap changes</li><li>Traffic resumes on the next request</li><li>The circuit breaker re-arms at the new cap</li></ul>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+     <button class="btn ghost sm" onclick="closeModal()">Cancel</button>
+     <button class="btn sm" id="res-go" onclick="doResume('${esc(org)}','${esc(app)}')">Raise cap &amp; resume</button></div></div></div>`;
+}
+async function doResume(org,app){
+  const inp=document.getElementById('cap-'+org+'-'+app);
+  const cur=inp?parseFloat(inp.value):NaN;
+  const v=cur>0?cur:parseFloat(prompt('New monthly cap (USD):',''));
+  if(!(v>0))return;
+  const r=await fetch('/v1/apps/'+encodeURIComponent(org)+'/'+encodeURIComponent(app)+'/budget',
+    {method:'POST',headers:{Authorization:'Bearer '+T.get(),'Content-Type':'application/json'},
+     body:JSON.stringify({max_monthly_usd:v})});
+  if(r.status===401){ logout(); return; }
+  closeModal(); render();
 }
 
 // ---------- offboarding — type-to-confirm delete (Paper 1ND-0) ----------

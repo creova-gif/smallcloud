@@ -731,6 +731,47 @@ func TestBudgetAndMetricsRelays(t *testing.T) {
 	}
 }
 
+func TestAppsListRelay(t *testing.T) {
+	store, h, _, token, org, reg := linkedFixture(t)
+	store.NoteSeen(reg.Daemon.ID)
+	daemonID := reg.Daemon.ID
+	req := func(method, path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+
+	// Unauthed → 401.
+	r := httptest.NewRequest("GET", "/v1/apps?org_id=acme", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthed: %d", rec.Code)
+	}
+	// Missing org_id → 400.
+	if rec := req("GET", "/v1/apps"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("no org: %d", rec.Code)
+	}
+	// Id-form org resolves to the same daemon path — the relay token's
+	// OrgScope does the tenant filtering daemon-side.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "GET" || task.Path != "/v1/apps" {
+			t.Errorf("bad apps task: %s %s", task.Method, task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Headers: map[string]string{"Content-Type": "application/json"},
+			Body: []byte(`{"apps":[{"org_id":"acme","app_name":"demo",` +
+				`"budget":{"current_usd":3.5,"max_monthly_usd":25,"halted":true}}]}`)})
+	}()
+	rec = req("GET", "/v1/apps?org_id="+org.ID)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"halted":true`)) {
+		t.Fatalf("apps list: %d %s", rec.Code, rec.Body)
+	}
+}
+
 func answerTaskInner(t *testing.T, store *Store, daemonID string) TunnelTask {
 	t.Helper()
 	for i := 0; i < 200; i++ {
