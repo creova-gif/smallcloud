@@ -231,6 +231,9 @@ func (d *Daemon) DeployPreview(req PreviewRequest, now time.Time) (*PreviewResul
 // spend out of org totals and cap enforcement. Same-billing-month only;
 // a stale-month remainder is discarded with the state.
 func (d *Daemon) rollupPreviewSpend(orgID, slug, parentApp string) {
+	// Every path below mutates the budget ledger — persist immediately so
+	// a crash can't resurrect the preview's spend as laundered org total.
+	defer d.persistNow()
 	st, ok := d.budget.State(orgID, slug)
 	if !ok || st.CurrentUSD <= 0 {
 		d.budget.DeleteAppState(orgID, slug)

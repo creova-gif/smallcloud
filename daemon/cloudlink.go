@@ -493,8 +493,19 @@ func (d *Daemon) reportBindingsSnapshot(repos []string) {
 // executeTask runs the relayed request through the daemon's own handler —
 // the daemon sees an ordinary local request; scope enforcement inside the
 // handler applies to the CP-minted token the task may carry.
-func (d *Daemon) executeTask(handler http.Handler, task *cpTask) cpResult {
-	res := cpResult{ID: task.ID, Headers: map[string]string{}}
+func (d *Daemon) executeTask(handler http.Handler, task *cpTask) (res cpResult) {
+	res = cpResult{ID: task.ID, Headers: map[string]string{}}
+	// A panicking handler must not kill the tunnel loop — relayed tasks
+	// reach tenant-triggered routes, so recover and report a 500.
+	defer func() {
+		if rec := recover(); rec != nil {
+			res = cpResult{ID: task.ID, Headers: map[string]string{},
+				Status: http.StatusInternalServerError,
+				Body:   []byte(`{"error":"internal handler panic"}`)}
+			d.audit.Record(AuditEvent{Type: "tunnel_task_panic",
+				Detail: fmt.Sprintf("task=%s panic=%v", task.ID, rec)})
+		}
+	}()
 	req, err := http.NewRequest(task.Method, task.Path, bytes.NewReader(task.Body))
 	if err != nil {
 		res.Error = err.Error()

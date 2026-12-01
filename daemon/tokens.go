@@ -170,6 +170,10 @@ func extractTargetOrgApp(r *http.Request) (orgID, appName string) {
 	q := r.URL.Query()
 	orgID = q.Get("org_id")
 	appName = q.Get("app_name")
+	if appName == "" {
+		// Several org routes name the app "app" (logs, events, delete).
+		appName = q.Get("app")
+	}
 	if orgID != "" {
 		return
 	}
@@ -205,34 +209,49 @@ func extractTargetOrgApp(r *http.Request) (orgID, appName string) {
 	return
 }
 
+// scopedOrgRoutes is the allowlist of org-level routes a scoped (non-admin)
+// token may reach once its org check passes. Everything else — nodes,
+// rollover, backup/restore bundles, prune, drill, org-quota, cloud link,
+// canary reconcile — is admin-only: a scoped token must never turn an
+// org_id parameter into operator reach. Path-scoped /v1/apps/{org}/{app}
+// routes are handled separately (org+app already proven).
+var scopedOrgRoutes = map[string]bool{
+	"GET /v1/apps": true, "DELETE /v1/apps": true,
+	"GET /v1/status": true, "GET /v1/logs": true, "GET /v1/events": true,
+	"POST /v1/deploy":  true,
+	"POST /v1/preview": true, "DELETE /v1/preview": true, "GET /v1/previews": true,
+	"POST /v1/rollback": true, "POST /v1/canary": true,
+	"POST /v1/meter": true,
+	"GET /v1/alerts": true, "POST /v1/alerts": true, "DELETE /v1/alerts": true,
+	"GET /v1/alert-channels": true, "PUT /v1/alert-channels": true, "DELETE /v1/alert-channels": true,
+	"GET /v1/bindings": true, "PUT /v1/bindings": true, "DELETE /v1/bindings": true,
+	"GET /v1/tokens": true, "PUT /v1/tokens": true, "DELETE /v1/tokens": true,
+}
+
 // authorize enforces a resolved scope against the request's target.
-// Org-less requests (org-wide surfaces: nodes, backup, rollover, tokens)
-// are admin-only for scoped tokens — returns false → 403.
+// Org-less requests are admin-only for scoped tokens except the filtered
+// app list and the token endpoints (which bind to the caller's own scope
+// in-handler) — returns false → 403.
 func authorize(r *http.Request, scope *TokenScope) bool {
 	if scope == nil || scope.Admin {
 		return true
 	}
 	orgID, appName := extractTargetOrgApp(r)
 	if orgID == "" {
-		// Org-less surface: allow only reads of the caller's org resources;
-		// handled per-route for /v1/apps. Everything else is admin-only.
-		switch r.URL.Path {
-		case "/v1/apps":
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/apps" {
 			return true // response filtered by handleListApps
 		}
-		return false
+		return r.URL.Path == "/v1/tokens"
 	}
 	if scope.OrgID != orgID {
 		return false
 	}
-	if scope.AppName != "" && appName != "" && scope.AppName != appName {
+	if scope.AppName != "" && appName != scope.AppName {
 		return false
 	}
-	if scope.AppName != "" && appName == "" {
-		// App-scoped token on an org-level route (e.g. deploy into the org,
-		// app discovered from smallcloud.toml body — body org already
-		// matched; app filter applies only when the request names an app).
-		return false
+	// Path-scoped app routes already proved org+app above.
+	if strings.HasPrefix(r.URL.Path, "/v1/apps/") {
+		return true
 	}
-	return true
+	return scopedOrgRoutes[r.Method+" "+r.URL.Path]
 }

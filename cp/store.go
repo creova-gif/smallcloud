@@ -288,7 +288,25 @@ func (b jsonFileBackend) Save(p *persisted) error {
 // but in WAL-mode SQLite (dogfooding the design doc's preferred engine and
 // leaving the door open to Litestream replication and per-entity tables).
 type sqliteBackend struct {
-	db *sql.DB
+	db   *sql.DB
+	path string
+}
+
+// chmodSQLiteFiles tightens the db and its WAL sidecars to owner-only —
+// the sqlite driver creates them with umask defaults (0644), which would
+// expose account tokens and org secrets to other local users, unlike the
+// JSON backend's 0600 snapshot.
+func chmodSQLiteFiles(path string) {
+	if path == "" || path == ":memory:" {
+		return
+	}
+	real := strings.TrimPrefix(path, "file:")
+	if i := strings.IndexByte(real, '?'); i >= 0 {
+		real = real[:i]
+	}
+	for _, p := range []string{real, real + "-wal", real + "-shm"} {
+		_ = os.Chmod(p, 0o600)
+	}
 }
 
 func openSQLiteBackend(path string) (*sqliteBackend, error) {
@@ -317,7 +335,8 @@ func openSQLiteBackend(path string) (*sqliteBackend, error) {
 		db.Close()
 		return nil, fmt.Errorf("init sqlite %s: %w", path, err)
 	}
-	return &sqliteBackend{db: db}, nil
+	chmodSQLiteFiles(path)
+	return &sqliteBackend{db: db, path: path}, nil
 }
 
 // sqliteKeys maps each persisted field to its row key, in write order.
@@ -380,7 +399,12 @@ func (b *sqliteBackend) Save(p *persisted) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// WAL sidecars are recreated on checkpoint — re-tighten after writes.
+	chmodSQLiteFiles(b.path)
+	return nil
 }
 
 // Close releases backend resources (SQLite handle); JSON is a no-op.

@@ -199,6 +199,13 @@ func (d *Daemon) meterTick(cfg MeteringConfig, now time.Time) {
 	}
 }
 
+// FlushMetering forces pending spend into the ledger — exported for the
+// serve shutdown path, which must drain before SaveState or the tail of
+// the billing month is lost.
+func (d *Daemon) FlushMetering() {
+	d.flushMetering(time.Now().UTC())
+}
+
 // flushMetering forces all pending spend into the ledger — used on shutdown.
 func (d *Daemon) flushMetering(now time.Time) {
 	d.meterMu.Lock()

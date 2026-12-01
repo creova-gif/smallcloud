@@ -762,8 +762,8 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 			return fmt.Errorf("enable request metering: %w", err)
 		}
 	}
-	go d.StartMetering(context.Background())
-	go d.StartPreviewReaper(context.Background(), 0)
+	go d.StartMetering(ctx)
+	go d.StartPreviewReaper(ctx, 0)
 
 	token := strings.TrimSpace(os.Getenv("SMALLCLOUD_API_TOKEN"))
 	if token == "" {
@@ -870,6 +870,9 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 		wg.Wait()
 		d.ShutdownLitestream()
 		_, _ = d.SyncAllWAL()
+		// Drain pending metered spend before the final state write —
+		// StartMetering's own ctx flush races this SaveState.
+		d.FlushMetering()
 		if err := d.SaveState(statePath); err != nil {
 			return err
 		}
@@ -877,6 +880,7 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 	case err := <-errCh:
 		rollCancel()
 		wg.Wait()
+		d.FlushMetering()
 		if saveErr := d.SaveState(statePath); saveErr != nil && err == nil {
 			return saveErr
 		}

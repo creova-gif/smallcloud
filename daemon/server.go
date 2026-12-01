@@ -598,6 +598,16 @@ func (d *Daemon) handlePutToken(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
+	// Scoped callers mint only inside their own scope: the org is forced
+	// to the token's org and an app-scoped token can only re-mint its own
+	// app — org_scope:"*" and foreign orgs are unreachable. An org-scoped
+	// caller may narrow further via app_scope (validated by MintToken).
+	if scope := ScopeFromContext(r); scope != nil && !scope.Admin {
+		req.OrgScope = scope.OrgID
+		if scope.AppName != "" {
+			req.AppScope = scope.AppName
+		}
+	}
 	rec, secret, err := d.MintToken(req.Label, req.OrgScope, req.AppScope)
 	if err != nil {
 		if isValidationError(err) || strings.Contains(err.Error(), "org_scope") || strings.Contains(err.Error(), "app_scope") {
@@ -612,7 +622,21 @@ func (d *Daemon) handlePutToken(w http.ResponseWriter, r *http.Request) {
 
 func (d *Daemon) handleListTokens(w http.ResponseWriter, r *http.Request) {
 	tokens := d.ListTokens()
-	if scope := r.URL.Query().Get("org_scope"); scope != "" {
+	if scope := ScopeFromContext(r); scope != nil && !scope.Admin {
+		// Scoped callers see only records inside their own scope — the
+		// org_scope query param is ignored, never a filter they control.
+		filtered := tokens[:0]
+		for _, t := range tokens {
+			if t.OrgScope != scope.OrgID {
+				continue
+			}
+			if scope.AppName != "" && t.AppScope != scope.AppName {
+				continue
+			}
+			filtered = append(filtered, t)
+		}
+		tokens = filtered
+	} else if scope := r.URL.Query().Get("org_scope"); scope != "" {
 		filtered := tokens[:0]
 		for _, t := range tokens {
 			if t.OrgScope == scope {
@@ -627,9 +651,24 @@ func (d *Daemon) handleListTokens(w http.ResponseWriter, r *http.Request) {
 func (d *Daemon) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	id := q.Get("id")
-	// org_scope lets a relayed (non-admin) caller prove ownership: the
-	// record must belong to that org or the revoke is refused.
-	if scope := q.Get("org_scope"); scope != "" {
+	if scope := ScopeFromContext(r); scope != nil && !scope.Admin {
+		// Scoped revocation: the record must live inside the caller's
+		// scope — an org_scope query param proves nothing.
+		owned := false
+		for _, t := range d.ListTokens() {
+			if t.ID == id && t.OrgScope == scope.OrgID &&
+				(scope.AppName == "" || t.AppScope == scope.AppName) {
+				owned = true
+				break
+			}
+		}
+		if !owned {
+			writeHTTPErrorCode(w, http.StatusNotFound, "NOT_FOUND", "token not found for org")
+			return
+		}
+	} else if scope := q.Get("org_scope"); scope != "" {
+		// org_scope lets a relayed (non-admin) caller prove ownership: the
+		// record must belong to that org or the revoke is refused.
 		owned := false
 		for _, t := range d.ListTokens() {
 			if t.ID == id && t.OrgScope == scope {

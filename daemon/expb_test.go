@@ -52,9 +52,40 @@ func TestScopedTokenOrgIsolation(t *testing.T) {
 	if got := call("POST", "/v1/rollover", secret, map[string]any{"month": "2027-01", "force": true}).Code; got != http.StatusForbidden {
 		t.Fatalf("org-less admin route: expected 403, got %d", got)
 	}
-	// Token management → 403 for scoped token.
-	if got := call("PUT", "/v1/tokens", secret, map[string]string{"label": "x"}).Code; got != http.StatusForbidden {
-		t.Fatalf("token mgmt: expected 403, got %d", got)
+	// Token management stays inside the caller's scope: minting is allowed
+	// but org_scope is forced to the token's org — "*" cannot be reached.
+	resp := call("PUT", "/v1/tokens", secret, map[string]string{"label": "x", "org_scope": "*"})
+	if resp.Code != http.StatusOK {
+		t.Fatalf("scoped mint: expected 200, got %d", resp.Code)
+	}
+	var minted struct {
+		Record struct {
+			OrgScope string `json:"org_scope"`
+		} `json:"record"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &minted); err != nil {
+		t.Fatalf("decode mint response: %v", err)
+	}
+	if minted.Record.OrgScope != "org-alpha" {
+		t.Fatalf("scoped mint escaped org: got org_scope %q", minted.Record.OrgScope)
+	}
+	// Listing returns only the caller's org records — never "*" or others.
+	resp = call("GET", "/v1/tokens", secret, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("scoped list: expected 200, got %d", resp.Code)
+	}
+	var listed struct {
+		Tokens []struct {
+			OrgScope string `json:"org_scope"`
+		} `json:"tokens"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode list response: %v", err)
+	}
+	for _, tok := range listed.Tokens {
+		if tok.OrgScope != "org-alpha" {
+			t.Fatalf("scoped list leaked org_scope %q", tok.OrgScope)
+		}
 	}
 	// Admin env token → all pass (gets 4xx from empty state, never 401/403).
 	if got := call("PUT", "/v1/tokens", "admin-token", map[string]string{"label": "x"}).Code; got == http.StatusUnauthorized || got == http.StatusForbidden {

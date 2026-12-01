@@ -58,13 +58,14 @@ func TestMCPStreamableEndpoint(t *testing.T) {
 		t.Fatalf("scoped init: %d %s", code, body)
 	}
 
-	// …but a tool call outside its scope still fails inside the handler.
+	// …but token_list is scope-bound: the scoped token sees only records
+	// inside its own org, never admin ("*") or foreign-org tokens.
 	call := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"token_list","arguments":{}}}`
 	code, body = mcpPost(t, srv.URL, secret, call)
 	if code != http.StatusOK {
 		t.Fatalf("scoped token_list call: %d %s", code, body)
 	}
-	if !strings.Contains(body, "403") || !strings.Contains(body, "scope does not cover") {
-		t.Fatalf("expected scope rejection in tool result, got: %s", body)
+	if !strings.Contains(body, `"org_scope":"acme"`) || strings.Contains(body, `"org_scope":"*"`) {
+		t.Fatalf("expected scope-bound token list, got: %s", body)
 	}
 }

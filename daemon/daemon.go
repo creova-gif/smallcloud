@@ -270,6 +270,11 @@ func (d *Daemon) startReplica(cfg *config.Config) {
 	}
 	key := tenantKey(cfg.App.OrgID, cfg.App.Name)
 	dbPath := d.resolveHostSQLitePath(cfg.App.OrgID, cfg.App.Name, cfg.Storage.SQLitePath)
+	if _, err := d.secureSQLiteHostPath(cfg.App.OrgID, cfg.App.Name, dbPath); err != nil {
+		d.audit.Record(AuditEvent{Type: "litestream_degraded", OrgID: cfg.App.OrgID,
+			AppName: cfg.App.Name, Detail: "sqlite path rejected: " + err.Error()})
+		return
+	}
 	// The meta's ReplicaURL is authoritative — it may carry the managed
 	// bucket URL injected at deploy when config left it unset.
 	d.metaMu.RLock()
@@ -320,12 +325,18 @@ func (d *Daemon) ReconcileReplicas() {
 		if m.ReplicaURL == "" {
 			continue
 		}
+		dbPath := d.resolveHostSQLitePath(m.OrgID, m.AppName, m.SQLitePath)
+		if _, err := d.secureSQLiteHostPath(m.OrgID, m.AppName, dbPath); err != nil {
+			d.audit.Record(AuditEvent{Type: "litestream_degraded", OrgID: m.OrgID,
+				AppName: m.AppName, Detail: "sqlite path rejected: " + err.Error()})
+			continue
+		}
 		var access, secret string
 		if strings.HasPrefix(m.ReplicaURL, "s3://sc-managed/") {
 			access, secret = d.managedReplicaCreds()
 		}
 		r.Start(tenantKey(m.OrgID, m.AppName), ReplicaSpec{
-			DBPath:     d.resolveHostSQLitePath(m.OrgID, m.AppName, m.SQLitePath),
+			DBPath:     dbPath,
 			ReplicaURL: m.ReplicaURL,
 			SyncMs:     m.SyncMs,
 			AccessKey:  access,
@@ -440,6 +451,9 @@ func (d *Daemon) RestoreSnapshot(ctx context.Context, orgID, appName string) (*S
 	}
 
 	resolved := d.resolveHostSQLitePath(orgID, appName, meta.SQLitePath)
+	if _, err := d.secureSQLiteHostPath(orgID, appName, resolved); err != nil {
+		return nil, err
+	}
 	snap, err := d.storage.Restore(orgID, appName, resolved)
 	if err != nil {
 		// Restore is atomic (stage+rename) — the live file is untouched on
@@ -963,6 +977,80 @@ func (d *Daemon) resolveHostSQLitePath(orgID, appName, cfgPath string) string {
 	return filepath.Join(d.storage.ReplicaDir(), "hostdata", orgID, appName, filepath.FromSlash(rel))
 }
 
+// resolveExisting resolves symlinks in the deepest existing ancestor of
+// path and re-appends the missing tail lexically — the db file may not
+// exist yet when a deploy first verifies the path.
+func resolveExisting(path string) (string, error) {
+	probe := path
+	var tail []string
+	for {
+		if _, err := os.Lstat(probe); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			return "", fmt.Errorf("no existing ancestor for %q", path)
+		}
+		tail = append(tail, filepath.Base(probe))
+		probe = parent
+	}
+	resolved, err := filepath.EvalSymlinks(probe)
+	if err != nil {
+		return "", err
+	}
+	for i := len(tail) - 1; i >= 0; i-- {
+		resolved = filepath.Join(resolved, tail[i])
+	}
+	return resolved, nil
+}
+
+// secureSQLiteHostPath verifies a resolved sqlite backing path stays inside
+// this app's hostdata subtree and isn't a symlink. The container shares the
+// bind-mounted directory and can swap the db (or a parent dir) for a
+// symlink to any host file; host-side readers — litestream, WAL sync,
+// snapshot restore — must not follow it outside hostdata/<org>/<app>.
+// The check runs at spawn and on every sync/restore; a swap between the
+// check and a reader's own open() remains a residual race litestream
+// cannot close from outside.
+func (d *Daemon) secureSQLiteHostPath(orgID, appName, hostPath string) (string, error) {
+	if hostPath == "" {
+		return "", nil
+	}
+	tenantRoot := filepath.Join(d.storage.ReplicaDir(), "hostdata", orgID, appName)
+	absRoot, err := filepath.Abs(tenantRoot)
+	if err != nil {
+		return "", err
+	}
+	absPath, err := filepath.Abs(hostPath)
+	if err != nil {
+		return "", err
+	}
+	// Lexical containment first — resolveHostSQLitePath output is already
+	// Join-cleaned, but never trust the input shape.
+	rel, err := filepath.Rel(absRoot, absPath)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("sqlite path %q escapes tenant storage", hostPath)
+	}
+	resolvedRoot, err := resolveExisting(absRoot)
+	if err != nil {
+		return "", err
+	}
+	resolvedPath, err := resolveExisting(absPath)
+	if err != nil {
+		return "", err
+	}
+	rel, err = filepath.Rel(resolvedRoot, resolvedPath)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("sqlite path %q resolves outside tenant storage", hostPath)
+	}
+	if fi, err := os.Lstat(absPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("sqlite path %q is a symlink", hostPath)
+	}
+	return hostPath, nil
+}
+
 func (d *Daemon) syncWALIfPresent(orgID, appName string) (*SnapshotMetadata, error) {
 	d.metaMu.RLock()
 	meta, ok := d.appMeta[tenantKey(orgID, appName)]
@@ -972,6 +1060,9 @@ func (d *Daemon) syncWALIfPresent(orgID, appName string) (*SnapshotMetadata, err
 	}
 
 	resolved := d.resolveHostSQLitePath(orgID, appName, meta.SQLitePath)
+	if _, err := d.secureSQLiteHostPath(orgID, appName, resolved); err != nil {
+		return nil, err
+	}
 	if _, err := os.Stat(resolved); err == nil {
 		snap, err := d.storage.SyncWAL(orgID, appName, resolved)
 		if err != nil {

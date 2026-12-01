@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -40,6 +41,9 @@ var (
 type SourceStore struct {
 	root     string
 	maxBytes int64
+	// sessionsMu serializes chunk-session admission (count + create) so
+	// concurrent first PUTs can't race past maxChunkSessions.
+	sessionsMu sync.Mutex
 }
 
 // NewSourceStore returns a store rooted at <root>; maxBytes<=0 uses the
@@ -347,16 +351,27 @@ func (s *SourceStore) PutChunk(orgID, appName, uploadID string, index int, r io.
 	if err != nil {
 		return err
 	}
-	maxIndex := int64(s.maxBytes/maxChunkBytes) + 1
+	// The index bound assumes chunks of at least 64KiB — clients may send
+	// up to maxChunkBytes each, but smaller chunks are legal, so sizing
+	// the space by maxChunkBytes would reject valid maxBytes bundles
+	// (the CP relay sends 512KiB chunks).
+	maxIndex := int64(s.maxBytes/(64<<10)) + 1
 	if int64(index) < 0 || int64(index) > maxIndex {
 		return fmt.Errorf("%w: chunk index %d out of range", ErrSourceInvalid, index)
 	}
+	// Admission (sweep + create) must be atomic: concurrent first PUTs
+	// for different upload IDs would otherwise all observe <cap active
+	// sessions and all create dirs, bypassing maxChunkSessions.
+	s.sessionsMu.Lock()
 	if err := s.sweepChunkSessions(orgID, appName, dir); err != nil {
+		s.sessionsMu.Unlock()
 		return err
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		s.sessionsMu.Unlock()
 		return fmt.Errorf("create chunk dir: %w", err)
 	}
+	s.sessionsMu.Unlock()
 	tmp := filepath.Join(dir, fmt.Sprintf(".chunk-%08d.tmp", index))
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
