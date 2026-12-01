@@ -95,6 +95,9 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 	mux.HandleFunc("GET /v1/apps/{org}/{app}/env", d.handleAppEnv)
 	mux.HandleFunc("PUT /v1/apps/{org}/{app}/visibility", d.handleSetVisibility)
 	mux.HandleFunc("POST /v1/apps/{org}/{app}/restore", d.handleSnapshotRestore)
+	mux.HandleFunc("GET /v1/alerts", d.handleListAlerts)
+	mux.HandleFunc("POST /v1/alerts", d.handlePutAlert)
+	mux.HandleFunc("DELETE /v1/alerts", d.handleDeleteAlert)
 	mux.HandleFunc("POST /v1/apps/{org}/{app}/shares", d.handleMintShare)
 	mux.HandleFunc("DELETE /v1/apps/{org}/{app}/shares", d.handleRevokeShare)
 	mux.HandleFunc("GET /v1/gate/{org}/{app}", d.handleGate)
@@ -566,6 +569,72 @@ func (d *Daemon) handleSnapshotRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeHTTPJSON(w, http.StatusOK, snap)
+}
+
+// --- alert rules (Paper 14b) ------------------------------------------
+// Org-scoped via ?org_id= (GET/DELETE) or body org_id (POST); scoped
+// tokens are authorized by extractTargetOrgApp like every org surface.
+
+func (d *Daemon) handleListAlerts(w http.ResponseWriter, r *http.Request) {
+	orgID := r.URL.Query().Get("org_id")
+	if orgID == "" {
+		writeHTTPError(w, http.StatusBadRequest, "org_id required")
+		return
+	}
+	// Catch up firing state before reporting — rules may predate the
+	// last budget mutation (e.g. rule created after spend accumulated).
+	d.alertsForOrg(orgID)
+	states := d.alerts.List(orgID, func(appName string) (AppBudgetState, bool) {
+		st, ok := d.budget.State(orgID, appName)
+		return st, ok
+	})
+	writeHTTPJSON(w, http.StatusOK, map[string]any{"alerts": states})
+}
+
+// alertsForOrg re-evaluates every app's budget state so List reports
+// fresh firing flags even between mutations.
+func (d *Daemon) alertsForOrg(orgID string) {
+	for _, a := range d.ListApps() {
+		if a.OrgID != orgID {
+			continue
+		}
+		for _, ev := range d.alerts.Evaluate(orgID, a.AppName, a.Budget) {
+			ev.Timestamp = time.Now().UTC()
+			d.audit.Record(ev)
+		}
+	}
+}
+
+func (d *Daemon) handlePutAlert(w http.ResponseWriter, r *http.Request) {
+	var req AlertRule
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	if err := ValidateAlertRule(&req); err != nil {
+		writeHTTPError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	saved := d.alerts.Put(&req)
+	d.persistNow()
+	d.audit.Record(AuditEvent{Type: "alert_rule_set", OrgID: req.OrgID, AppName: req.AppName,
+		Detail: fmt.Sprintf("rule=%s metric=%s op=%s threshold=%.2f", saved.ID, req.Metric, req.Op, req.Threshold)})
+	writeHTTPJSON(w, http.StatusOK, saved)
+}
+
+func (d *Daemon) handleDeleteAlert(w http.ResponseWriter, r *http.Request) {
+	orgID := r.URL.Query().Get("org_id")
+	id := r.URL.Query().Get("id")
+	if orgID == "" || id == "" {
+		writeHTTPError(w, http.StatusBadRequest, "org_id and id required")
+		return
+	}
+	if !d.alerts.Delete(orgID, id) {
+		writeHTTPError(w, http.StatusNotFound, "alert rule not found")
+		return
+	}
+	d.persistNow()
+	d.audit.Record(AuditEvent{Type: "alert_rule_deleted", OrgID: orgID, Detail: "rule=" + id})
+	writeHTTPJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
 func (d *Daemon) handleDeleteApp(w http.ResponseWriter, r *http.Request) {

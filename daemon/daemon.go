@@ -80,6 +80,7 @@ type DaemonState struct {
 	Bindings    map[string]RepoBinding       `json:"bindings,omitempty"`
 	Tokens      map[string]TokenRecord       `json:"tokens,omitempty"`
 	CloudLink   *CloudLink                   `json:"cloud_link,omitempty"`
+	Alerts      map[string]*AlertRule        `json:"alerts,omitempty"`
 }
 
 type DeploymentResult struct {
@@ -132,6 +133,7 @@ type Daemon struct {
 	tokens        map[string]TokenRecord
 	cloudMu       sync.Mutex
 	cloudLink     *CloudLink
+	alerts        *AlertEngine
 	serveCtx      context.Context
 	mcpHandler    atomic.Pointer[http.Handler]
 	tunnelRunning atomic.Bool
@@ -647,6 +649,7 @@ func NewDaemon(cgroupRoot, replicaRoot string) *Daemon {
 		tokens:     make(map[string]TokenRecord),
 		deliveries: make(map[string]time.Time),
 		snapshots:  make(map[string]*SnapshotMetadata),
+		alerts:     NewAlertEngine(),
 	}
 	d.router.SetHealthPathProvider(func(orgID, appName string) string {
 		d.metaMu.RLock()
@@ -732,6 +735,16 @@ func NewDaemon(cgroupRoot, replicaRoot string) *Daemon {
 				defer cancel()
 				_ = notifier.Notify(ctx, payload)
 			}()
+		}
+	})
+	// Alert rules (Paper 14b): evaluate on every budget-state mutation.
+	// Every Daemon-level budget mutator persists state after the call, so
+	// this callback only audits firing transitions — persisting here would
+	// deadlock (budget methods run under d.mu; SaveState takes d.mu).
+	d.budget.SetStateCallback(func(orgID, appName string, state AppBudgetState) {
+		for _, ev := range d.alerts.Evaluate(orgID, appName, state) {
+			ev.Timestamp = time.Now().UTC()
+			d.audit.Record(ev)
 		}
 	})
 	return d
@@ -1556,6 +1569,7 @@ func (d *Daemon) LoadState(path string) error {
 
 	d.seq = st.Seq
 	d.budget.RestoreStates(st.Budgets)
+	d.alerts.Restore(st.Alerts)
 	d.budget.mu.Lock()
 	d.budget.orgQuotas = make(map[string]float64, len(st.OrgQuotas))
 	for k, v := range st.OrgQuotas {
@@ -1701,6 +1715,7 @@ func (d *Daemon) SaveState(path string) error {
 		Bindings:    bindingsCopy,
 		Tokens:      tokensCopy,
 		CloudLink:   d.cloudLink,
+		Alerts:      d.alerts.Snapshot(),
 	}
 
 	data, err := json.MarshalIndent(st, "", "  ")

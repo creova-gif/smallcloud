@@ -1513,3 +1513,93 @@ func TestOrgNameUniquePerAccount(t *testing.T) {
 		t.Fatalf("same name across accounts must be allowed: %v", err)
 	}
 }
+
+// Alert-rule relays: org_id canonicalizes to the tenant slug on every
+// verb; rule bodies pass through with org rewritten.
+func TestAlertRelays(t *testing.T) {
+	store, h, _, token, org, reg := linkedFixture(t)
+	store.NoteSeen(reg.Daemon.ID)
+	daemonID := reg.Daemon.ID
+	req := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		r := httptest.NewRequest(method, path, rdr)
+		r.Header.Set("Authorization", "Bearer "+token)
+		if body != nil {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+
+	// List: org_id query carries the canonical slug.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "GET" || task.Path != "/v1/alerts?org_id=acme" {
+			t.Errorf("bad alerts list task: %s %s", task.Method, task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"alerts":[{"id":"al_1","org_id":"acme","metric":"budget_spend_usd","op":"gte","threshold":50,"severity":"warning","enabled":true,"firing":true,"value":60}]}`)})
+	}()
+	rec := req("GET", "/v1/alerts?org_id="+org.ID, nil)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("al_1")) {
+		t.Fatalf("alerts list: %d %s", rec.Code, rec.Body)
+	}
+
+	// Put: org_id in body resolves id-form → slug; other fields pass through.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "POST" || task.Path != "/v1/alerts" {
+			t.Errorf("bad alert put task: %s %s", task.Method, task.Path)
+		}
+		var m map[string]any
+		_ = json.Unmarshal(task.Body, &m)
+		if m["org_id"] != "acme" {
+			t.Errorf("org_id not canonicalized: %v", m["org_id"])
+		}
+		if m["metric"] != "budget_spend_pct" || m["app_name"] != "demo" {
+			t.Errorf("rule fields lost: %s", task.Body)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"id":"al_2","org_id":"acme","metric":"budget_spend_pct","op":"gte","threshold":80,"severity":"critical","enabled":true}`)})
+	}()
+	rec = req("POST", "/v1/alerts", map[string]any{
+		"org_id": org.ID, "app_name": "demo", "metric": "budget_spend_pct",
+		"op": "gte", "threshold": 80, "severity": "critical", "enabled": true,
+	})
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("al_2")) {
+		t.Fatalf("alert put: %d %s", rec.Code, rec.Body)
+	}
+
+	// Delete: org + id query params reach the daemon.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "DELETE" ||
+			!strings.HasPrefix(task.Path, "/v1/alerts?org_id=acme&id=al_2") {
+			t.Errorf("bad alert delete task: %s %s", task.Method, task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"deleted":true}`)})
+	}()
+	rec = req("DELETE", "/v1/alerts?org_id="+org.ID+"&id=al_2", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alert delete: %d %s", rec.Code, rec.Body)
+	}
+
+	// Missing org_id → 400 on all verbs before any tunnel traffic.
+	for _, tc := range []struct{ m, p string }{
+		{"GET", "/v1/alerts"},
+		{"DELETE", "/v1/alerts?id=al_2"},
+	} {
+		if rec := req(tc.m, tc.p, nil); rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s %s: expected 400, got %d", tc.m, tc.p, rec.Code)
+		}
+	}
+	if rec := req("POST", "/v1/alerts", map[string]any{"metric": "budget_spend_usd"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST no org_id: expected 400, got %d", rec.Code)
+	}
+}

@@ -560,6 +560,48 @@ components:
         detail:
           type: string
 
+    AlertRule:
+      type: object
+      required: [org_id, metric, op, threshold, severity, enabled]
+      properties:
+        id:
+          type: string
+          description: Assigned by the daemon on create; omit to create.
+        org_id:
+          type: string
+        app_name:
+          type: string
+          description: Empty applies the rule to every app in the org.
+        metric:
+          type: string
+          enum: [budget_spend_pct, budget_spend_usd, app_halted]
+        op:
+          type: string
+          enum: [gte, gt, lte, lt, eq, neq]
+        threshold:
+          type: number
+        severity:
+          type: string
+          enum: [info, warning, critical]
+        enabled:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+
+    AlertStatus:
+      allOf:
+        - $ref: "#/components/schemas/AlertRule"
+        - type: object
+          properties:
+            firing:
+              type: boolean
+            value:
+              type: number
+            firing_since:
+              type: string
+              format: date-time
+
     CanaryDecision:
       type: object
       required: [org_id, app_name, standby_upstream, healthy, action]
@@ -1277,6 +1319,96 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /v1/alerts:
+    get:
+      summary: List alert rules with live firing state
+      operationId: listAlerts
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Alert rules joined with current evaluation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [alerts]
+                properties:
+                  alerts:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AlertStatus"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    post:
+      summary: Create or update an alert rule
+      operationId: putAlert
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AlertRule"
+      responses:
+        "200":
+          description: The persisted rule (id assigned on create)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlertRule"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    delete:
+      summary: Delete an alert rule
+      operationId: deleteAlert
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Rule deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted:
+                    type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/TooManyRequests"
 

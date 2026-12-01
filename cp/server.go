@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -82,6 +83,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/events", s.handleEvents)
 	mux.HandleFunc("GET /v1/apps", s.handleAppsList)
 	mux.HandleFunc("GET /v1/metrics", s.handleMetrics)
+	mux.HandleFunc("GET /v1/alerts", s.handleAlertsList)
+	mux.HandleFunc("POST /v1/alerts", s.handleAlertPut)
+	mux.HandleFunc("DELETE /v1/alerts", s.handleAlertDelete)
 	mux.HandleFunc("POST /v1/webhooks/github", s.handleGitHubWebhook)
 	mux.HandleFunc("POST /v1/tunnel/events", s.handleTunnelEvents)
 	// CP-2: Stripe webhook (own signature verify), subscription +
@@ -698,6 +702,63 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	s.relayOrgRequest(w, r, acct.ID, org.Name, "GET",
 		"/metrics?org_id="+org.Name, nil, "")
+}
+
+// --- alert rules (Paper 14b) --------------------------------------------
+// Org-scoped CRUD relayed to the daemon's /v1/alerts; org_id is
+// canonicalized to the tenant slug like every other org surface.
+
+func (s *Server) handleAlertsList(w http.ResponseWriter, r *http.Request) {
+	acct, org := s.tokenOrg(w, r)
+	if org == nil {
+		return
+	}
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "GET",
+		"/v1/alerts?org_id="+org.Name, nil, "")
+}
+
+func (s *Server) handleAlertPut(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var rule map[string]any
+	if err := json.Unmarshal(body, &rule); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	orgParam, _ := rule["org_id"].(string)
+	orgParam = strings.TrimSpace(orgParam)
+	if orgParam == "" {
+		writeErr(w, http.StatusBadRequest, "org_id required")
+		return
+	}
+	org := s.appOrg(w, acct, orgParam)
+	if org == nil {
+		return
+	}
+	rule["org_id"] = org.Name
+	out, _ := json.Marshal(rule)
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "POST", "/v1/alerts", out, "application/json")
+}
+
+func (s *Server) handleAlertDelete(w http.ResponseWriter, r *http.Request) {
+	acct, org := s.tokenOrg(w, r)
+	if org == nil {
+		return
+	}
+	id := r.URL.Query().Get("id")
+	if id == "" {
+		writeErr(w, http.StatusBadRequest, "id required")
+		return
+	}
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "DELETE",
+		"/v1/alerts?org_id="+org.Name+"&id="+url.QueryEscape(id), nil, "")
 }
 
 // --- scoped API tokens (Settings & Secrets) -----------------------------
