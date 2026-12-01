@@ -57,8 +57,8 @@ Parity status: `cp/console/index.html` was rebuilt to the Paper console page (p-
 
 | Gate | Status |
 |---|---|
-| Core workflows end-to-end | ✅ e2e-smoke 12/12: build→CP→account/org/link→daemon→tunnel→deploy--cloud→bind→HMAC webhook→deploy→/mcp |
-| Security | ✅ scoped tokens, HMAC webhooks, SSRF allowlists, relay org canonicalization, env sealed at rest, managed app auth, fail-closed bind — all tested |
+| Core workflows end-to-end | ✅ e2e-smoke 15/15: build→CP→account/org/link→daemon→tunnel→deploy--cloud→bind→HMAC webhook→deploy→alerts+channels→preview lifecycle→/mcp |
+| Security | ✅ scoped tokens, HMAC webhooks, SSRF allowlists (codeload + tenant webhook targets), relay org canonicalization + path/query escaping, env sealed at rest + toml-parity key rules on the env API, managed app auth, share-token cap, fail-closed bind — all tested |
 | API surface integrity | ✅ OpenAPI drift test locks 41 routes to spec; registry drift test locks MCP tools |
 | Billing | ⚠️ code-complete in Stripe test mode; live-mode keys + tax/legal review needed |
 | Data protection | ✅ per-org isolation tested; account-scoped org resolution; audit log ring-buffered |
@@ -94,7 +94,7 @@ unmeasured here.
 6. ~~Template gallery~~ — **shipped**: embedded catalog (`templates` pkg), `smallcloud templates` + `init` scaffolding
 7. Held drift: commit `brand/*` + ADR-005..009 when reviewed
 
-Done since first audit: env-at-rest encryption (`SMALLCLOUD_STATE_KEY`), managed app auth (§7 shipped), deploy pipeline benchmarks (§6 measured), EdgeGate evaluation + `SMALLCLOUD_EGRESS=edgegate` adapter, console→Paper fidelity rebuild, CP `GET /v1/events` relay, template gallery (`smallcloud templates` + embedded `init` scaffolding).
+Done since first audit: env-at-rest encryption (`SMALLCLOUD_STATE_KEY`), managed app auth (§7 shipped), deploy pipeline benchmarks (§6 measured), EdgeGate evaluation + `SMALLCLOUD_EGRESS=edgegate` adapter, console→Paper fidelity rebuild, CP `GET /v1/events` relay, template gallery (`smallcloud templates` + embedded `init` scaffolding), alert rules + signed notification channels across daemon/CP/console/CLI/MCP, git bindings + preview lifecycle, security hardening pass (webhook-target SSRF guard, env-key parity, relay escaping, share cap), e2e-smoke extended to 15 steps covering alerts/channels/previews over real tunnels.
 
 ## 7. Managed app auth — implementation design (next item)
 
