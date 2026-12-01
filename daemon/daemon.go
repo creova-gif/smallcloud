@@ -57,6 +57,7 @@ type AppStatus struct {
 	MeteringStale bool              `json:"metering_stale,omitempty"`
 	Litestream    *ReplicaStatus    `json:"litestream,omitempty"`
 	Usage         *AppUsage         `json:"usage,omitempty"`
+	Visibility    string            `json:"visibility,omitempty"`
 }
 
 // AppUsage is the since-boot request/egress counter diagnostic surfaced
@@ -1322,6 +1323,7 @@ func (d *Daemon) Status(orgID, appName string) (AppStatus, error) {
 		cp := *snap
 		snapCopy = &cp
 	}
+	visibility := d.appMeta[tenantKey(orgID, appName)].Visibility
 	d.metaMu.RUnlock()
 
 	return AppStatus{
@@ -1333,6 +1335,7 @@ func (d *Daemon) Status(orgID, appName string) (AppStatus, error) {
 		LastSnapshot:  snapCopy,
 		Litestream:    d.replicaStatus(tenantKey(orgID, appName)),
 		Usage:         d.usageFor(orgID, appName),
+		Visibility:    visibility,
 	}, nil
 }
 
@@ -1407,6 +1410,7 @@ func (d *Daemon) ListApps() []AppStatus {
 			Route:        route,
 			Budget:       budgetState,
 			LastSnapshot: snap,
+			Visibility:   meta.Visibility,
 		})
 	}
 

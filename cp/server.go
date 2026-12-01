@@ -65,6 +65,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/deploy", s.handleDeploy)
 	mux.HandleFunc("POST /v1/preview", s.handlePreviewDeploy)
 	mux.HandleFunc("PUT /v1/apps/{org}/{app}/source", s.handleUploadSource)
+	mux.HandleFunc("GET /v1/apps/{org}/{app}/status", s.handleAppStatus)
+	mux.HandleFunc("GET /v1/apps/{org}/{app}/logs", s.handleAppLogs)
+	mux.HandleFunc("POST /v1/apps/{org}/{app}/rollback", s.handleAppRollback)
+	mux.HandleFunc("POST /v1/apps/{org}/{app}/canary", s.handleAppCanary)
+	mux.HandleFunc("DELETE /v1/apps/{org}/{app}", s.handleAppDelete)
+	mux.HandleFunc("PUT /v1/apps/{org}/{app}/visibility", s.handleAppVisibility)
+	mux.HandleFunc("POST /v1/apps/{org}/{app}/shares", s.handleAppShareMint)
+	mux.HandleFunc("DELETE /v1/apps/{org}/{app}/shares", s.handleAppShareRevoke)
 	mux.HandleFunc("GET /v1/events", s.handleEvents)
 	mux.HandleFunc("POST /v1/webhooks/github", s.handleGitHubWebhook)
 	mux.HandleFunc("POST /v1/tunnel/events", s.handleTunnelEvents)
@@ -414,6 +422,169 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	q.Set("org_id", org.Name)
 	s.relayOrgRequest(w, r, acct.ID, org.Name, "GET", "/v1/events?"+q.Encode(), nil, "")
+}
+
+// appOrg resolves the {org} path value (id- or name-form) for app-scoped
+// relays; writes the error response and returns nil on failure.
+func (s *Server) appOrg(w http.ResponseWriter, acct *Account, orgParam string) *Org {
+	org := s.store.OrgForAccount(acct.ID, orgParam)
+	if org == nil {
+		writeErr(w, http.StatusForbidden, "org not found for account")
+		return nil
+	}
+	return org
+}
+
+// appAuth is the shared account-auth prelude for app-scoped relays.
+func (s *Server) appAuth(w http.ResponseWriter, r *http.Request) *Account {
+	acct := s.accountAuth(r)
+	if acct == nil {
+		writeErr(w, http.StatusUnauthorized, "account token required")
+	}
+	return acct
+}
+
+func (s *Server) handleAppStatus(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	org := s.appOrg(w, acct, r.PathValue("org"))
+	if org == nil {
+		return
+	}
+	path := "/v1/status?org_id=" + org.Name + "&app_name=" + r.PathValue("app")
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "GET", path, nil, "")
+}
+
+func (s *Server) handleAppLogs(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	org := s.appOrg(w, acct, r.PathValue("org"))
+	if org == nil {
+		return
+	}
+	q := r.URL.Query()
+	path := "/v1/logs?org_id=" + org.Name + "&app=" + r.PathValue("app")
+	for _, k := range []string{"tail", "release_id"} {
+		if v := q.Get(k); v != "" {
+			path += "&" + k + "=" + v
+		}
+	}
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "GET", path, nil, "")
+}
+
+func (s *Server) handleAppRollback(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	org := s.appOrg(w, acct, r.PathValue("org"))
+	if org == nil {
+		return
+	}
+	body, _ := json.Marshal(map[string]string{
+		"org_id":   org.Name,
+		"app_name": r.PathValue("app"),
+	})
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "POST", "/v1/rollback", body, "application/json")
+}
+
+func (s *Server) handleAppCanary(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	org := s.appOrg(w, acct, r.PathValue("org"))
+	if org == nil {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var req struct {
+		CanaryWeight int `json:"canary_weight"`
+	}
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid canary body")
+			return
+		}
+	}
+	out, _ := json.Marshal(map[string]any{
+		"org_id":        org.Name,
+		"app_name":      r.PathValue("app"),
+		"canary_weight": req.CanaryWeight,
+	})
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "POST", "/v1/canary", out, "application/json")
+}
+
+func (s *Server) handleAppDelete(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	org := s.appOrg(w, acct, r.PathValue("org"))
+	if org == nil {
+		return
+	}
+	path := "/v1/apps?org_id=" + org.Name + "&app=" + r.PathValue("app")
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "DELETE", path, nil, "")
+}
+
+// handleAppVisibility relays the visibility flip verbatim — the daemon
+// route is path-scoped, so org id/name canonicalization happens inside
+// relayOrgRequest's path-segment rewrite.
+func (s *Server) handleAppVisibility(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	orgParam := r.PathValue("org")
+	if s.appOrg(w, acct, orgParam) == nil {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	path := "/v1/apps/" + orgParam + "/" + r.PathValue("app") + "/visibility"
+	s.relayOrgRequest(w, r, acct.ID, orgParam, "PUT", path, body, "application/json")
+}
+
+func (s *Server) handleAppShareMint(w http.ResponseWriter, r *http.Request) {
+	s.relayAppShare(w, r, "POST")
+}
+
+func (s *Server) handleAppShareRevoke(w http.ResponseWriter, r *http.Request) {
+	s.relayAppShare(w, r, "DELETE")
+}
+
+func (s *Server) relayAppShare(w http.ResponseWriter, r *http.Request, method string) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	orgParam := r.PathValue("org")
+	if s.appOrg(w, acct, orgParam) == nil {
+		return
+	}
+	var body []byte
+	var err error
+	if method != "GET" {
+		body, err = io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	path := "/v1/apps/" + orgParam + "/" + r.PathValue("app") + "/shares"
+	s.relayOrgRequest(w, r, acct.ID, orgParam, method, path, body, "application/json")
 }
 
 // canonicalizeOrgRef rewrites an id-form org reference to the canonical

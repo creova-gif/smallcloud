@@ -37,7 +37,7 @@ This document is the consolidated answer to the CREOVA commercial-readiness dire
 
 21-page design system: tokens (cloud/sage/mist/ink/pine/mint/evergreen palette; Space Grotesk display, Inter UI, JetBrains Mono, Instrument Serif editorial; 4px spacing scale), core + infrastructure components, high-fidelity console, deployments, budgets, infra/storage, observability + alerts/SLOs, marketing site, DX/CLI, accessibility, engineering handoff.
 
-Parity status: `cp/console/index.html` was rebuilt to the Paper Overview artboard (p-B-0): rail nav w/ budget badge, stat cards, dark BUDGET PROTECTION panel, real audit-events feed via CP `GET /v1/events`, live daemon footer, <860px icon rail. `brand/` (uncommitted working set: `SMALLCLOUD_DESIGN_HANDOFF`, `COMPONENT_REGISTRY`, `SCREEN_INVENTORY`, `DEPLOYMENT_UX`, `BUDGET_UX`, `SECURITY_UX`, `DESIGN_QA`) is the mapping layer. Remaining fidelity work is per-app budget *caps* (CP API exposes metered spend, not caps) and the observability/alerts screens.
+Parity status: `cp/console/index.html` was rebuilt to the Paper console page (p-B-0). Overview artboard: rail nav w/ budget badge, stat cards, dark BUDGET PROTECTION panel, real audit-events feed via CP `GET /v1/events`, live daemon footer, <860px icon rail. App Detail artboard (XI-0): clickable app rows → detail view with Overview/Releases/Domains/Storage/Settings tabs — traffic-split canary slider, release history + rollback, live log tail, budget-metered panel, litestream/storage state, visibility toggle + share-link mint/revoke, delete — all backed by new CP relays (`GET /v1/apps/{o}/{a}/status|logs`, `POST rollback|canary|shares`, `PUT visibility`, `DELETE shares|app`) verified in `TestAppRelays`. `brand/` (uncommitted working set) is the mapping layer. Remaining fidelity work: per-app budget *caps* (CP API exposes metered spend, not caps), observability/alerts screens, onboarding/first-deploy/offboarding artboards.
 
 ## 3. Differentiation (vs Vercel / Railway / Render / Fly / Netlify / Supabase)
 
@@ -64,7 +64,7 @@ Parity status: `cp/console/index.html` was rebuilt to the Paper Overview artboar
 | Data protection | ✅ per-org isolation tested; account-scoped org resolution; audit log ring-buffered |
 | Backup/recovery | ✅ litestream replication + `/v1/drill` restore-drill receipt; GCS CAS leases **planned** |
 | Docs | ✅ README, DEPLOYMENT.md, openapi.yaml, 12 ADRs, design docs |
-| Design fidelity | ✅ console rebuilt to Paper Overview artboard; observability/alerts screens outstanding |
+| Design fidelity | ✅ console at Paper fidelity for Overview + App Detail (XI-0); observability/alerts + onboarding screens outstanding |
 | Demo walkthrough | ✅ e2e-smoke is the scripted agent-creates-app→deploys→shares demo |
 
 **Verdict: private-beta ready** for trusted-team use. **Not commercial-release-ready** until: live Stripe + dunning (ops/config work — the last hard blocker). Not enterprise-ready until additionally: §4.2 Boxlet substrate (or signed-off Docker hardening), CP→Postgres, edge reads, GCS CAS.

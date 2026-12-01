@@ -385,6 +385,184 @@ func TestEventsRelay(t *testing.T) {
 	}
 }
 
+// The app-scoped relays give the console per-app operations: status, logs,
+// rollback, canary, visibility, share tokens and delete — all account-auth'd,
+// org-canonicalized, verbatim to the org's daemon.
+func TestAppRelays(t *testing.T) {
+	store, h, _, token, org, reg := linkedFixture(t)
+	store.NoteSeen(reg.Daemon.ID)
+	daemonID := reg.Daemon.ID
+	req := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		r := httptest.NewRequest(method, path, rdr)
+		r.Header.Set("Authorization", "Bearer "+token)
+		if body != nil {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+
+	// Unauthed → 401 on every relay.
+	r := httptest.NewRequest("GET", "/v1/apps/acme/demo/status", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthed status: %d", rec.Code)
+	}
+
+	// Status: canonical org + app query, verbatim daemon body.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "GET" ||
+			!strings.HasPrefix(task.Path, "/v1/status?") ||
+			!strings.Contains(task.Path, "org_id=acme") ||
+			!strings.Contains(task.Path, "app_name=demo") {
+			t.Errorf("bad status task: %s %s", task.Method, task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Headers: map[string]string{"Content-Type": "application/json"},
+			Body:    []byte(`{"app_name":"demo","route":{"domain":"demo.acme.example.com"}}`)})
+	}()
+	rec = req("GET", "/v1/apps/acme/demo/status", nil)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("demo.acme")) {
+		t.Fatalf("status: %d %s", rec.Code, rec.Body)
+	}
+
+	// Logs: tail/release_id filters pass through.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if !strings.Contains(task.Path, "app=demo") ||
+			!strings.Contains(task.Path, "tail=50") ||
+			!strings.Contains(task.Path, "release_id=rel_9") {
+			t.Errorf("bad logs task: %s", task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"logs":"line1\nline2"}`)})
+	}()
+	rec = req("GET", "/v1/apps/acme/demo/logs?tail=50&release_id=rel_9", nil)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("line1")) {
+		t.Fatalf("logs: %d %s", rec.Code, rec.Body)
+	}
+
+	// Rollback: synthesized daemon body carries canonical org + app.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "POST" || task.Path != "/v1/rollback" {
+			t.Errorf("bad rollback task: %s %s", task.Method, task.Path)
+		}
+		var m map[string]string
+		_ = json.Unmarshal(task.Body, &m)
+		if m["org_id"] != "acme" || m["app_name"] != "demo" {
+			t.Errorf("bad rollback body: %s", task.Body)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200, Body: []byte(`{"ok":true}`)})
+	}()
+	rec = req("POST", "/v1/apps/acme/demo/rollback", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rollback: %d %s", rec.Code, rec.Body)
+	}
+
+	// Canary: client weight passes through.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		var m map[string]any
+		_ = json.Unmarshal(task.Body, &m)
+		if m["canary_weight"] != float64(25) || m["app_name"] != "demo" {
+			t.Errorf("bad canary body: %s", task.Body)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200, Body: []byte(`{"ok":true}`)})
+	}()
+	rec = req("POST", "/v1/apps/acme/demo/canary", map[string]int{"canary_weight": 25})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("canary: %d %s", rec.Code, rec.Body)
+	}
+
+	// Visibility with id-form org → path canonicalizes to the tenant slug.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "PUT" || task.Path != "/v1/apps/acme/demo/visibility" {
+			t.Errorf("bad visibility task: %s %s", task.Method, task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200, Body: []byte(`{"ok":true}`)})
+	}()
+	rec = req("PUT", "/v1/apps/"+org.ID+"/demo/visibility",
+		map[string]string{"visibility": "private"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("visibility: %d %s", rec.Code, rec.Body)
+	}
+
+	// Share mint: daemon's once-only token response passes through verbatim.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "POST" || task.Path != "/v1/apps/acme/demo/shares" {
+			t.Errorf("bad share task: %s %s", task.Method, task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"token":"sc_share_raw_once"}`)})
+	}()
+	rec = req("POST", "/v1/apps/acme/demo/shares", nil)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("sc_share_raw_once")) {
+		t.Fatalf("share mint: %d %s", rec.Code, rec.Body)
+	}
+
+	// Share revoke: raw token body passes through.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "DELETE" || !bytes.Contains(task.Body, []byte("sc_share_raw_once")) {
+			t.Errorf("bad revoke task: %s %s", task.Method, task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200, Body: []byte(`{"ok":true}`)})
+	}()
+	rec = req("DELETE", "/v1/apps/acme/demo/shares",
+		map[string]string{"token": "sc_share_raw_once"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("share revoke: %d %s", rec.Code, rec.Body)
+	}
+
+	// Delete: query-style daemon path with canonical org.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "DELETE" ||
+			!strings.HasPrefix(task.Path, "/v1/apps?") ||
+			!strings.Contains(task.Path, "org_id=acme") ||
+			!strings.Contains(task.Path, "app=demo") {
+			t.Errorf("bad delete task: %s %s", task.Method, task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200, Body: []byte(`{"ok":true}`)})
+	}()
+	rec = req("DELETE", "/v1/apps/acme/demo", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+
+	// Foreign account → 403 before any tunnel traffic.
+	_, otherTok := store.CreateAccount("mallory@x.io")
+	r = httptest.NewRequest("GET", "/v1/apps/acme/demo/status", nil)
+	r.Header.Set("Authorization", "Bearer "+otherTok)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("foreign status: %d", rec.Code)
+	}
+}
+
+func answerTaskInner(t *testing.T, store *Store, daemonID string) TunnelTask {
+	t.Helper()
+	for i := 0; i < 200; i++ {
+		if task := store.Poll(daemonID, 50*time.Millisecond); task != nil {
+			return *task
+		}
+	}
+	t.Error("task never reached tunnel queue")
+	return TunnelTask{}
+}
+
 // Deploying with the org_* id (rather than the org name) in the toml
 // must canonicalize to org.Name before relaying — the daemon-side
 // tenant slug and the relay token's scope both key on the name.

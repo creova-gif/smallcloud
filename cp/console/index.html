@@ -94,7 +94,27 @@ td{padding:9px 10px;border-bottom:1px solid var(--cloud)}
 #login button{width:100%;padding:11px;border:0;border-radius:8px;background:var(--evergreen);color:#fff;font-weight:600;font-size:14px;cursor:pointer}
 #login button:hover{background:var(--mint-deep)}
 .err{color:var(--red-deep);font-size:12.5px;margin-top:8px}
-@media (max-width:860px){aside{width:64px;padding:14px 6px}nav a,.brand,.foot{font-size:0;padding:10px}.brand .mark{font-size:12px}.approw{grid-template-columns:1fr}.search{display:none}}
+/* ---------- app detail ---------- */
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--mist);margin:16px 0 18px}
+.tabs a{padding:8px 14px;font-size:13px;color:var(--ink-secondary);cursor:pointer;border-bottom:2px solid transparent;font-weight:500}
+.tabs a.on{color:var(--ink);border-color:var(--mint-deep);font-weight:600}
+.detail-grid{display:grid;grid-template-columns:1.35fr 1fr;gap:12px;align-items:start}
+.kv{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px dashed var(--mist);font-size:12.5px}
+.kv:last-child{border-bottom:0}
+.kv span{color:var(--ink-secondary)}
+.kv b{font-weight:600;text-align:right;word-break:break-all}
+.logbox{background:#10140f;color:#cfe3c8;font-family:"JetBrains Mono",monospace;font-size:11px;padding:12px 14px;border-radius:10px;max-height:300px;overflow:auto;white-space:pre-wrap;word-break:break-word}
+.btn.sm{padding:5px 11px;font-size:12px}
+.btn.danger{background:var(--red-deep)}
+.btn.ghost{background:#fff;color:var(--ink);border:1px solid var(--mist)}
+.btn.ghost:hover{background:var(--cloud)}
+.relrow{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--cloud);font-size:12.5px}
+.relrow:last-child{border-bottom:0}
+.mono-s{font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--sage)}
+.tokenbox{background:var(--forest);color:var(--mint);border-radius:10px;padding:12px 14px;font-family:"JetBrains Mono",monospace;font-size:11.5px;word-break:break-all;margin-top:10px}
+.approw{cursor:pointer}.approw:hover{border-color:var(--sage)}
+input[type=range]{width:130px;accent-color:var(--mint-deep)}
+@media (max-width:860px){aside{width:64px;padding:14px 6px}nav a,.brand,.foot{font-size:0;padding:10px}.brand .mark{font-size:12px}.approw{grid-template-columns:1fr}.search{display:none}.detail-grid{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -155,6 +175,8 @@ td{padding:9px 10px;border-bottom:1px solid var(--cloud)}
     <h1 class="title">Budget</h1><div class="sub">Subscriptions and metered spend by org.</div>
     <div id="bg-list"></div>
   </div>
+
+  <div class="page" id="p-app"><div id="app-detail"></div></div>
 </main>
 </div>
 <script>
@@ -227,11 +249,11 @@ async function render(){
 
     document.getElementById('ov-apps').innerHTML = apps.slice(0,8).map(a=>{
       const spendA=(METERS[a.org]||[]).filter(m=>m.app_name===a.app_name).reduce((x,m)=>x+(m.delta_usd||0),0);
-      return `<div class="approw"><div><div class="name">${esc(a.app_name)} ${pill(a.role||'healthy')}</div>
+      return `<div class="approw" onclick='openApp(${JSON.stringify(a.org)},${JSON.stringify(a.app_name)})'><div><div class="name">${esc(a.app_name)} ${pill(a.role||'healthy')}</div>
         <div class="meta mono">${esc(a.org)} · ${esc(a.daemon_id||'')}</div></div>
         <div class="spend"><b>${usd(spendA)}</b> metered${bar(Math.min(100,spendA*3))}</div>
         <div class="rel mono">${esc(a.release_id||'—')}</div></div>`;
-    }).join('') || '<div class="empty">No applications yet — <code>smallcloud deploy</code> to ship one.</div>';
+    }).join('') || '<div class="empty">No applications yet — <code>smallcloud init --template go</code> then <code>smallcloud deploy</code> to ship one.</div>';
 
     // budget protection + events
     let sub=null; try{ if(ORGS[0]) sub=(await api('/v1/subscription?org_id='+encodeURIComponent(ORGS[0].name))).subscription; }catch(e){}
@@ -252,7 +274,7 @@ async function render(){
     // applications page
     document.getElementById('apps-list').innerHTML = apps.map(a=>{
       const spendA=(METERS[a.org]||[]).filter(m=>m.app_name===a.app_name).reduce((x,m)=>x+(m.delta_usd||0),0);
-      return `<div class="approw"><div><div class="name">${esc(a.app_name)} ${pill(a.role||'healthy')}</div>
+      return `<div class="approw" onclick='openApp(${JSON.stringify(a.org)},${JSON.stringify(a.app_name)})'><div><div class="name">${esc(a.app_name)} ${pill(a.role||'healthy')}</div>
         <div class="meta mono">${esc(a.org)} · ${esc(a.daemon_id||'')} · ${esc(a.release_id||'')}</div></div>
         <div class="spend"><b>${usd(spendA)}</b> metered${bar(Math.min(100,spendA*3))}</div>
         <div class="rel mono">${esc((a.deployed_at||'').slice(0,10)||'')}</div></div>`;
@@ -261,7 +283,7 @@ async function render(){
     // deployments page
     document.getElementById('dp-list').innerHTML = ORGS.map(o=>{
       const rows=APPS.filter(a=>a.org===o.name);
-      const lines = rows.length ? rows.map(p=>`<div class="mono" style="margin-top:4px">${esc(p.app_name)} · ${esc(p.release_id||'')} · ${esc(p.daemon_id)}${p.role?' · '+esc(p.role):''}</div>`).join('')
+      const lines = rows.length ? rows.map(p=>`<div class="mono" style="margin-top:4px;cursor:pointer" onclick='openApp(${JSON.stringify(p.org)},${JSON.stringify(p.app_name)})'>${esc(p.app_name)} · ${esc(p.release_id||'')} · ${esc(p.daemon_id)}${p.role?' · '+esc(p.role):''}</div>`).join('')
         : '<div class="mono" style="color:var(--ink-secondary);margin-top:4px">no deploys yet</div>';
       return `<div class="card" style="margin-bottom:10px"><h3>${esc(o.name)}</h3><div class="mono" style="color:var(--ink-secondary)">${o.compute}</div>${lines}</div>`;
     }).join('') || '<div class="empty">No deployments.</div>';
@@ -289,6 +311,187 @@ async function render(){
         <td class="mono">${esc((d.last_seen_at||'').slice(0,19))}</td><td>${pill(liveClass(d.last_seen_at))}</td></tr>`).join('')+
       `</table></div>`;
   }catch(e){ console.error(e); }
+}
+// ---------- app detail ----------
+let CUR=null, APPST=null, APPLOGS='', APPTAB='overview', MINTED='';
+function appBase(){ return '/v1/apps/'+encodeURIComponent(CUR.org)+'/'+encodeURIComponent(CUR.app); }
+async function openApp(org,app){
+  CUR={org,app}; APPTAB='overview'; APPST=null; APPLOGS=''; MINTED='';
+  document.querySelectorAll('.page').forEach(e=>e.classList.remove('active'));
+  document.querySelectorAll('nav a').forEach(e=>e.classList.remove('active'));
+  document.getElementById('p-app').classList.add('active');
+  document.getElementById('crumb').textContent='Applications / '+app;
+  document.getElementById('app-detail').innerHTML='<div class="empty">Loading…</div>';
+  await loadApp();
+}
+async function loadApp(){
+  if(!CUR)return;
+  try{
+    const [st,lg]=await Promise.all([
+      api(appBase()+'/status'),
+      api(appBase()+'/logs?tail=60').catch(()=>({logs:''}))]);
+    APPST=st; APPLOGS=lg.logs||'';
+  }catch(e){ APPST=null; APPLOGS=''; }
+  renderAppDetail();
+}
+function appTab(t){ APPTAB=t; renderAppDetail(); }
+async function appApi(method,suffix,body){
+  const r=await fetch(appBase()+suffix,{method,
+    headers:{Authorization:'Bearer '+T.get(),'Content-Type':'application/json'},
+    body:body===undefined?undefined:JSON.stringify(body)});
+  if(r.status===401){ logout(); return null; }
+  if(!r.ok){ alert('Request failed: '+await r.text()); return null; }
+  const txt=await r.text(); try{return JSON.parse(txt)}catch(e){return {}}
+}
+async function appRollback(){
+  if(!confirm('Roll back '+CUR.app+' to the previous release?'))return;
+  if(await appApi('POST','/rollback',{})){ await loadApp(); render(); }
+}
+async function setCanary(w){
+  if(await appApi('POST','/canary',{canary_weight:w})){ await loadApp(); render(); }
+}
+async function setVis(v){
+  if(await appApi('PUT','/visibility',{visibility:v})){ await loadApp(); render(); }
+}
+async function mintShare(){
+  const j=await appApi('POST','/shares',{});
+  if(j&&j.token){ MINTED=j.token; renderAppDetail(); }
+}
+async function revokeShare(){
+  const tok=prompt('Paste the sc_share_* token to revoke (shown once at mint time):');
+  if(!tok)return;
+  if(await appApi('DELETE','/shares',{token:tok})){ MINTED=''; renderAppDetail(); }
+}
+async function delApp(){
+  if(!confirm('Delete '+CUR.app+'? This stops its containers and removes the route.'))return;
+  if(await appApi('DELETE','')){ CUR=null; show('apps'); render(); }
+}
+function kv(k,v){ return `<div class="kv"><span>${esc(k)}</span><b>${v}</b></div>`; }
+function relRow(rec,activeId){
+  const act=rec.release_id===activeId;
+  return `<div class="relrow"><div><span class="mono-s">${esc(rec.release_id)}</span>
+    ${act?'<span class="pill healthy" style="margin-left:8px">active</span>':''}
+    <div class="mono-s">${esc((rec.deployed_at||'').slice(0,19).replace('T',' '))} · ${esc(rec.upstream||'')}</div></div></div>`;
+}
+function renderAppDetail(){
+  const el=document.getElementById('app-detail');
+  if(!CUR)return;
+  if(!APPST){
+    el.innerHTML=`<div style="margin-bottom:12px"><a href="#" onclick="show('apps');return false" style="color:var(--sage);font-size:12px">← Applications</a></div>
+      <div class="empty">${esc(CUR.app)} — status unavailable. The org's daemon may be offline or the app was deleted.</div>`;
+    return;
+  }
+  const r=APPST.route||{}, b=APPST.budget||{}, u=APPST.usage||{}, vis=APPST.visibility||'public';
+  const privateApp=vis==='private'||r.private;
+  const statePill=r.halted?'halted':(r.canary_weight>0?'canary':(privateApp?'private':'healthy'));
+  const spendA=(METERS[CUR.org]||[]).filter(m=>m.app_name===CUR.app).reduce((x,m)=>x+(m.delta_usd||0),0);
+  const hist=(r.history||[]).slice().reverse();
+  const maxB=b.max_monthly_usd||0, curB=b.current_usd||0;
+  const bpct=maxB?Math.min(100,100*curB/maxB):0;
+  const tabs=[['overview','Overview'],['releases','Releases'],['domains','Domains'],['storage','Storage'],['settings','Settings']];
+  el.innerHTML=`
+   <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+    <div><a href="#" onclick="show('apps');return false" style="color:var(--sage);font-size:12px">← Applications</a>
+     <h1 class="title" style="margin-top:4px">${esc(CUR.app)} ${pill(statePill)}</h1>
+     <div class="sub mono">${esc(CUR.org)} · ${esc(r.domain||'no domain')} · active ${esc(r.active_release_id||'—')}${r.standby_release_id?' · standby '+esc(r.standby_release_id):''}</div></div>
+    <button class="btn ghost sm" onclick="appRollback()">Roll back</button>
+   </div>
+   <div class="tabs">${tabs.map(t=>`<a class="${APPTAB===t[0]?'on':''}" onclick="appTab('${t[0]}')">${t[1]}</a>`).join('')}</div>
+   <div id="app-tab-body"></div>`;
+  const body=document.getElementById('app-tab-body');
+
+  if(APPTAB==='overview'){
+    body.innerHTML=`<div class="detail-grid">
+     <div>
+      <div class="card" style="margin-bottom:12px"><div class="lab">Traffic split</div>
+       ${r.standby_release_id?`
+        <div class="kv"><span>Active · ${esc(r.active_release_id)}</span><b>${100-(r.canary_weight||0)}%</b></div>
+        <div class="kv"><span>Standby · ${esc(r.standby_release_id)}</span><b>${r.canary_weight||0}%</b></div>
+        <div style="display:flex;align-items:center;gap:10px;margin-top:12px">
+          <span class="mono-s">0%</span><input type="range" min="0" max="100" value="${r.canary_weight||0}" onchange="setCanary(this.value)"><span class="mono-s">100%</span>
+          <span class="mono-s">canary → ${r.canary_weight||0}%</span></div>
+        <div class="mono-s" style="margin-top:8px">POST /v1/canary/reconcile promotes standby when satisfied.</div>`
+       :'<div class="kv"><span>Single release</span><b>100%</b></div><div class="mono-s" style="margin-top:8px">Deploy again to create a standby for blue/green + canary.</div>'}
+      </div>
+      <div class="card"><div class="lab" style="display:flex;justify-content:space-between">Live log <button class="btn ghost sm" onclick="loadApp()">refresh</button></div>
+       <div class="logbox">${esc(APPLOGS)||'(no logs)'}</div></div>
+     </div>
+     <div>
+      <div class="card" style="margin-bottom:12px"><div class="lab">Budget — metered</div>
+       <div class="kv"><span>App cap</span><b>${maxB?usd(maxB):'uncapped'}</b></div>
+       <div class="kv"><span>Metered (CP)</span><b>${usd(spendA)}</b></div>
+       <div class="kv"><span>Daemon month</span><b>${usd(curB)} ${pill(b.status||'ok')}</b></div>
+       ${maxB?bar(bpct,bpct>=100?'over':bpct>=80?'warn':''):''}
+       ${b.halted?'<div class="pill fail" style="margin-top:8px">HALTED — budget cap reached</div>':''}
+      </div>
+      <div class="card"><div class="lab">Resources</div>
+       ${kv('Requests (boot)', u.requests!=null?u.requests.toLocaleString():'—')}
+       ${kv('Bytes out (boot)', u.bytes_out!=null?(u.bytes_out/1048576).toFixed(1)+' MiB':'—')}
+       ${kv('Snapshot', APPST.last_snapshot?APPST.last_snapshot.generation+' · '+(APPST.last_snapshot.size_bytes/1048576).toFixed(1)+' MiB':'none')}
+       ${kv('Litestream', (APPST.litestream&&APPST.litestream.state)||'—')}
+       <div class="mono-s" style="margin-top:8px">CPU/memory quotas are enforced by the runtime; per-app live utilization is not yet exported.</div>
+      </div>
+     </div></div>`;
+  }else if(APPTAB==='releases'){
+    body.innerHTML=`<div class="card"><div class="lab">Release history</div>
+     ${hist.length?hist.map(x=>relRow(x,r.active_release_id)).join(''):'<div class="empty" style="border:0;padding:16px">No release history yet.</div>'}
+     <div class="mono-s" style="margin-top:10px">Rollback restores the previous active release. History keeps the last ${hist.length||5} releases.</div></div>`;
+  }else if(APPTAB==='domains'){
+    body.innerHTML=`<div class="detail-grid"><div>
+     <div class="card" style="margin-bottom:12px"><div class="lab">Domain & access</div>
+      ${kv('Domain', esc(r.domain||'—'))}
+      ${kv('Visibility', privateApp?'<span class="pill fail">private — share-link gated</span>':'<span class="pill healthy">public</span>')}
+      <div style="display:flex;gap:8px;margin-top:12px">
+       <button class="btn ghost sm" onclick="setVis('public')" ${!privateApp?'disabled':''}>Make public</button>
+       <button class="btn ghost sm" onclick="setVis('private')" ${privateApp?'disabled':''}>Make private</button></div>
+      <div class="mono-s" style="margin-top:8px">Private apps gate every request through the daemon — visitors redeem a share link once, then keep an HttpOnly cookie.</div>
+     </div>
+     <div class="card"><div class="lab">Share links</div>
+      <div class="mono-s">Mint a one-time <span class="mono">sc_share_*</span> token; raw value is shown exactly once.</div>
+      <div style="display:flex;gap:8px;margin-top:10px">
+       <button class="btn sm" onclick="mintShare()">Mint share link</button>
+       <button class="btn ghost sm" onclick="revokeShare()">Revoke token…</button></div>
+      ${MINTED?`<div class="tokenbox">${esc(MINTED)}<div style="color:var(--sage);font-family:Inter,sans-serif;font-size:11px;margin-top:6px">Redeem: https://${esc(r.domain||'your-domain')} /?key=${esc(MINTED)} — copy now, it is never stored or shown again.</div></div>`:''}
+     </div></div>
+     <div><div class="card"><div class="lab">Endpoint</div>
+      ${kv('Route', '<span class="mono-s">'+esc(r.domain||'—')+'</span>')}
+      ${kv('Active upstream', '<span class="mono-s">'+esc(r.active_upstream||'—')+'</span>')}
+      ${kv('Halted', r.halted?'yes':'no')}
+      <div class="mono-s" style="margin-top:10px">Custom domains map onto this route via Caddy on the node — set the domain in smallcloud.toml and redeploy.</div>
+     </div></div></div>`;
+  }else if(APPTAB==='storage'){
+    const ls=APPST.litestream||{}, sn=APPST.last_snapshot;
+    body.innerHTML=`<div class="detail-grid"><div>
+     <div class="card" style="margin-bottom:12px"><div class="lab">Litestream replica</div>
+      ${kv('State', pill(ls.state||'no_replica'))}
+      ${kv('Restarts', ls.restarts!=null?ls.restarts:'—')}
+      ${ls.replica_url?kv('Replica', '<span class="mono-s">'+esc(ls.replica_url)+'</span>'):''}
+      ${ls.last_error?kv('Last error', '<span style="color:var(--red-deep)">'+esc(ls.last_error)+'</span>'):''}
+      ${ls.started_at?kv('Started', esc(ls.started_at.slice(0,19).replace('T',' '))):''}
+     </div></div>
+     <div><div class="card"><div class="lab">Last snapshot</div>
+      ${sn?`${kv('Generation', sn.generation)}${kv('Size', (sn.size_bytes/1048576).toFixed(2)+' MiB')}${kv('SHA-256', '<span class="mono-s">'+esc((sn.sha256||'').slice(0,16))+'…</span>')}${kv('Synced', esc((sn.synced_at||'').slice(0,19).replace('T',' ')))}`
+        :'<div class="empty" style="border:0;padding:16px">No snapshot yet — snapshots run on the litestream schedule after deploy.</div>'}
+      <div class="mono-s" style="margin-top:10px">Restore a snapshot by redeploying with the generation pinned in smallcloud.toml.</div>
+     </div></div></div>`;
+  }else if(APPTAB==='settings'){
+    body.innerHTML=`<div class="detail-grid"><div>
+     <div class="card" style="margin-bottom:12px"><div class="lab">Visibility</div>
+      <div class="kv"><span>Current</span><b>${privateApp?'private':'public'}</b></div>
+      <div style="display:flex;gap:8px;margin-top:12px">
+       <button class="btn ghost sm" onclick="setVis('public')" ${!privateApp?'disabled':''}>Public</button>
+       <button class="btn ghost sm" onclick="setVis('private')" ${privateApp?'disabled':''}>Private (share-link gate)</button></div>
+     </div>
+     <div class="card"><div class="lab">Deploy config</div>
+      ${kv('Org', esc(CUR.org))}${kv('App', esc(CUR.app))}
+      ${kv('Visibility persisted', 'yes — survives redeploys')}
+      <div class="mono-s" style="margin-top:8px">Env vars and secrets live in the app's smallcloud.toml / state — sealed at rest when SMALLCLOUD_STATE_KEY is set on the node.</div>
+     </div></div>
+     <div><div class="card" style="border-color:var(--tint-fail)"><div class="lab" style="color:var(--red-deep)">Danger zone</div>
+      <div class="mono-s">Delete stops containers, removes the Caddy route and clears release history. Metered spend for the period is retained.</div>
+      <button class="btn danger sm" style="margin-top:12px" onclick="delApp()">Delete application</button>
+     </div></div></div>`;
+  }
 }
 async function boot(){
   if(!T.get()) return;
