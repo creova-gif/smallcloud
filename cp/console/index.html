@@ -157,6 +157,7 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
     <a href="#" data-p="overview" class="active" onclick="show('overview');return false">Overview</a>
     <a href="#" data-p="apps" onclick="show('apps');return false">Applications</a>
     <a href="#" data-p="deploy" onclick="show('deploy');return false">Deployments</a>
+    <a href="#" data-p="obs" onclick="show('obs');return false">Observability</a>
     <a href="#" data-p="infra" onclick="show('infra');return false">Nodes</a>
     <a href="#" data-p="budget" onclick="show('budget');return false">Budget <span class="badge" id="budget-badge" style="display:none"></span></a>
     <a href="#" data-p="settings" onclick="show('settings');return false">Settings</a>
@@ -190,6 +191,19 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
   <div class="page" id="p-deploy">
     <h1 class="title">Deployments</h1><div class="sub">Last deploy placement per app.</div>
     <div id="dp-list"></div>
+  </div>
+
+  <div class="page" id="p-obs">
+    <h1 class="title">Observability</h1><div class="sub">Node metrics, per-app budgets, alerts and log stream.</div>
+    <div class="cards" id="obs-stats" style="margin-bottom:14px"></div>
+    <div id="obs-apps"></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px" id="obs-lower">
+      <div class="panel-dark"><div class="lab" style="display:flex;justify-content:space-between;align-items:center">Log stream
+        <select id="obs-app-sel" onchange="loadObsLogs()" style="background:transparent;color:var(--text-on-dark);border:1px solid rgba(255,255,255,.2);border-radius:6px;font:11px 'JetBrains Mono',monospace;padding:3px 6px"></select></div>
+        <pre id="obs-logs" class="mono" style="color:var(--text-on-dark);font-size:11px;max-height:280px;overflow:auto;white-space:pre-wrap;margin:8px 0 0"></pre></div>
+      <div class="card"><div class="lab">Alerts</div><div class="events" id="obs-alerts"></div>
+        <div class="note" style="margin-top:8px">Alerts derive from audit events — budget halts, gate rejects, failed deploys. Rule-based alerting is on the roadmap.</div></div>
+    </div>
   </div>
 
   <div class="page" id="p-infra">
@@ -245,7 +259,8 @@ function esc(s){ return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&l
 function pill(s){
   const m={active:'healthy',trialing:'warn',running:'healthy',online:'healthy',worker:'healthy',byo:'off',
     healthy:'healthy',canary:'canary',past_due:'warn',incomplete:'warn',canceled:'fail',unpaid:'fail',
-    stopped:'off',offline:'off',halted:'halt','traffic halted':'halt'};
+    stopped:'off',offline:'off',halted:'halt','traffic halted':'halt',
+    warning:'warn',failed:'fail','hard_stop':'halt','hard stop':'halt'};
   return `<span class="pill ${m[String(s).toLowerCase()]||'off'}">${esc(s||'—')}</span>`;
 }
 function liveClass(ts){ return ts && (Date.now()-new Date(ts).getTime()) < 90e3 ? 'online' : 'offline'; }
@@ -253,17 +268,18 @@ function usd(v){ return '$'+Number(v||0).toFixed(2); }
 function bar(pct, cls){ return `<div class="bar"><i class="${cls||''}" style="width:${Math.min(100,pct)}%"></i></div>`; }
 function q(){ return (document.getElementById('q').value||'').toLowerCase(); }
 
-let ORGS=[], DS=[], APPS=[], METERS={}, EVENTS=[], ASTS={};
+let ORGS=[], DS=[], APPS=[], METERS={}, EVENTS=[], ASTS={}, MTR={};
 async function render(){
   try{
     const [orgs,daemons] = await Promise.all([api('/v1/orgs'),api('/v1/daemons')]);
     ORGS = orgs.orgs||[]; DS = daemons.daemons||[];
-    APPS=[]; METERS={}; EVENTS=[]; ASTS={};
+    APPS=[]; METERS={}; EVENTS=[]; ASTS={}; MTR={};
     for(const o of ORGS){
       let ps=[]; try{ ps=(await api('/v1/placement?org_id='+encodeURIComponent(o.name))).placements||[]; }catch(e){}
       let meter=[]; try{ meter=(await api('/v1/metering?org_id='+encodeURIComponent(o.name))).metering||[]; }catch(e){}
       let ast=[]; try{ ast=(await api('/v1/apps?org_id='+encodeURIComponent(o.name))).apps||[]; }catch(e){}
-      METERS[o.name]=meter; ASTS[o.name]=ast;
+      let mx=''; try{ mx=await apiText('/v1/metrics?org_id='+encodeURIComponent(o.name)); }catch(e){}
+      METERS[o.name]=meter; ASTS[o.name]=ast; MTR[o.name]=mx;
       try{ EVENTS.push(...(await api('/v1/events?org_id='+encodeURIComponent(o.name)+'&limit=25')).events||[]); }catch(e){}
       for(const p of ps) APPS.push({org:o.name, ...p});
     }
@@ -366,8 +382,62 @@ async function render(){
       DS.map(d=>`<tr><td class="mono">${esc(d.id)}</td><td>${esc(d.role)}</td><td>${esc(d.label||'')}</td>
         <td class="mono">${esc((d.last_seen_at||'').slice(0,19))}</td><td>${pill(liveClass(d.last_seen_at))}</td></tr>`).join('')+
       `</table></div>`;
+
+    renderObs();
   }catch(e){ console.error(e); }
 }
+// ---------- observability render helpers ----------
+function renderObs(){
+  // node counters are daemon-global so any org's exposition carries
+  // them; per-app series merge across orgs.
+  const pm=parseMetrics(ORGS.map(o=>MTR[o.name]).find(t=>t)||'');
+  const errRate=pm.req>0?((pm.err||0)/pm.req*100):0;
+  let halts=0, perApp=[];
+  for(const o of ORGS) for(const line of (MTR[o.name]||'').split('\n')){
+    let m;
+    if((m=line.match(/^smallcloud_app_halted\{org_id="([^"]+)",app="([^"]+)"\} (\d)/))&&m[3]==='1'){halts++;perApp.push({org:m[1],app:m[2],halted:true})}
+    else if((m=line.match(/^smallcloud_app_budget_spend_usd\{org_id="([^"]+)",app="([^"]+)"\} ([\d.]+)/))){
+      let e=perApp.find(x=>x.org===m[1]&&x.app===m[2]); if(!e){e={org:m[1],app:m[2],spend:0,limit:0,halted:false};perApp.push(e)} e.spend=+m[3];
+    }
+    else if((m=line.match(/^smallcloud_app_budget_limit_usd\{org_id="([^"]+)",app="([^"]+)"\} ([\d.]+)/))){
+      let e=perApp.find(x=>x.org===m[1]&&x.app===m[2]); if(!e){e={org:m[1],app:m[2],spend:0,limit:0,halted:false};perApp.push(e)} e.limit=+m[3];
+    }
+  }
+  document.getElementById('obs-stats').innerHTML =
+    `<div class="card"><div class="lab">Requests</div><div class="stat">${pm.req!=null?pm.req.toLocaleString():'—'}</div><div class="statline">node lifetime, all apps</div></div>`+
+    `<div class="card"><div class="lab">Error rate</div><div class="stat">${pm.req!=null?errRate.toFixed(2)+'%':'—'}</div><div class="statline">${pm.err!=null?pm.err.toLocaleString()+' errors':'no data'}</div></div>`+
+    `<div class="card"><div class="lab">Budget halts</div><div class="stat">${halts}</div><div class="statline">${pm.budgetExceeded!=null?pm.budgetExceeded+' cap events':'circuit breaker'}</div></div>`+
+    `<div class="card"><div class="lab">Daemon uptime</div><div class="stat">${pm.up!=null?(pm.up/3600).toFixed(1)+'h':'—'}</div><div class="statline">${DS.length} node${DS.length==1?'':'s'} linked</div></div>`;
+  document.getElementById('obs-apps').innerHTML = perApp.length ?
+    `<div class="card"><table><tr><th>app</th><th>spend</th><th>cap</th><th>state</th></tr>`+
+    perApp.map(a=>`<tr><td class="mono"><a href="#" onclick="openApp('${esc(a.org)}','${esc(a.app)}');return false">${esc(a.app)}</a> <span class="mono-s">${esc(a.org)}</span></td>
+      <td class="mono">${usd(a.spend||0)}</td><td class="mono">${a.limit?usd(a.limit):'—'}</td>
+      <td>${a.halted?'<span class="pill fail">halted</span>':pill('healthy')}</td></tr>`).join('')+`</table></div>`
+    : '<div class="empty">No per-app budget series yet — they appear after the first metered deploy.</div>';
+  const ALERT_TYPES={budget_halted:'fail',budget_alert:'warn',gate_reject:'warn',deploy_failed:'fail',budget_unhalted:'ok',deploy_succeeded:'ok'};
+  const alerts=EVENTS.filter(e=>ALERT_TYPES[e.type]).slice(0,10);
+  document.getElementById('obs-alerts').innerHTML = alerts.length ? alerts.map(e=>
+    `<div class="evrow"><span class="t">${esc((e.timestamp||'').slice(11,16)||'—')}</span><span>${pill(ALERT_TYPES[e.type]==='fail'?'failed':ALERT_TYPES[e.type]==='warn'?'warning':'healthy')} <b>${esc(e.type)}</b>${e.app_name?' · '+esc(e.app_name):''}${e.detail?' — '+esc(e.detail):''}</span></div>`).join('')
+    : '<div class="empty">No alerts — all quiet.</div>';
+  const sel=document.getElementById('obs-app-sel'), cur=sel.value;
+  sel.innerHTML='<option value="">select app…</option>'+APPS.map(a=>`<option value="${esc(a.org)}|${esc(a.app_name)}"${cur===a.org+'|'+a.app_name?' selected':''}>${esc(a.app_name)} (${esc(a.org)})</option>`).join('');
+  if(cur) loadObsLogs();
+}
+// Log stream panel — tail of the selected app's daemon logs.
+async function loadObsLogs(){
+  const sel=document.getElementById('obs-app-sel'), pre=document.getElementById('obs-logs');
+  const v=sel.value; if(!v){ pre.textContent=''; return; }
+  const [org,app]=v.split('|');
+  try{
+    const r=await fetch('/v1/apps/'+encodeURIComponent(org)+'/'+encodeURIComponent(app)+'/logs?tail=50',
+      {headers:{Authorization:'Bearer '+T.get()}});
+    if(r.status===401){ logout(); return; }
+    const j=await r.json();
+    pre.textContent=j.logs||'(no logs)';
+    pre.scrollTop=pre.scrollHeight;
+  }catch(e){ pre.textContent='logs unavailable: '+e.message; }
+}
+
 // ---------- app detail ----------
 let CUR=null, APPST=null, APPLOGS='', APPTAB='overview', MINTED='', METRICS='';
 async function apiText(path){
@@ -421,9 +491,9 @@ async function setCap(){
   if(!(v>0)){ alert('Enter a positive USD/month cap'); return; }
   if(await appApi('POST','/budget',{max_monthly_usd:v})){ await loadApp(); }
 }
-function parseMetrics(){
+function parseMetrics(txt){
   const o={req:null,err:null,up:null,budgetExceeded:null};
-  for(const line of (METRICS||'').split('\n')){
+  for(const line of ((txt==null?METRICS:txt)||'').split('\n')){
     let m;
     if((m=line.match(/^smallcloud_http_requests_total (\d+)/))) o.req=+m[1];
     else if((m=line.match(/^smallcloud_http_errors_total (\d+)/))) o.err=+m[1];
