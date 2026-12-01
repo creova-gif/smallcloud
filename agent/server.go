@@ -36,6 +36,12 @@ type Backend interface {
 	MintToken(ctx context.Context, label, orgScope, appScope string) (string, *daemon.TokenRecord, error)
 	RevokeToken(ctx context.Context, id string) error
 	ListTokens(ctx context.Context) ([]daemon.TokenRecord, error)
+	ListAlerts(ctx context.Context, orgID string) ([]daemon.AlertStatus, error)
+	PutAlert(ctx context.Context, rule daemon.AlertRule) (*daemon.AlertRule, error)
+	DeleteAlert(ctx context.Context, orgID, id string) error
+	GetAlertChannel(ctx context.Context, orgID string) (*daemon.AlertChannel, error)
+	PutAlertChannel(ctx context.Context, orgID, rawURL, secret string) (*daemon.AlertChannel, error)
+	DeleteAlertChannel(ctx context.Context, orgID string) error
 }
 
 // toolErr surfaces a stable wire code first — agents match on the prefix.
@@ -375,6 +381,98 @@ func NewServer(b Backend) *mcp.Server {
 				})
 			}
 			return textResult(fmt.Sprintf("%d events", len(out.Events))), out, nil
+		})
+
+	// --- alert rules + notification channels --------------------------------
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "alert_list", Description: "list alert rules with live firing state"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in AlertListInput) (*mcp.CallToolResult, any, error) {
+			if err := requireSlug("org_id", in.OrgID); err != nil {
+				return nil, nil, err
+			}
+			out, err := b.ListAlerts(ctx, in.OrgID)
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			return textResult(fmt.Sprintf("%d alert rules", len(out))), map[string]any{"alerts": out, "schema": SchemaVersion}, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "alert_set", Description: "create or update an alert rule (metric op threshold; app_name empty = org-wide)"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in AlertSetInput) (*mcp.CallToolResult, any, error) {
+			if err := requireSlug("org_id", in.OrgID); err != nil {
+				return nil, nil, err
+			}
+			if in.AppName != "" {
+				if err := requireSlug("app_name", in.AppName); err != nil {
+					return nil, nil, err
+				}
+			}
+			sev := in.Severity
+			if sev == "" {
+				sev = "warning"
+			}
+			rule := daemon.AlertRule{
+				OrgID: in.OrgID, AppName: in.AppName, Metric: in.Metric, Op: in.Op,
+				Threshold: in.Threshold, Severity: sev, Enabled: true,
+			}
+			out, err := b.PutAlert(ctx, rule)
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			return textResult(fmt.Sprintf("rule %s armed (%s %s %.2f)", out.ID, out.Metric, out.Op, out.Threshold)),
+				map[string]any{"rule": out, "schema": SchemaVersion}, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "alert_delete", Description: "delete an alert rule by id"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in AlertDeleteInput) (*mcp.CallToolResult, any, error) {
+			if err := requireSlug("org_id", in.OrgID); err != nil {
+				return nil, nil, err
+			}
+			if strings.TrimSpace(in.ID) == "" {
+				return nil, nil, errors.New(CodeValidation + ": id is required")
+			}
+			if err := b.DeleteAlert(ctx, in.OrgID, in.ID); err != nil {
+				return nil, nil, toolErr(err)
+			}
+			return textResult("deleted " + in.ID), map[string]any{"deleted": in.ID, "schema": SchemaVersion}, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "alert_channel_get", Description: "get the org's alert webhook channel (secret is never returned)"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in AlertChannelInput) (*mcp.CallToolResult, any, error) {
+			if err := requireSlug("org_id", in.OrgID); err != nil {
+				return nil, nil, err
+			}
+			out, err := b.GetAlertChannel(ctx, in.OrgID)
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			return textResult("channel " + out.URL), map[string]any{"channel": out, "schema": SchemaVersion}, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "alert_channel_set", Description: "set the org's alert webhook URL + optional HMAC secret (write-only)"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in AlertChannelSetInput) (*mcp.CallToolResult, any, error) {
+			if err := requireSlug("org_id", in.OrgID); err != nil {
+				return nil, nil, err
+			}
+			if !strings.HasPrefix(in.URL, "https://") && !strings.HasPrefix(in.URL, "http://") {
+				return nil, nil, errors.New(CodeValidation + ": url must be http(s)")
+			}
+			out, err := b.PutAlertChannel(ctx, in.OrgID, in.URL, in.Secret)
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			return textResult("channel set: " + out.URL), map[string]any{"channel": out, "schema": SchemaVersion}, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "alert_channel_delete", Description: "remove the org's alert webhook channel"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in AlertChannelInput) (*mcp.CallToolResult, any, error) {
+			if err := requireSlug("org_id", in.OrgID); err != nil {
+				return nil, nil, err
+			}
+			if err := b.DeleteAlertChannel(ctx, in.OrgID); err != nil {
+				return nil, nil, toolErr(err)
+			}
+			return textResult("channel deleted"), map[string]any{"deleted": in.OrgID, "schema": SchemaVersion}, nil
 		})
 
 	return srv

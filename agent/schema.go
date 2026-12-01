@@ -161,3 +161,37 @@ type TokenCreateInput struct {
 type TokenRevokeInput struct {
 	ID string `json:"id"`
 }
+
+// AlertListInput is the alert_list tool's argument contract.
+type AlertListInput struct {
+	OrgID string `json:"org_id"`
+}
+
+// AlertSetInput is the alert_set tool's argument contract.
+type AlertSetInput struct {
+	OrgID     string  `json:"org_id"`
+	AppName   string  `json:"app_name,omitempty"` // empty = every app in the org
+	Metric    string  `json:"metric"`             // budget_spend_pct | budget_spend_usd | app_halted
+	Op        string  `json:"op"`                 // gte | gt | lte | lt | eq | neq
+	Threshold float64 `json:"threshold"`
+	Severity  string  `json:"severity,omitempty"` // info | warning | critical (default warning)
+}
+
+// AlertDeleteInput is the alert_delete tool's argument contract.
+type AlertDeleteInput struct {
+	OrgID string `json:"org_id"`
+	ID    string `json:"id"`
+}
+
+// AlertChannelInput is the shared contract for channel get/delete.
+type AlertChannelInput struct {
+	OrgID string `json:"org_id"`
+}
+
+// AlertChannelSetInput is the alert_channel_set tool's argument contract.
+// Secret is write-only — responses never echo it.
+type AlertChannelSetInput struct {
+	OrgID  string `json:"org_id"`
+	URL    string `json:"url"`
+	Secret string `json:"secret,omitempty"`
+}

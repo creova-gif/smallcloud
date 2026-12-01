@@ -100,6 +100,31 @@ func (f *fakeBackend) ListBindings(_ context.Context) ([]daemon.RepoBinding, err
 	f.calls = append(f.calls, "gitops_bindings")
 	return nil, nil
 }
+func (f *fakeBackend) ListAlerts(_ context.Context, orgID string) ([]daemon.AlertStatus, error) {
+	f.calls = append(f.calls, "alert_list")
+	return []daemon.AlertStatus{{AlertRule: daemon.AlertRule{ID: "al_1", OrgID: orgID, Metric: "budget_spend_usd", Op: "gte", Threshold: 50, Severity: "warning", Enabled: true}}}, nil
+}
+func (f *fakeBackend) PutAlert(_ context.Context, rule daemon.AlertRule) (*daemon.AlertRule, error) {
+	f.calls = append(f.calls, "alert_set")
+	rule.ID = "al_new"
+	return &rule, nil
+}
+func (f *fakeBackend) DeleteAlert(_ context.Context, _, id string) error {
+	f.calls = append(f.calls, "alert_delete")
+	return nil
+}
+func (f *fakeBackend) GetAlertChannel(_ context.Context, orgID string) (*daemon.AlertChannel, error) {
+	f.calls = append(f.calls, "alert_channel_get")
+	return &daemon.AlertChannel{OrgID: orgID, URL: "https://hooks.example.com/x"}, nil
+}
+func (f *fakeBackend) PutAlertChannel(_ context.Context, orgID, rawURL, _ string) (*daemon.AlertChannel, error) {
+	f.calls = append(f.calls, "alert_channel_set")
+	return &daemon.AlertChannel{OrgID: orgID, URL: rawURL}, nil
+}
+func (f *fakeBackend) DeleteAlertChannel(_ context.Context, orgID string) error {
+	f.calls = append(f.calls, "alert_channel_delete")
+	return nil
+}
 
 func connect(t *testing.T, b Backend) *mcp.ClientSession {
 	t.Helper()
@@ -283,6 +308,54 @@ func TestFilterErrorLines(t *testing.T) {
 	for _, want := range []string{"error: connection refused", "panic: nil pointer", "502"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestMCPAlertTools(t *testing.T) {
+	b := &fakeBackend{}
+	sess := connect(t, b)
+
+	res := callTool(t, sess, "alert_list", map[string]any{"org_id": "acme"})
+	if res.IsError {
+		t.Fatalf("alert_list errored: %+v", res.Content)
+	}
+	res = callTool(t, sess, "alert_set", map[string]any{
+		"org_id": "acme", "app_name": "web", "metric": "budget_spend_usd",
+		"op": "gte", "threshold": 50, "severity": "critical"})
+	if res.IsError {
+		t.Fatalf("alert_set errored: %+v", res.Content)
+	}
+	res = callTool(t, sess, "alert_channel_set", map[string]any{
+		"org_id": "acme", "url": "https://hooks.example.com/x", "secret": "s3"})
+	if res.IsError {
+		t.Fatalf("alert_channel_set errored: %+v", res.Content)
+	}
+	// Secret must never appear in the tool result.
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok && strings.Contains(tc.Text, "s3") {
+			t.Fatalf("secret leaked in tool output: %s", tc.Text)
+		}
+	}
+	res = callTool(t, sess, "alert_channel_get", map[string]any{"org_id": "acme"})
+	if res.IsError {
+		t.Fatalf("alert_channel_get errored: %+v", res.Content)
+	}
+	res = callTool(t, sess, "alert_delete", map[string]any{"org_id": "acme", "id": "al_1"})
+	if res.IsError {
+		t.Fatalf("alert_delete errored: %+v", res.Content)
+	}
+	res = callTool(t, sess, "alert_channel_delete", map[string]any{"org_id": "acme"})
+	if res.IsError {
+		t.Fatalf("alert_channel_delete errored: %+v", res.Content)
+	}
+	want := []string{"alert_list", "alert_set", "alert_channel_set", "alert_channel_get", "alert_delete", "alert_channel_delete"}
+	if len(b.calls) != len(want) {
+		t.Fatalf("backend calls: %v", b.calls)
+	}
+	for i, w := range want {
+		if b.calls[i] != w {
+			t.Fatalf("call %d: got %q want %q (%v)", i, b.calls[i], w, b.calls)
 		}
 	}
 }
