@@ -12,6 +12,9 @@ import (
 	"strings"
 )
 
+// maxShareTokens bounds live share tokens per app — see handleMintShare.
+const maxShareTokens = 256
+
 // mintShareToken returns a raw sc_share_* token (shown once) and its
 // sha256 hash for storage. Raw tokens never persist.
 func mintShareToken() (raw, hash string, err error) {
@@ -215,6 +218,15 @@ func (d *Daemon) handleMintShare(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		d.metaMu.Unlock()
 		writeHTTPError(w, http.StatusNotFound, "app not found")
+		return
+	}
+	// Bound the share list: every gate check is an O(n) constant-time
+	// scan and the hashes persist in state.json — uncapped mints are a
+	// self-inflicted state/CPU DoS.
+	if len(meta.ShareHashes) >= maxShareTokens {
+		d.metaMu.Unlock()
+		writeHTTPErrorCode(w, http.StatusTooManyRequests, "SHARE_LIMIT",
+			fmt.Sprintf("app already has %d share tokens — revoke unused ones first", maxShareTokens))
 		return
 	}
 	meta.ShareHashes = append(meta.ShareHashes, hash)

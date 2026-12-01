@@ -237,3 +237,18 @@ func TestTokenOrgScopeFilterAndRevoke(t *testing.T) {
 		t.Fatalf("own-org revoke: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestShareMintCap(t *testing.T) {
+	d, _ := gateDaemon(t, "private")
+	for i := 0; i < maxShareTokens; i++ {
+		mintShareFor(t, d)
+	}
+	req := httptest.NewRequest("POST", "/v1/apps/acme/demo/shares", nil)
+	req.SetPathValue("org", "acme")
+	req.SetPathValue("app", "demo")
+	rec := httptest.NewRecorder()
+	d.handleMintShare(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("mint past cap: %d, want 429", rec.Code)
+	}
+}
