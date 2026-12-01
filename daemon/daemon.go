@@ -468,6 +468,11 @@ func (d *Daemon) UpdateAppEnv(ctx context.Context, orgID, appName string, set ma
 	if len(set) == 0 && len(unset) == 0 {
 		return nil, errors.New("nothing to update: provide env or unset")
 	}
+	// Same rules as smallcloud.toml — the API must not become a bypass
+	// for the unsafe-key blocklist (LD_PRELOAD et al).
+	if err := config.ValidateEnvEntries(set); err != nil {
+		return nil, err
+	}
 	key := tenantKey(orgID, appName)
 	d.metaMu.Lock()
 	meta, ok := d.appMeta[key]

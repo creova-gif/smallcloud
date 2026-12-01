@@ -336,25 +336,36 @@ func (c *Config) Validate() error {
 	if c.Storage.SyncMs < 50 || c.Storage.SyncMs > 60000 {
 		return fmt.Errorf("storage.sync_ms must be between 50 and 60000, got %d", c.Storage.SyncMs)
 	}
-	if len(c.Env) > 0 {
-		keys := make([]string, 0, len(c.Env))
-		for k := range c.Env {
-			keys = append(keys, k)
+	if err := ValidateEnvEntries(c.Env); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ValidateEnvEntries enforces the env-key rules shared by smallcloud.toml
+// parsing and the daemon's env-write API: non-empty keys, no '=' or
+// whitespace, no loader-injection keys, no NUL in values.
+func ValidateEnvEntries(env map[string]string) error {
+	if len(env) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if k == "" {
+			return errors.New("env key cannot be empty")
 		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			if k == "" {
-				return errors.New("env key cannot be empty")
-			}
-			if strings.ContainsRune(k, '=') || strings.IndexFunc(k, unicode.IsSpace) >= 0 {
-				return fmt.Errorf("env key %q contains invalid characters", k)
-			}
-			if _, unsafe := unsafeEnvKeys[strings.ToUpper(k)]; unsafe {
-				return fmt.Errorf("env key %q is forbidden for security reasons", k)
-			}
-			if strings.ContainsRune(c.Env[k], '\x00') {
-				return fmt.Errorf("env value for %q contains NUL byte", k)
-			}
+		if strings.ContainsRune(k, '=') || strings.IndexFunc(k, unicode.IsSpace) >= 0 {
+			return fmt.Errorf("env key %q contains invalid characters", k)
+		}
+		if _, unsafe := unsafeEnvKeys[strings.ToUpper(k)]; unsafe {
+			return fmt.Errorf("env key %q is forbidden for security reasons", k)
+		}
+		if strings.ContainsRune(env[k], '\x00') {
+			return fmt.Errorf("env value for %q contains NUL byte", k)
 		}
 	}
 	return nil

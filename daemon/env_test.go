@@ -150,3 +150,29 @@ func TestRedeployReusesStagedSource(t *testing.T) {
 		t.Fatalf("redeploy used wrong source dir: got %q want %q", got, wantDir)
 	}
 }
+
+func TestAppEnvRejectsUnsafeKeys(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	cfg := sampleConfig()
+	if _, err := d.Deploy(cfg, "v1"); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	h := d.HandlerWithAuth("")
+	for _, key := range []string{"LD_PRELOAD", "LD_LIBRARY_PATH", "BAD=KEY", "HAS SPACE"} {
+		body, _ := json.Marshal(map[string]any{"env": map[string]string{key: "x"}})
+		req := httptest.NewRequest("PUT", "/v1/apps/org-alpha/micro-crm/env", bytes.NewReader(body))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("unsafe key %q accepted: %d %s", key, rec.Code, rec.Body.String())
+		}
+	}
+	// NUL byte in value rejected.
+	body, _ := json.Marshal(map[string]any{"env": map[string]string{"OK_KEY": "a\x00b"}})
+	req := httptest.NewRequest("PUT", "/v1/apps/org-alpha/micro-crm/env", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("NUL value accepted: %d", rec.Code)
+	}
+}
