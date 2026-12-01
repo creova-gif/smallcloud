@@ -416,7 +416,7 @@ func (s *Server) handleUploadSource(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	path := "/v1/apps/" + orgName + "/" + appName + "/source"
+	path := "/v1/apps/" + url.PathEscape(orgName) + "/" + url.PathEscape(appName) + "/source"
 	if q := r.URL.RawQuery; q != "" {
 		path += "?" + q
 	}
@@ -498,7 +498,7 @@ func (s *Server) handleAppStatus(w http.ResponseWriter, r *http.Request) {
 	if org == nil {
 		return
 	}
-	path := "/v1/status?org_id=" + org.Name + "&app_name=" + r.PathValue("app")
+	path := "/v1/status?org_id=" + url.QueryEscape(org.Name) + "&app_name=" + url.QueryEscape(r.PathValue("app"))
 	s.relayOrgRequest(w, r, acct.ID, org.Name, "GET", path, nil, "")
 }
 
@@ -512,10 +512,10 @@ func (s *Server) handleAppLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	path := "/v1/logs?org_id=" + org.Name + "&app=" + r.PathValue("app")
+	path := "/v1/logs?org_id=" + url.QueryEscape(org.Name) + "&app=" + url.QueryEscape(r.PathValue("app"))
 	for _, k := range []string{"tail", "release_id"} {
 		if v := q.Get(k); v != "" {
-			path += "&" + k + "=" + v
+			path += "&" + k + "=" + url.QueryEscape(v)
 		}
 	}
 	s.relayOrgRequest(w, r, acct.ID, org.Name, "GET", path, nil, "")
@@ -577,7 +577,7 @@ func (s *Server) handleAppDelete(w http.ResponseWriter, r *http.Request) {
 	if org == nil {
 		return
 	}
-	path := "/v1/apps?org_id=" + org.Name + "&app=" + r.PathValue("app")
+	path := "/v1/apps?org_id=" + url.QueryEscape(org.Name) + "&app=" + url.QueryEscape(r.PathValue("app"))
 	s.relayOrgRequest(w, r, acct.ID, org.Name, "DELETE", path, nil, "")
 }
 
@@ -598,7 +598,7 @@ func (s *Server) handleAppVisibility(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	path := "/v1/apps/" + orgParam + "/" + r.PathValue("app") + "/visibility"
+	path := "/v1/apps/" + url.PathEscape(orgParam) + "/" + url.PathEscape(r.PathValue("app")) + "/visibility"
 	s.relayOrgRequest(w, r, acct.ID, orgParam, "PUT", path, body, "application/json")
 }
 
@@ -628,7 +628,7 @@ func (s *Server) relayAppShare(w http.ResponseWriter, r *http.Request, method st
 			return
 		}
 	}
-	path := "/v1/apps/" + orgParam + "/" + r.PathValue("app") + "/shares"
+	path := "/v1/apps/" + url.PathEscape(orgParam) + "/" + url.PathEscape(r.PathValue("app")) + "/shares"
 	s.relayOrgRequest(w, r, acct.ID, orgParam, method, path, body, "application/json")
 }
 
@@ -644,7 +644,7 @@ func (s *Server) handleAppRestore(w http.ResponseWriter, r *http.Request) {
 	if s.appOrg(w, acct, orgParam) == nil {
 		return
 	}
-	path := "/v1/apps/" + orgParam + "/" + r.PathValue("app") + "/restore"
+	path := "/v1/apps/" + url.PathEscape(orgParam) + "/" + url.PathEscape(r.PathValue("app")) + "/restore"
 	s.relayOrgRequest(w, r, acct.ID, orgParam, "POST", path, nil, "application/json")
 }
 
@@ -663,7 +663,7 @@ func (s *Server) handleAppPreviewsList(w http.ResponseWriter, r *http.Request) {
 	if org == nil {
 		return
 	}
-	path := "/v1/previews?org_id=" + org.Name + "&app_name=" + r.PathValue("app")
+	path := "/v1/previews?org_id=" + url.QueryEscape(org.Name) + "&app_name=" + url.QueryEscape(r.PathValue("app"))
 	s.relayOrgRequest(w, r, acct.ID, org.Name, "GET", path, nil, "")
 }
 
@@ -712,7 +712,7 @@ func (s *Server) handleAppPreviewDelete(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, "preview_id required")
 		return
 	}
-	path := "/v1/preview?org_id=" + org.Name + "&app_name=" + r.PathValue("app") +
+	path := "/v1/preview?org_id=" + url.QueryEscape(org.Name) + "&app_name=" + url.QueryEscape(r.PathValue("app")) +
 		"&preview_id=" + url.QueryEscape(previewID)
 	s.relayOrgRequest(w, r, acct.ID, org.Name, "DELETE", path, nil, "")
 }
@@ -728,7 +728,7 @@ func (s *Server) handleAppEnvKeys(w http.ResponseWriter, r *http.Request) {
 	if s.appOrg(w, acct, orgParam) == nil {
 		return
 	}
-	path := "/v1/apps/" + orgParam + "/" + r.PathValue("app") + "/env"
+	path := "/v1/apps/" + url.PathEscape(orgParam) + "/" + url.PathEscape(r.PathValue("app")) + "/env"
 	s.relayOrgRequest(w, r, acct.ID, orgParam, "GET", path, nil, "")
 }
 
@@ -748,7 +748,7 @@ func (s *Server) handleAppEnvWrite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	path := "/v1/apps/" + orgParam + "/" + r.PathValue("app") + "/env"
+	path := "/v1/apps/" + url.PathEscape(orgParam) + "/" + url.PathEscape(r.PathValue("app")) + "/env"
 	s.relayOrgRequest(w, r, acct.ID, orgParam, r.Method, path, body, "application/json")
 }
 
@@ -763,7 +763,7 @@ func (s *Server) handleAppEnvReveal(w http.ResponseWriter, r *http.Request) {
 	if s.appOrg(w, acct, orgParam) == nil {
 		return
 	}
-	path := "/v1/apps/" + orgParam + "/" + r.PathValue("app") + "/env/reveal"
+	path := "/v1/apps/" + url.PathEscape(orgParam) + "/" + url.PathEscape(r.PathValue("app")) + "/env/reveal"
 	s.relayOrgRequest(w, r, acct.ID, orgParam, "POST", path, nil, "application/json")
 }
 
@@ -1068,7 +1068,7 @@ func (s *Server) handleTokenRevoke(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "id required")
 		return
 	}
-	path := "/v1/tokens?id=" + id + "&org_scope=" + org.Name
+	path := "/v1/tokens?id=" + url.QueryEscape(id) + "&org_scope=" + url.QueryEscape(org.Name)
 	s.relayOrgRequest(w, r, acct.ID, org.Name, "DELETE", path, nil, "")
 }
 
