@@ -147,10 +147,16 @@ func TestPrivateRouteEmitsForwardAuth(t *testing.T) {
 	if !strings.Contains(out, "uri /v1/gate/acme/demo") {
 		t.Fatalf("gate URI missing:\n%s", out)
 	}
+	if !strings.Contains(out, "log_skip @sharekey") {
+		t.Fatalf("share-key log_skip missing from private route:\n%s", out)
+	}
 	public := RouteEntry{OrgID: "acme", AppName: "demo", Domain: "d.e",
 		ActiveUpstream: "127.0.0.1:9000"}
 	if strings.Contains(renderCaddyfile(public, "", "", "127.0.0.1:8080"), "forward_auth") {
 		t.Fatal("public route got forward_auth")
+	}
+	if strings.Contains(renderCaddyfile(public, "", "", "127.0.0.1:8080"), "log_skip") {
+		t.Fatal("public route got share-key log_skip")
 	}
 }
 

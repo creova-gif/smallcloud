@@ -685,3 +685,200 @@ func TestDaemonClientSelectNode(t *testing.T) {
 		t.Fatalf("expected 401 error from SelectNode, got %v", err)
 	}
 }
+
+// Value: protects=the EXP-A/B DaemonClient wrappers (tokens, bindings,
+// alerts, alert channels, previews, env reveal, cloud link, drill/restore);
+// fails_when=a client method hits the wrong route/method or mis-decodes the
+// response — the daemon tests can't see client-side path typos;
+// why_new=client_test.go covered only the pre-EXP lifecycle methods;
+// seam=none; no_claim=TLS/streaming edge cases and CP-side handlers.
+func TestDaemonClientExpSurface(t *testing.T) {
+	tmp := t.TempDir()
+	d := daemon.NewDaemon(filepath.Join(tmp, "cgroups"), filepath.Join(tmp, "replicas"))
+	srv := httptest.NewServer(d.HandlerWithAuth("secret-tok"))
+	defer srv.Close()
+
+	client := NewDaemonClient(srv.URL, "secret-tok")
+	ctx := context.Background()
+
+	// Scoped tokens: mint → list → revoke.
+	secret, rec, err := client.MintToken(ctx, "ci", "acme", "")
+	if err != nil {
+		t.Fatalf("MintToken failed: %v", err)
+	}
+	if !strings.HasPrefix(secret, "sc_") || rec.ID == "" || rec.SecretSHA256 == "" {
+		t.Fatalf("unexpected mint result: %+v", rec)
+	}
+	if rec.OrgScope != "acme" {
+		t.Fatalf("expected org_scope acme, got %q", rec.OrgScope)
+	}
+	tokens, err := client.ListTokens(ctx)
+	if err != nil {
+		t.Fatalf("ListTokens failed: %v", err)
+	}
+	found := false
+	for _, tok := range tokens {
+		if tok.ID == rec.ID {
+			found = true
+			if tok.SecretSHA256 == "" {
+				t.Fatal("listed token missing secret hash")
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("minted token %s not listed: %+v", rec.ID, tokens)
+	}
+	if err := client.RevokeToken(ctx, rec.ID); err != nil {
+		t.Fatalf("RevokeToken failed: %v", err)
+	}
+	tokens, _ = client.ListTokens(ctx)
+	for _, tok := range tokens {
+		if tok.ID == rec.ID && !tok.Revoked {
+			t.Fatal("token not marked revoked after RevokeToken")
+		}
+	}
+	if err := client.RevokeToken(ctx, "tok_missing"); err == nil {
+		t.Fatal("expected revoking an unknown token to fail")
+	}
+	// App scope requires a concrete org.
+	if _, _, err := client.MintToken(ctx, "bad", "", "api"); err == nil {
+		t.Fatal("expected app_scope with wildcard org to fail")
+	}
+
+	// Repo bindings CRUD.
+	bound, err := client.PutBinding(ctx, daemon.RepoBinding{
+		Repo: "Octo/Widgets", OrgID: "acme", AppName: "api", Branch: "main",
+	})
+	if err != nil {
+		t.Fatalf("PutBinding failed: %v", err)
+	}
+	if bound.Repo != "octo/widgets" {
+		t.Fatalf("expected normalized repo, got %q", bound.Repo)
+	}
+	bindings, err := client.ListBindings(ctx)
+	if err != nil || len(bindings) != 1 {
+		t.Fatalf("ListBindings: %v %+v", err, bindings)
+	}
+	if err := client.DeleteBinding(ctx, "octo/widgets", "acme"); err != nil {
+		t.Fatalf("DeleteBinding failed: %v", err)
+	}
+	bindings, _ = client.ListBindings(ctx)
+	if len(bindings) != 0 {
+		t.Fatalf("binding still present: %+v", bindings)
+	}
+	if err := client.DeleteBinding(ctx, "octo/widgets", "acme"); err == nil {
+		t.Fatal("expected deleting a missing binding to fail")
+	}
+
+	// Alert rules and the org webhook channel.
+	rule, err := client.PutAlert(ctx, daemon.AlertRule{
+		OrgID: "acme", AppName: "api", Metric: "budget_spend_pct",
+		Op: "gte", Threshold: 80, Severity: "warning", Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("PutAlert failed: %v", err)
+	}
+	if rule.ID == "" {
+		t.Fatal("PutAlert returned no rule id")
+	}
+	statuses, err := client.ListAlerts(ctx, "acme")
+	if err != nil {
+		t.Fatalf("ListAlerts failed: %v", err)
+	}
+	found = false
+	for _, st := range statuses {
+		if st.ID == rule.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("alert rule %s not listed: %+v", rule.ID, statuses)
+	}
+	if err := client.DeleteAlert(ctx, "acme", rule.ID); err != nil {
+		t.Fatalf("DeleteAlert failed: %v", err)
+	}
+
+	ch, err := client.PutAlertChannel(ctx, "acme", "https://hooks.example.com/alerts", "whsec")
+	if err != nil {
+		t.Fatalf("PutAlertChannel failed: %v", err)
+	}
+	if ch.URL != "https://hooks.example.com/alerts" || ch.Secret != "" {
+		t.Fatalf("channel secret must be write-only: %+v", ch)
+	}
+	gotCh, err := client.GetAlertChannel(ctx, "acme")
+	if err != nil || gotCh == nil || gotCh.URL != ch.URL || gotCh.Secret != "" {
+		t.Fatalf("GetAlertChannel: %v %+v", err, gotCh)
+	}
+	if err := client.DeleteAlertChannel(ctx, "acme"); err != nil {
+		t.Fatalf("DeleteAlertChannel failed: %v", err)
+	}
+
+	// Deploy a parent, then exercise previews + env reveal over HTTP.
+	cfg := testClientConfig()
+	if _, err := client.Deploy(ctx, cfg, "v1.0.0"); err != nil {
+		t.Fatalf("deploy failed: %v", err)
+	}
+	pres, err := client.ListPreviews(ctx, cfg.App.OrgID, cfg.App.Name)
+	if err != nil || len(pres) != 0 {
+		t.Fatalf("ListPreviews on fresh app: %v %+v", err, pres)
+	}
+	prev, err := client.DeployPreview(ctx, daemon.PreviewRequest{
+		OrgID: cfg.App.OrgID, AppName: cfg.App.Name, PreviewID: "t3st",
+	})
+	if err != nil {
+		t.Fatalf("DeployPreview failed: %v", err)
+	}
+	if prev.Slug != cfg.App.Name+"-pt3st" {
+		t.Fatalf("unexpected preview slug %q", prev.Slug)
+	}
+	pres, err = client.ListPreviews(ctx, cfg.App.OrgID, cfg.App.Name)
+	if err != nil || len(pres) != 1 {
+		t.Fatalf("ListPreviews after deploy: %v %+v", err, pres)
+	}
+	if err := client.DeletePreview(ctx, cfg.App.OrgID, cfg.App.Name, prev.PreviewID); err != nil {
+		t.Fatalf("DeletePreview failed: %v", err)
+	}
+	pres, _ = client.ListPreviews(ctx, cfg.App.OrgID, cfg.App.Name)
+	if len(pres) != 0 {
+		t.Fatalf("preview still listed: %+v", pres)
+	}
+
+	keys, err := client.AppEnvKeys(ctx, cfg.App.OrgID, cfg.App.Name)
+	if err != nil {
+		t.Fatalf("AppEnvKeys failed: %v", err)
+	}
+	keys, err = client.UpdateAppEnv(ctx, cfg.App.OrgID, cfg.App.Name,
+		map[string]string{"API_KEY": "s3cret"}, nil)
+	if err != nil {
+		t.Fatalf("UpdateAppEnv failed: %v", err)
+	}
+	found = false
+	for _, k := range keys {
+		if k == "API_KEY" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("API_KEY missing from env keys: %v", keys)
+	}
+	revealed, err := client.RevealAppEnv(ctx, cfg.App.OrgID, cfg.App.Name)
+	if err != nil || revealed["API_KEY"] != "s3cret" {
+		t.Fatalf("RevealAppEnv: %v %+v", err, revealed)
+	}
+
+	// Cloud link status/unlink with no CP configured.
+	if _, err := client.CloudLinkStatus(ctx); err != nil {
+		t.Fatalf("CloudLinkStatus failed: %v", err)
+	}
+	if err := client.CloudUnlink(ctx); err != nil {
+		t.Fatalf("CloudUnlink failed: %v", err)
+	}
+
+	// Drill/restore on an unknown app surface the daemon's 404/400 as errors.
+	if _, err := client.Drill(ctx, "org-alpha", "no-such-app"); err == nil {
+		t.Fatal("expected Drill on missing app to fail")
+	}
+	if _, err := client.RestoreSnapshot(ctx, "org-alpha", "no-such-app"); err == nil {
+		t.Fatal("expected RestoreSnapshot on missing app to fail")
+	}
+}

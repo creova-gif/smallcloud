@@ -247,8 +247,13 @@ func TestRestoreSnapshotRollsBackDB(t *testing.T) {
 	rt := &stubContainerRuntime{upstream: "10.0.0.9:18001"}
 	d.SetRuntime(rt)
 	cfg := sampleConfig()
-	dbPath := filepath.Join(t.TempDir(), "app.db")
-	cfg.Storage.SQLitePath = dbPath
+	// sqlite_path is a container path; the host backing is confined to
+	// the daemon storage root (hostdata/<org>/<app>/...).
+	cfg.Storage.SQLitePath = "/data/app.db"
+	dbPath := d.resolveHostSQLitePath(cfg.App.OrgID, cfg.App.Name, cfg.Storage.SQLitePath)
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := d.Deploy(cfg, "v1"); err != nil {
 		t.Fatalf("deploy: %v", err)
 	}

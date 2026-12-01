@@ -105,6 +105,9 @@ type Daemon struct {
 	mu            sync.Mutex
 	metaMu        sync.RWMutex
 	tenantLocks   sync.Map
+	previewLocks  sync.Map
+	portMu        sync.Mutex
+	reservedPorts map[int]bool
 	budget        *BudgetTracker
 	cgroups       *CgroupManager
 	storage       *StorageManager
@@ -131,6 +134,7 @@ type Daemon struct {
 	bindings      map[string]RepoBinding
 	deliveriesMu  sync.Mutex
 	deliveries    map[string]time.Time
+	gitopsSem     chan struct{}
 	litestream    atomic.Pointer[LitestreamSupervisor]
 	tokensMu      sync.RWMutex
 	tokens        map[string]TokenRecord
@@ -623,16 +627,37 @@ func (d *Daemon) allocatePort(seq int) int {
 			}
 		}
 	}
+	// Reservations cover the allocate→bind window: the port isn't in the
+	// route table until SwapRoute commits, which is after a potentially
+	// minutes-long image build. Without them two concurrent deploys can
+	// pick the same port and the loser fails at docker run.
+	d.portMu.Lock()
+	defer d.portMu.Unlock()
+	if d.reservedPorts == nil {
+		d.reservedPorts = make(map[int]bool)
+	}
+	for port := range d.reservedPorts {
+		inUse[port] = true
+	}
 	for i := 0; i < upstreamPortRange; i++ {
 		port := upstreamPortBase + (seq+i)%upstreamPortRange
 		if inUse[port] || portBound(port) {
 			continue
 		}
+		d.reservedPorts[port] = true
 		return port
 	}
 	// Exhausted the range; fall back to seq-derived port and let the runtime
 	// surface the bind error rather than silently choosing 0.
 	return upstreamPortBase + seq%upstreamPortRange
+}
+
+// releasePort frees an allocation reservation once the route table
+// (or a failed deploy) makes it authoritative.
+func (d *Daemon) releasePort(port int) {
+	d.portMu.Lock()
+	delete(d.reservedPorts, port)
+	d.portMu.Unlock()
 }
 
 // portBound reports whether something is already accepting TCP on the port.
@@ -758,6 +783,7 @@ func NewDaemon(cgroupRoot, replicaRoot string) *Daemon {
 		bindings:      make(map[string]RepoBinding),
 		tokens:        make(map[string]TokenRecord),
 		deliveries:    make(map[string]time.Time),
+		gitopsSem:     make(chan struct{}, 4),
 		snapshots:     make(map[string]*SnapshotMetadata),
 		alerts:        NewAlertEngine(),
 		alertChannels: newAlertChannelStore(),
@@ -796,22 +822,26 @@ func NewDaemon(cgroupRoot, replicaRoot string) *Daemon {
 			d.persistNow()
 		},
 		func(orgID, appName string) {
-			_ = d.router.ResumeRoute(orgID, appName)
-			// Unhalting a route whose container died (daemon restart,
-			// dockerd bounce) would 502 forever — restart it on the
-			// upstream the route already serves.
+			// Restart the container BEFORE resuming the route: resuming
+			// first would route traffic at a corpse (permanent 502s) if
+			// the restart fails. On failure the route stays halted and
+			// the miss is audited — the next unhalt retries.
 			if route, ok := d.router.GetRoute(orgID, appName); ok {
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-				defer cancel()
-				if _, err := d.ensureReleaseRunning(ctx, route, route.ActiveReleaseID, route.ActiveUpstream); err != nil {
+				_, err := d.ensureReleaseRunning(ctx, route, route.ActiveReleaseID, route.ActiveUpstream)
+				cancel()
+				if err != nil {
 					d.audit.Record(AuditEvent{
 						Type:    "container_restart_failed",
 						OrgID:   orgID,
 						AppName: appName,
 						Detail:  err.Error(),
 					})
+					d.persistNow()
+					return
 				}
 			}
+			_ = d.router.ResumeRoute(orgID, appName)
 			d.audit.Record(AuditEvent{
 				Type:    "budget_unhalted",
 				OrgID:   orgID,
@@ -917,21 +947,17 @@ func (d *Daemon) resolveHostSQLitePath(orgID, appName, cfgPath string) string {
 	if cfgPath == "" {
 		return ""
 	}
-	if _, err := os.Stat(cfgPath); err == nil {
-		return cfgPath
-	}
-	parent := filepath.Dir(cfgPath)
-	if info, err := os.Stat(parent); err == nil && info.IsDir() {
-		if testFile, err := os.CreateTemp(parent, ".sc-write-*"); err == nil {
-			_ = testFile.Close()
-			_ = os.Remove(testFile.Name())
-			return cfgPath
-		}
-	}
 	if strings.HasPrefix(cfgPath, "/data/") || cfgPath == "/data" {
 		return filepath.Join(d.storage.ReplicaDir(), "hostdata", orgID, appName, filepath.Base(cfgPath))
 	}
-	return cfgPath
+	// Any other absolute path is a container path whose host backing must
+	// stay inside the daemon storage root. Returning cfgPath verbatim
+	// would bind-mount an arbitrary host directory (e.g. ~/.ssh, /etc)
+	// into a tenant-run container — sqlite_path is tenant-controlled.
+	// The container-side mount target is unchanged (SQLitePath); only
+	// the host backing moves under hostdata/<org>/<app>/<path>.
+	rel := strings.TrimPrefix(filepath.ToSlash(cfgPath), "/")
+	return filepath.Join(d.storage.ReplicaDir(), "hostdata", orgID, appName, filepath.FromSlash(rel))
 }
 
 func (d *Daemon) syncWALIfPresent(orgID, appName string) (*SnapshotMetadata, error) {
@@ -1049,7 +1075,7 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 		return nil, fmt.Errorf("validate config: %w", err)
 	}
 
-	buildDir := "."
+	buildDir := ""
 	if sourceRef == "" {
 		// Redeploy: reuse the app's previously staged source so callers
 		// (console redeploy, CI retry) don't need to re-upload the tarball.
@@ -1058,6 +1084,16 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 			sourceRef = m.SourceRef
 		}
 		d.metaMu.RUnlock()
+	}
+	if sourceRef == "" {
+		// Only the real docker runtime can turn "." into a host-directory
+		// build — noop and test stub runtimes never execute it, so
+		// embedded deploys keep the legacy context. Under docker, ""
+		// would ship the daemon's own working directory as the app.
+		if _, docker := d.Runtime().(*DockerRuntime); docker {
+			return nil, fmt.Errorf("%w: deploy requires source_ref or a previously staged source", ErrSourceNotFound)
+		}
+		buildDir = "."
 	}
 	if sourceRef != "" {
 		sources := d.Sources()
@@ -1192,6 +1228,12 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 		releaseID = fmt.Sprintf("rel-%d", seq)
 	}
 	upstreamPort := d.allocatePort(seq)
+	portReserved := true
+	defer func() {
+		if portReserved {
+			d.releasePort(upstreamPort)
+		}
+	}()
 
 	// EXP-C zero-config: a promoted build dir without a Dockerfile gets a
 	// generated one. Only daemon-owned dirs (sourceRef != "") are touched —
@@ -1230,13 +1272,18 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 		restoreMeta()
 		return nil, err
 	}
+	// Route committed — the route table now owns this port; drop the
+	// reservation so it can be reused after the app is deleted.
+	portReserved = false
 	d.reapStaleReleases(route)
 	coldStartMs := time.Since(coldStartBegin).Milliseconds()
 	deployMs := time.Since(start).Milliseconds()
 
 	if sourceRef != "" {
 		if sources := d.Sources(); sources != nil {
-			_ = sources.GC(cfg.App.OrgID, cfg.App.Name, sourceRef)
+			// Keep the standby release's tree too — rollback restarts
+			// rebuild from prevMeta.SourceRef.
+			_ = sources.GC(cfg.App.OrgID, cfg.App.Name, sourceRef, prevMeta.SourceRef)
 		}
 	}
 
@@ -1302,9 +1349,10 @@ func (d *Daemon) Rollback(orgID, appName string) (RouteEntry, error) {
 }
 
 func (d *Daemon) RecordSpend(orgID, appName string, deltaUSD float64) (AppBudgetState, error) {
-	d.mu.Lock()
+	// BudgetTracker has its own lock; do NOT hold d.mu here — the halt /
+	// unhalt / alert callbacks it may invoke call persistNow, which needs
+	// d.mu (persistNow contract: never invoked while d.mu is held).
 	st, err := d.budget.RecordSpend(orgID, appName, deltaUSD)
-	d.mu.Unlock()
 	// Metering ingress (CP-2): ledger state flows UP to the control plane
 	// when linked — one direction only, CP never writes this ledger. The
 	// cumulative month total rides alongside the delta so CP can upsert
@@ -1346,8 +1394,9 @@ func (d *Daemon) RecordSpend(orgID, appName string, deltaUSD float64) (AppBudget
 }
 
 func (d *Daemon) SetMaxBudget(orgID, appName string, maxMonthlyUSD float64) (AppBudgetState, error) {
-	d.mu.Lock()
+	// No d.mu: budget callbacks invoked here call persistNow (needs d.mu).
 	st, err := d.budget.SetMaxBudget(orgID, appName, maxMonthlyUSD)
+	d.mu.Lock()
 	if err == nil {
 		d.audit.Record(AuditEvent{
 			Type:    "budget_updated",
@@ -1406,11 +1455,12 @@ func (d *Daemon) AppLogs(ctx context.Context, orgID, appName, releaseID string, 
 }
 
 func (d *Daemon) SetOrgQuota(orgID string, maxMonthlyUSD float64) (OrgSpendSummary, error) {
-	d.mu.Lock()
+	// No d.mu around SetOrgQuota: it can halt orgs over the lowered quota,
+	// and the halt callback calls persistNow (needs d.mu).
 	if err := d.budget.SetOrgQuota(orgID, maxMonthlyUSD); err != nil {
-		d.mu.Unlock()
 		return OrgSpendSummary{}, err
 	}
+	d.mu.Lock()
 	d.audit.Record(AuditEvent{
 		Type:   "org_quota_updated",
 		OrgID:  orgID,
@@ -1433,8 +1483,10 @@ func (d *Daemon) OrgSummary(orgID string) (OrgSpendSummary, error) {
 }
 
 func (d *Daemon) RolloverAll(now time.Time) int {
-	d.mu.Lock()
+	// No d.mu around the budget call: rollover can fire halt/unhalt
+	// callbacks that call persistNow (needs d.mu).
 	count := d.budget.RolloverAll(now)
+	d.mu.Lock()
 	if count > 0 {
 		d.audit.Record(AuditEvent{
 			Type:   "rollover",

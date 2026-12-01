@@ -323,6 +323,17 @@ func (d *Daemon) seenDelivery(id string) bool {
 	return false
 }
 
+// forgetDelivery removes a dedupe mark so GitHub's redelivery of a
+// FAILED deploy is retried instead of answered "duplicate_delivery".
+func (d *Daemon) forgetDelivery(id string) {
+	if id == "" {
+		return
+	}
+	d.deliveriesMu.Lock()
+	defer d.deliveriesMu.Unlock()
+	delete(d.deliveries, id)
+}
+
 // --- event parsing ----------------------------------------------------
 
 type githubPREvent struct {
@@ -432,11 +443,24 @@ func (d *Daemon) handlePush(ev GitPushEvent, deliveryID, defaultBranch string) w
 		})
 		return webhookOutcome{Deploy: false, Reason: "app_not_deployed"}
 	}
-	go d.deployFromPush(ev, binding, meta)
+	// Bound concurrent webhook builds — each accepted delivery otherwise
+	// spawns an unbounded fetch+build goroutine.
+	select {
+	case d.gitopsSem <- struct{}{}:
+		go func() {
+			defer func() { <-d.gitopsSem }()
+			d.deployFromPush(ev, binding, meta, deliveryID)
+		}()
+	default:
+		// Slot busy: un-mark the delivery so GitHub's redelivery can
+		// retry once a build slot frees.
+		d.forgetDelivery(deliveryID)
+		return webhookOutcome{Deploy: false, Reason: "deploy_in_progress"}
+	}
 	return webhookOutcome{Deploy: true}
 }
 
-func (d *Daemon) deployFromPush(ev GitPushEvent, b RepoBinding, meta AppMeta) {
+func (d *Daemon) deployFromPush(ev GitPushEvent, b RepoBinding, meta AppMeta, deliveryID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
@@ -447,6 +471,9 @@ func (d *Daemon) deployFromPush(ev GitPushEvent, b RepoBinding, meta AppMeta) {
 			Detail: fmt.Sprintf("%s: %v", stage, err),
 		})
 		d.postCommitStatus(b.OrgID, b.AppName, b.Repo, ev.CommitSHA, "failure", "smallcloud/deploy", stage+" failed", "")
+		// Un-mark the delivery: a failed deploy must be retryable via
+		// GitHub redelivery, not swallowed as a duplicate.
+		d.forgetDelivery(deliveryID)
 	}
 
 	rc, err := d.sourceFetcher().FetchTarball(ctx, b.Repo, ev.CommitSHA)

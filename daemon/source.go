@@ -172,6 +172,11 @@ func validateSourceTarEntry(hdr *tar.Header) (string, error) {
 	if strings.HasPrefix(hdr.Name, "/") {
 		return "", fmt.Errorf("%w: absolute path %q", ErrSourceInvalid, hdr.Name)
 	}
+	// Backslash is a separator on Windows — a name like "..\evil" passes
+	// the forward-slash checks above but escapes the staging dir there.
+	if strings.ContainsRune(hdr.Name, '\\') {
+		return "", fmt.Errorf("%w: backslash in path %q", ErrSourceInvalid, hdr.Name)
+	}
 	cleanName := path.Clean(hdr.Name)
 	if cleanName == "." || strings.HasPrefix(cleanName, "/") || strings.HasPrefix(cleanName, "..") || strings.Contains(cleanName, "/../") || strings.HasSuffix(cleanName, "/..") {
 		return "", fmt.Errorf("%w: path %q escapes the bundle", ErrSourceInvalid, hdr.Name)
@@ -237,9 +242,10 @@ func (s *SourceStore) Resolve(orgID, appName, ref string) (string, error) {
 	return dir, nil
 }
 
-// GC removes promoted trees beyond the retention window, keeping keepDirs
-// newest plus keepRef (the live tree).
-func (s *SourceStore) GC(orgID, appName, keepRef string) error {
+// GC removes promoted trees beyond the retention window, keeping the
+// sourceKeepGenerations newest plus every keepRefs digest (the live tree
+// and the standby release's tree — a rollback restart rebuilds from it).
+func (s *SourceStore) GC(orgID, appName string, keepRefs ...string) error {
 	if err := validateTenantSlugs(orgID, appName); err != nil {
 		return err
 	}
@@ -267,19 +273,166 @@ func (s *SourceStore) GC(orgID, appName, keepRef string) error {
 		return nil
 	}
 	sort.Slice(trees, func(i, j int) bool { return trees[i].mt.After(trees[j].mt) })
-	var keepDigest string
-	if keepRef != "" {
-		keepDigest, _ = ValidateSourceRef(keepRef)
+	keepDigests := make(map[string]bool, len(keepRefs))
+	for _, ref := range keepRefs {
+		if d, err := ValidateSourceRef(ref); err == nil {
+			keepDigests[d] = true
+		}
 	}
 	kept := 0
 	for _, t := range trees {
-		if t.name == keepDigest || kept < sourceKeepGenerations {
+		if keepDigests[t.name] || kept < sourceKeepGenerations {
 			kept++
 			continue
 		}
 		_ = os.RemoveAll(filepath.Join(appRoot, t.name))
 	}
 	return nil
+}
+
+// --- Chunked uploads -----------------------------------------------------
+// Relayed clients (the CP task body caps near 1MiB) stage large bundles as
+// sequential chunks under builds/.chunks, then complete promotes the
+// concatenation through the same StageUpload validation path.
+
+const (
+	maxChunkBytes  = 1 << 20
+	maxUploadIDLen = 128
+)
+
+func validUploadID(id string) bool {
+	if len(id) < 8 || len(id) > maxUploadIDLen {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *SourceStore) chunkDir(orgID, appName, uploadID string) (string, error) {
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		return "", err
+	}
+	if !validUploadID(uploadID) {
+		return "", fmt.Errorf("%w: bad upload id %q", ErrSourceInvalid, uploadID)
+	}
+	return filepath.Join(s.root, ".chunks", orgID, appName, uploadID), nil
+}
+
+// PutChunk stores one chunk of an in-flight upload. index must fit the
+// bundle cap; the running total is enforced against maxBytes.
+func (s *SourceStore) PutChunk(orgID, appName, uploadID string, index int, r io.Reader) error {
+	dir, err := s.chunkDir(orgID, appName, uploadID)
+	if err != nil {
+		return err
+	}
+	maxIndex := int64(s.maxBytes/maxChunkBytes) + 1
+	if int64(index) < 0 || int64(index) > maxIndex {
+		return fmt.Errorf("%w: chunk index %d out of range", ErrSourceInvalid, index)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create chunk dir: %w", err)
+	}
+	tmp := filepath.Join(dir, fmt.Sprintf(".chunk-%08d.tmp", index))
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return fmt.Errorf("create chunk: %w", err)
+	}
+	n, copyErr := io.Copy(f, io.LimitReader(r, maxChunkBytes+1))
+	closeErr := f.Close()
+	if copyErr != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("write chunk: %w", copyErr)
+	}
+	if closeErr != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("write chunk: %w", closeErr)
+	}
+	if n > maxChunkBytes {
+		os.Remove(tmp)
+		return fmt.Errorf("%w: chunk exceeds %d bytes", ErrSourceInvalid, maxChunkBytes)
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, fmt.Sprintf("chunk-%08d", index))); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("commit chunk: %w", err)
+	}
+	return s.checkChunkTotal(dir)
+}
+
+// checkChunkTotal enforces the bundle cap across stored chunks; on
+// overflow the whole session is dropped so a retry starts clean.
+func (s *SourceStore) checkChunkTotal(dir string) error {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var total int64
+	for _, e := range ents {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), "chunk-") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		total += info.Size()
+	}
+	if total > s.maxBytes {
+		os.RemoveAll(dir)
+		return ErrSourceTooLarge
+	}
+	return nil
+}
+
+// CompleteUpload concatenates the session's chunks in index order and
+// promotes them through StageUpload. The chunk dir is always removed —
+// a failed complete means the client re-uploads.
+func (s *SourceStore) CompleteUpload(orgID, appName, uploadID, expectSHA string) (ref, buildDir string, err error) {
+	dir, err := s.chunkDir(orgID, appName, uploadID)
+	if err != nil {
+		return "", "", err
+	}
+	defer os.RemoveAll(dir)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: no chunks for upload %q", ErrSourceNotFound, uploadID)
+	}
+	var names []string
+	for _, e := range ents {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), "chunk-") {
+			names = append(names, e.Name())
+		}
+	}
+	if len(names) == 0 {
+		return "", "", fmt.Errorf("%w: no chunks for upload %q", ErrSourceNotFound, uploadID)
+	}
+	sort.Strings(names)
+	readers := make([]io.Reader, 0, len(names))
+	closers := make([]io.Closer, 0, len(names))
+	defer func() {
+		for _, c := range closers {
+			c.Close()
+		}
+	}()
+	for _, name := range names {
+		f, err := os.Open(filepath.Join(dir, name))
+		if err != nil {
+			return "", "", fmt.Errorf("open chunk %s: %w", name, err)
+		}
+		closers = append(closers, f)
+		readers = append(readers, f)
+	}
+	return s.StageUpload(orgID, appName, expectSHA, io.MultiReader(readers...))
+}
+
+// AbortUpload drops an in-flight chunk session.
+func (s *SourceStore) AbortUpload(orgID, appName, uploadID string) {
+	if dir, err := s.chunkDir(orgID, appName, uploadID); err == nil {
+		os.RemoveAll(dir)
+	}
 }
 
 // HashTarStream returns the sha256 hex of a tar stream — used by the CLI to

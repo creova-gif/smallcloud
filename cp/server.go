@@ -294,6 +294,14 @@ func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "daemon not owned by account")
 		return
 	}
+	// Same billing gate as relayOrgRequest, applied to every mutating
+	// relay path — otherwise a canceled org could still deploy, upload
+	// source, or mutate apps through the generic relay.
+	if r.Method != http.MethodGet && r.Method != http.MethodHead &&
+		r.Method != http.MethodOptions && s.store.SubscriptionBlocks(daemon.OrgID) {
+		writeErr(w, http.StatusPaymentRequired, "org subscription is not active")
+		return
+	}
 	daemonPath = "/" + daemonPath
 	if q := r.URL.RawQuery; q != "" {
 		daemonPath += "?" + q
@@ -328,8 +336,10 @@ func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(res.Status)
 		_, _ = w.Write(res.Body)
 	case <-time.After(time.Duration(defaultRelayMs) * time.Millisecond):
+		s.store.CancelTask(task.ID)
 		writeErr(w, http.StatusGatewayTimeout, ErrTaskTimeout.Error())
 	case <-r.Context().Done():
+		s.store.CancelTask(task.ID)
 		return
 	}
 }
@@ -1122,7 +1132,11 @@ func (s *Server) relayOrgRequest(w http.ResponseWriter, r *http.Request,
 			"hosted compute requires compute isolation (THREAT_MODEL §4.2) — gate not lifted")
 		return
 	}
-	if method == "POST" && (daemonPath == "/v1/deploy" || daemonPath == "/v1/preview") && s.store.SubscriptionBlocks(org.ID) {
+	// Billing gate covers every mutating relay, not just deploy/preview —
+	// source uploads and app mutations are equally "deploying" for a
+	// canceled org.
+	if method != http.MethodGet && method != http.MethodHead &&
+		s.store.SubscriptionBlocks(org.ID) {
 		writeErr(w, http.StatusPaymentRequired, "org subscription is not active")
 		return
 	}
@@ -1169,8 +1183,10 @@ func (s *Server) relayOrgRequest(w http.ResponseWriter, r *http.Request,
 		w.WriteHeader(res.Status)
 		_, _ = w.Write(res.Body)
 	case <-time.After(time.Duration(defaultRelayMs) * time.Millisecond):
+		s.store.CancelTask(task.ID)
 		writeErr(w, http.StatusGatewayTimeout, ErrTaskTimeout.Error())
 	case <-r.Context().Done():
+		s.store.CancelTask(task.ID)
 	}
 }
 
@@ -1245,6 +1261,13 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, map[string]string{"outcome": "unbound_repo"})
 		return
 	}
+	// A push triggers deployFromPush on the daemon with no subscription
+	// check of its own — gate here and ack (non-2xx would make GitHub
+	// retry a delivery that can never succeed until billing recovers).
+	if s.store.SubscriptionBlocks(daemon.OrgID) {
+		writeJSON(w, http.StatusAccepted, map[string]string{"outcome": "subscription_inactive"})
+		return
+	}
 	task := TunnelTask{ID: newID("task"), Method: "POST", Path: "/webhooks/github",
 		Headers: map[string]string{
 			"Content-Type":        r.Header.Get("Content-Type"),
@@ -1265,8 +1288,10 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(res.Status)
 		_, _ = w.Write(res.Body)
 	case <-time.After(time.Duration(defaultRelayMs) * time.Millisecond):
+		s.store.CancelTask(task.ID)
 		writeErr(w, http.StatusGatewayTimeout, ErrTaskTimeout.Error())
 	case <-r.Context().Done():
+		s.store.CancelTask(task.ID)
 	}
 }
 

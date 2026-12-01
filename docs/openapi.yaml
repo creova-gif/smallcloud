@@ -1937,6 +1937,152 @@ paths:
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
 
+  /v1/apps/{org}/{app}/source/chunks/{upload}:
+    put:
+      summary: Stage one chunk of a chunked source upload
+      operationId: uploadSourceChunk
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: app
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: upload
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Client-generated upload session id (8-128 chars, `[A-Za-z0-9_-]`).
+        - name: index
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "204":
+          description: Chunk stored
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          description: Chunk or aggregate bundle exceeds the staging bound
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+    delete:
+      summary: Abort a chunked source upload
+      operationId: abortSourceUpload
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: app
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: upload
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Upload session dropped (idempotent)
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /v1/apps/{org}/{app}/source/chunks/{upload}/complete:
+    post:
+      summary: Promote a chunked source upload to a content-addressed artifact
+      operationId: completeSourceUpload
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: app
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: upload
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sha256
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Expected lowercase hex digest of the concatenated tar stream; verified before staging.
+      responses:
+        "200":
+          description: Staged artifact reference to pass as `source_ref` on deploy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SourceUploadResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: No chunks exist for this upload id (`SOURCE_NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Bundle exceeds the 512 MiB staging bound (`SOURCE_TOO_LARGE`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
   /v1/preview:
     post:
       summary: Deploy a TTL-bound preview of an app

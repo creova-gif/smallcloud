@@ -130,10 +130,26 @@ func renderLitestreamYML(spec ReplicaSpec) string {
 // ReplicaURL are declared states — never errors that block a deploy.
 func (s *LitestreamSupervisor) Start(key string, spec ReplicaSpec) ReplicaStatus {
 	s.mu.Lock()
-	if p, ok := s.procs[key]; ok && p.state == "running" {
-		st := statusOf(p)
+	if p, ok := s.procs[key]; ok {
+		// Idempotent only when already running AND the spec is unchanged —
+		// a spec drift (new replica_url/creds/db path) must restart the
+		// child or it keeps replicating to the stale target.
+		if p.state == "running" && p.spec == spec {
+			st := statusOf(p)
+			s.mu.Unlock()
+			return st
+		}
+		// Any other state (backoff included) must not keep its child:
+		// installing a new proc without stopping the old one leaves two
+		// replicate writers on the same DB. Stop outside the lock — the
+		// orphaned watcher exits on its own within its backoff window.
+		p.stop = true
+		cancel := p.cancel
 		s.mu.Unlock()
-		return st
+		if cancel != nil {
+			cancel()
+		}
+		s.mu.Lock()
 	}
 	if spec.ReplicaURL == "" {
 		s.procs[key] = &replicaProc{spec: spec, state: "no_replica"}

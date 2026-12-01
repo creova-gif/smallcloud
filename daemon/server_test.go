@@ -1520,7 +1520,7 @@ func TestGitHubWebhookEndpoint(t *testing.T) {
 	const webhookSecret = "gh-webhook-secret"
 	t.Setenv("SMALLCLOUD_GITHUB_WEBHOOK_SECRET", webhookSecret)
 
-	payload := []byte(`{"ref":"refs/heads/main","after":"abc1234567890","repository":{"full_name":"acme/web"},"pusher":{"name":"alice"}}`)
+	payload := []byte(`{"ref":"refs/heads/main","after":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2","repository":{"full_name":"acme/web"},"pusher":{"name":"alice"}}`)
 
 	badSigReq := httptest.NewRequest(http.MethodPost, "/webhooks/github", bytes.NewReader(payload))
 	badSigReq.Header.Set("X-Hub-Signature-256", "sha256=deadbeef")
@@ -1553,7 +1553,7 @@ func TestGitHubWebhookEndpoint(t *testing.T) {
 	}
 
 	events := d.Audit().List("acme", "web", 0)
-	if len(events) != 1 || events[0].Type != "gitops_push" || events[0].ReleaseID != "abc1234567890" {
+	if len(events) != 1 || events[0].Type != "gitops_push" || events[0].ReleaseID != "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2" {
 		t.Fatalf("expected gitops_push audit event, got %+v", events)
 	}
 }

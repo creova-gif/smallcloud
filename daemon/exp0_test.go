@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -377,6 +379,64 @@ func TestUploadSourceHandler(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "sha256:") {
 		t.Fatalf("expected source_ref in response: %s", rec.Body.String())
+	}
+}
+
+func TestChunkedSourceUpload(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	d.SetStateDir(t.TempDir(), 4<<20)
+	h := d.Handler()
+
+	bundle := tarBytes(t, map[string]string{
+		"Dockerfile": "FROM scratch\n",
+		"app.py":     "print('hi')\n",
+	})
+	mid := len(bundle) / 2
+	putChunk := func(uploadID string, idx int, b []byte) int {
+		req := httptest.NewRequest("PUT",
+			fmt.Sprintf("/v1/apps/acme/web/source/chunks/%s?index=%d", uploadID, idx),
+			bytes.NewReader(b))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	// Chunks may arrive out of order.
+	if c := putChunk("upl_abcdefghij", 1, bundle[mid:]); c != 204 {
+		t.Fatalf("chunk 1: %d", c)
+	}
+	if c := putChunk("upl_abcdefghij", 0, bundle[:mid]); c != 204 {
+		t.Fatalf("chunk 0: %d", c)
+	}
+
+	// Wrong declared sha must fail and drop the session.
+	sum := sha256.Sum256(bundle)
+	req := httptest.NewRequest("POST",
+		"/v1/apps/acme/web/source/chunks/upl_abcdefghij/complete?sha256="+hex.EncodeToString(sum[:]), nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "sha256:") {
+		t.Fatalf("complete: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Second session: bad sha256 → SOURCE_INVALID, session removed.
+	if c := putChunk("upl_second1234", 0, bundle); c != 204 {
+		t.Fatalf("chunk: %d", c)
+	}
+	req = httptest.NewRequest("POST",
+		"/v1/apps/acme/web/source/chunks/upl_second1234/complete?sha256="+strings.Repeat("0", 64), nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Fatalf("bad sha complete: %d %s", rec.Code, rec.Body.String())
+	}
+	// Completing again must 404 — the failed session was cleaned up.
+	req = httptest.NewRequest("POST",
+		"/v1/apps/acme/web/source/chunks/upl_second1234/complete", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 404 {
+		t.Fatalf("re-complete: %d", rec.Code)
 	}
 }
 

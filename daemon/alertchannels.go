@@ -42,9 +42,9 @@ func isPrivateIP(ip net.IP) bool {
 
 // checkWebhookTarget rejects literal private IPs outright and resolves
 // hostnames best-effort — a name that resolves only to private space is
-// blocked, while resolution failures pass through (delivery will fail on
-// its own). DNS-rebinding between check and notify is out of scope for a
-// fixed-JSON POST; the guard exists to stop trivial internal targeting.
+// blocked, while resolution failures pass through: webhookClient re-checks
+// every resolved address at dial time, so an unresolvable or rebinding name
+// cannot smuggle a private target past this guard.
 func checkWebhookTarget(u *url.URL) error {
 	if webhookPrivateAllowed() {
 		return nil
@@ -66,7 +66,7 @@ func checkWebhookTarget(u *url.URL) error {
 	defer cancel()
 	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
 	if err != nil || len(ips) == 0 {
-		return nil // unresolvable now — Notify will surface the failure
+		return nil // unresolvable now — the dial-time check in webhookClient still applies
 	}
 	for _, ip := range ips {
 		if isPrivateIP(ip) {
@@ -74,6 +74,55 @@ func checkWebhookTarget(u *url.URL) error {
 		}
 	}
 	return nil
+}
+
+// webhookClient returns an http.Client whose dialer resolves the target
+// host, refuses private/loopback answers, and connects to a validated IP.
+// Registration-time checks are advisory; this is the enforcement point —
+// it closes both the DNS-failure fail-open and the rebinding window between
+// check and delivery. TLS still verifies against the original hostname.
+func webhookClient() *http.Client {
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	return &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if webhookPrivateAllowed() {
+					return dialer.DialContext(ctx, network, addr)
+				}
+				host, port, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, err
+				}
+				if ip := net.ParseIP(host); ip != nil {
+					if isPrivateIP(ip) {
+						return nil, ErrWebhookTargetBlocked
+					}
+					return dialer.DialContext(ctx, network, addr)
+				}
+				ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+				if err != nil {
+					return nil, err
+				}
+				var lastErr error
+				for _, ip := range ips {
+					if isPrivateIP(ip) {
+						continue
+					}
+					conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+					if err == nil {
+						return conn, nil
+					}
+					lastErr = err
+				}
+				if lastErr != nil {
+					return nil, lastErr
+				}
+				return nil, ErrWebhookTargetBlocked
+			},
+		},
+	}
 }
 
 var (
@@ -182,7 +231,7 @@ func (d *Daemon) notifyAlertTransition(rule AlertRule, appName string, value flo
 		Severity:  rule.Severity,
 		Timestamp: time.Now().UTC(),
 	}
-	notifier := &WebhookNotifier{URL: ch.URL, Secret: ch.Secret, MaxRetries: 2}
+	notifier := &WebhookNotifier{URL: ch.URL, Secret: ch.Secret, MaxRetries: 2, Client: webhookClient()}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

@@ -496,6 +496,17 @@ func writeAccessLog(b *strings.Builder, domain, dir string) {
 	b.WriteString(".access.log\n\t\tformat json\n\t}\n")
 }
 
+// writeShareKeyLogSkip keeps ?key= share tokens out of access logs: the
+// first gated request carries the raw token in the query string before the
+// gate's 302 + cookie strips it. log_skip drops the whole record for
+// key-bearing requests rather than writing the token to disk.
+func writeShareKeyLogSkip(b *strings.Builder, private bool) {
+	if !private {
+		return
+	}
+	b.WriteString("\t@sharekey query key=*\n\tlog_skip @sharekey\n")
+}
+
 func renderCaddyfile(entry RouteEntry, healthPath, accessLogDir, gateAddr string) string {
 	var b strings.Builder
 	b.Grow(512)
@@ -503,6 +514,7 @@ func renderCaddyfile(entry RouteEntry, healthPath, accessLogDir, gateAddr string
 		b.WriteString(entry.Domain)
 		b.WriteString(" {\n")
 		writeAccessLog(&b, entry.Domain, accessLogDir)
+		writeShareKeyLogSkip(&b, entry.Private)
 		b.WriteString("\theader Retry-After 3600\n\trespond \"402 Payment Required: SmallCloud monthly spend cap reached\" 402\n}\n")
 		return b.String()
 	}
@@ -512,6 +524,7 @@ func renderCaddyfile(entry RouteEntry, healthPath, accessLogDir, gateAddr string
 	b.WriteString(entry.Domain)
 	b.WriteString(" {\n")
 	writeAccessLog(&b, entry.Domain, accessLogDir)
+	writeShareKeyLogSkip(&b, entry.Private)
 	if entry.Private && gateAddr != "" {
 		// End-user gate: Caddy forwards each request to the daemon's share-token
 		// check first; 2xx falls through to reverse_proxy, 401 is served to the

@@ -1695,3 +1695,148 @@ func TestCLIEnvAndReleasesLocal(t *testing.T) {
 		t.Fatalf("releases missing active release: %s", relOut.String())
 	}
 }
+
+// Value: protects=CLI dispatch for the EXP-A/B agent surface (token,
+// cloud, bind/unbind/bindings, previews, manifest, mcp guard);
+// fails_when=a new subcommand case is mis-wired — wrong arg indexing,
+// missing SaveState, or a JSON shape agents can't parse;
+// why_new=these dispatch branches shipped with daemon-level tests only;
+// seam=none; no_claim=remote-client variants and the CP-side link flow.
+func TestCLIAgentSurfaceLocal(t *testing.T) {
+	stateDir := t.TempDir()
+	templateDir := filepath.Join("..", "templates", "fastapi-sqlite")
+
+	// manifest prints the capability registry the MCP/CLI surfaces share.
+	var out bytes.Buffer
+	if err := Run([]string{"manifest"}, stateDir, &out); err != nil {
+		t.Fatalf("manifest failed: %v", err)
+	}
+	if !strings.Contains(out.String(), `"capabilities"`) || !strings.Contains(out.String(), `"deploy"`) {
+		t.Fatalf("manifest missing capabilities: %s", out.String())
+	}
+
+	// mcp without SMALLCLOUD_DAEMON_URL refuses before touching stdio.
+	t.Setenv("SMALLCLOUD_DAEMON_URL", "")
+	if err := Run([]string{"mcp"}, stateDir, &bytes.Buffer{}); err == nil ||
+		!strings.Contains(err.Error(), "SMALLCLOUD_DAEMON_URL") {
+		t.Fatalf("expected mcp to require SMALLCLOUD_DAEMON_URL, got %v", err)
+	}
+
+	// token create → list → revoke round-trip on the local daemon.
+	out.Reset()
+	if err := Run([]string{"token", "create", "ci-bot", "acme"}, stateDir, &out); err != nil {
+		t.Fatalf("token create failed: %v", err)
+	}
+	var minted struct {
+		Token  string `json:"token"`
+		Record struct {
+			ID           string `json:"id"`
+			OrgScope     string `json:"org_scope"`
+			SecretSHA256 string `json:"secret_sha256"`
+		} `json:"record"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &minted); err != nil {
+		t.Fatalf("unmarshal token create: %v", err)
+	}
+	if !strings.HasPrefix(minted.Token, "sc_") || minted.Record.ID == "" || minted.Record.SecretSHA256 == "" {
+		t.Fatalf("unexpected token payload: %s", out.String())
+	}
+	if minted.Record.OrgScope != "acme" {
+		t.Fatalf("expected org_scope acme, got %q", minted.Record.OrgScope)
+	}
+
+	out.Reset()
+	if err := Run([]string{"token", "list"}, stateDir, &out); err != nil {
+		t.Fatalf("token list failed: %v", err)
+	}
+	var listed struct {
+		Tokens []struct {
+			ID      string `json:"id"`
+			Revoked bool   `json:"revoked"`
+		} `json:"tokens"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &listed); err != nil {
+		t.Fatalf("unmarshal token list: %v", err)
+	}
+	if len(listed.Tokens) != 1 || listed.Tokens[0].ID != minted.Record.ID {
+		t.Fatalf("unexpected tokens: %s", out.String())
+	}
+
+	out.Reset()
+	if err := Run([]string{"token", "revoke", minted.Record.ID}, stateDir, &out); err != nil {
+		t.Fatalf("token revoke failed: %v", err)
+	}
+	if err := Run([]string{"token", "revoke", "tok_missing"}, stateDir, &bytes.Buffer{}); err == nil {
+		t.Fatal("expected revoking an unknown token to fail")
+	}
+	// app_scope without a concrete org is rejected at mint time.
+	if err := Run([]string{"token", "create", "bad", "", "api"}, stateDir, &bytes.Buffer{}); err == nil {
+		t.Fatal("expected app_scope with wildcard org to fail")
+	}
+
+	// bindings: empty → bind → list → unbind → empty.
+	out.Reset()
+	if err := Run([]string{"bindings"}, stateDir, &out); err != nil {
+		t.Fatalf("bindings failed: %v", err)
+	}
+	var bl struct {
+		Bindings []daemon.RepoBinding `json:"bindings"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &bl); err != nil || len(bl.Bindings) != 0 {
+		t.Fatalf("expected empty bindings, got %s (err %v)", out.String(), err)
+	}
+	out.Reset()
+	if err := Run([]string{"bind", "Octo/Widgets", templateDir, "main"}, stateDir, &out); err != nil {
+		t.Fatalf("bind failed: %v", err)
+	}
+	var bound daemon.RepoBinding
+	if err := json.Unmarshal(out.Bytes(), &bound); err != nil {
+		t.Fatalf("unmarshal bind: %v", err)
+	}
+	if bound.Repo != "octo/widgets" || bound.OrgID == "" || bound.AppName == "" || bound.Branch != "main" {
+		t.Fatalf("unexpected binding: %s", out.String())
+	}
+	out.Reset()
+	if err := Run([]string{"bindings"}, stateDir, &out); err != nil {
+		t.Fatalf("bindings list failed: %v", err)
+	}
+	bl.Bindings = nil
+	if err := json.Unmarshal(out.Bytes(), &bl); err != nil || len(bl.Bindings) != 1 {
+		t.Fatalf("expected 1 binding, got %s (err %v)", out.String(), err)
+	}
+	out.Reset()
+	if err := Run([]string{"unbind", "octo/widgets"}, stateDir, &out); err != nil {
+		t.Fatalf("unbind failed: %v", err)
+	}
+	if err := Run([]string{"unbind", "octo/widgets"}, stateDir, &bytes.Buffer{}); err == nil {
+		t.Fatal("expected unbinding a missing repo to fail")
+	}
+
+	// previews list on an undeployed dir is empty; preview-delete needs an id.
+	out.Reset()
+	if err := Run([]string{"previews", templateDir}, stateDir, &out); err != nil {
+		t.Fatalf("previews failed: %v", err)
+	}
+	if !strings.Contains(out.String(), `"previews"`) {
+		t.Fatalf("unexpected previews output: %s", out.String())
+	}
+	if err := Run([]string{"preview-delete", templateDir}, stateDir, &bytes.Buffer{}); err == nil {
+		t.Fatal("expected preview-delete without id to fail")
+	}
+
+	// cloud status/unlink work with no CP configured.
+	out.Reset()
+	if err := Run([]string{"cloud", "status"}, stateDir, &out); err != nil {
+		t.Fatalf("cloud status failed: %v", err)
+	}
+	if !strings.Contains(out.String(), `"link"`) {
+		t.Fatalf("unexpected cloud status: %s", out.String())
+	}
+	out.Reset()
+	if err := Run([]string{"cloud", "unlink"}, stateDir, &out); err != nil {
+		t.Fatalf("cloud unlink failed: %v", err)
+	}
+	if !strings.Contains(out.String(), `"linked": false`) {
+		t.Fatalf("unexpected cloud unlink: %s", out.String())
+	}
+}

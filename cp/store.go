@@ -112,9 +112,10 @@ type Store struct {
 	Daemons  map[string]LinkedDaemon `json:"daemons"`
 
 	// pending tunnel work — in-memory only, not persisted
-	tasks   map[string]chan TunnelResult
-	queues  map[string][]TunnelTask // daemonID → pending tasks
-	results map[string]TunnelResult
+	tasks      map[string]chan TunnelResult
+	taskDaemon map[string]string       // taskID → daemonID (for teardown)
+	queues     map[string][]TunnelTask // daemonID → pending tasks
+	results    map[string]TunnelResult
 	// repoIndex maps repo full_name → daemonID — populated by daemon
 	// binding events so the webhook relay can route deliveries.
 	repoIndex map[string]string
@@ -181,6 +182,7 @@ func newStoreWithBackend(b stateBackend) *Store {
 		Links:      make(map[string]Link),
 		Daemons:    make(map[string]LinkedDaemon),
 		tasks:      make(map[string]chan TunnelResult),
+		taskDaemon: make(map[string]string),
 		queues:     make(map[string][]TunnelTask),
 		results:    make(map[string]TunnelResult),
 		repoIndex:  make(map[string]string),
@@ -686,6 +688,18 @@ func (s *Store) Authenticate(daemonID, secret string) (*LinkedDaemon, error) {
 
 // --- tunnel work queue ------------------------------------------------
 
+// Bounds on in-memory tunnel work: without them a slow/dead daemon
+// accumulates unbounded queued tasks and waiter channels.
+const (
+	maxTunnelQueuePerDaemon = 256
+	maxTunnelTasks          = 4096
+)
+
+var (
+	ErrTunnelQueueFull = errors.New("tunnel queue full")
+	ErrTunnelTaskStale = errors.New("tunnel task already gone")
+)
+
 // Enqueue queues a task for a daemon and returns a channel the relay
 // handler waits on. One waiter per task ID.
 func (s *Store) Enqueue(daemonID string, task TunnelTask) (<-chan TunnelResult, error) {
@@ -694,10 +708,32 @@ func (s *Store) Enqueue(daemonID string, task TunnelTask) (<-chan TunnelResult, 
 	if _, ok := s.Daemons[daemonID]; !ok {
 		return nil, ErrDaemonMissing
 	}
+	if len(s.tasks) >= maxTunnelTasks || len(s.queues[daemonID]) >= maxTunnelQueuePerDaemon {
+		return nil, ErrTunnelQueueFull
+	}
 	ch := make(chan TunnelResult, 1)
 	s.tasks[task.ID] = ch
+	s.taskDaemon[task.ID] = daemonID
 	s.queues[daemonID] = append(s.queues[daemonID], task)
 	return ch, nil
+}
+
+// CancelTask drops a queued task and its waiter — called when the relay
+// side gives up (timeout/disconnect) so a stale request can't execute
+// later against a reconnected daemon.
+func (s *Store) CancelTask(taskID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.tasks, taskID)
+	delete(s.taskDaemon, taskID)
+	for daemonID, q := range s.queues {
+		for i, t := range q {
+			if t.ID == taskID {
+				s.queues[daemonID] = append(q[:i], q[i+1:]...)
+				break
+			}
+		}
+	}
 }
 
 // Poll returns the next task for a daemon, or nil if none within wait.
@@ -739,15 +775,24 @@ func (s *Store) Resolve(daemonID string, res TunnelResult) error {
 		return ErrNoTunnelTask
 	}
 	delete(s.tasks, res.ID)
+	delete(s.taskDaemon, res.ID)
 	ch <- res
 	return nil
 }
 
-// CancelWaiters drops all waiters for a daemon (link teardown).
+// CancelWaiters drops all waiters and pending tasks for a daemon
+// (link teardown) — queued tasks must not execute against a reconnected
+// daemon as if the caller were still waiting.
 func (s *Store) CancelWaiters(daemonID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.queues, daemonID)
+	for taskID, d := range s.taskDaemon {
+		if d == daemonID {
+			delete(s.tasks, taskID)
+			delete(s.taskDaemon, taskID)
+		}
+	}
 }
 
 func mintSecret() (string, error) {

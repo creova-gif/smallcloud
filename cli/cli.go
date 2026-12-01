@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -140,6 +141,12 @@ func tarAppDir(dir string) (io.Reader, error) {
 		info, err := e.Info()
 		if err != nil {
 			return err
+		}
+		// Skip non-regular entries entirely — symlinks, fifos and device
+		// nodes would be written as tar headers the daemon's source
+		// validator rejects (SOURCE_INVALID on every deploy).
+		if !info.Mode().IsRegular() && !e.IsDir() {
+			return nil
 		}
 		hdr, err := tar.FileInfoHeader(info, "")
 		if err != nil {
@@ -2153,14 +2160,15 @@ func cloudDo(ctx context.Context) (func(method, path, contentType string, body [
 }
 
 // cloudUploadSource pushes the tar through CP relay and returns the
-// staged source_ref on the org's daemon.
+// staged source_ref on the org's daemon. Bundles over the ~1MiB relay
+// task bound go through the daemon's chunked-upload endpoints instead.
 func cloudUploadSource(ctx context.Context, do func(string, string, string, []byte) ([]byte, int, error), cfg *config.Config, srcTar io.Reader) (string, error) {
 	tar, err := io.ReadAll(io.LimitReader(srcTar, 1<<20+1))
 	if err != nil {
 		return "", fmt.Errorf("cloud upload read: %w", err)
 	}
 	if len(tar) > 1<<20 {
-		return "", errors.New("cloud upload exceeds the 1MiB tunnel body bound")
+		return cloudUploadSourceChunked(ctx, do, cfg, io.MultiReader(bytes.NewReader(tar), srcTar))
 	}
 	upBody, code, err := do(http.MethodPut,
 		fmt.Sprintf("/v1/apps/%s/%s/source", cfg.App.OrgID, cfg.App.Name),
@@ -2170,6 +2178,64 @@ func cloudUploadSource(ctx context.Context, do func(string, string, string, []by
 	}
 	if code != http.StatusOK {
 		return "", fmt.Errorf("cloud upload (%d): %s", code, strings.TrimSpace(string(upBody)))
+	}
+	var up struct {
+		SourceRef string `json:"source_ref"`
+	}
+	if err := json.Unmarshal(upBody, &up); err != nil {
+		return "", fmt.Errorf("cloud upload response: %w", err)
+	}
+	return up.SourceRef, nil
+}
+
+// cloudUploadSourceChunked streams the bundle as <=512KiB relay tasks and
+// promotes it via the daemon's chunked source endpoints.
+func cloudUploadSourceChunked(ctx context.Context, do func(string, string, string, []byte) ([]byte, int, error), cfg *config.Config, src io.Reader) (string, error) {
+	var idb [16]byte
+	if _, err := rand.Read(idb[:]); err != nil {
+		return "", fmt.Errorf("cloud upload id: %w", err)
+	}
+	uploadID := hex.EncodeToString(idb[:])
+	base := fmt.Sprintf("/v1/apps/%s/%s/source/chunks/%s", cfg.App.OrgID, cfg.App.Name, uploadID)
+
+	h := sha256.New()
+	stream := io.TeeReader(src, h)
+	buf := make([]byte, 512<<10)
+	index := 0
+	fail := func(err error) (string, error) {
+		_, _, _ = do(http.MethodDelete, base, "", nil)
+		return "", err
+	}
+	for {
+		n, rerr := io.ReadFull(stream, buf)
+		if n > 0 {
+			body, code, err := do(http.MethodPut,
+				fmt.Sprintf("%s?index=%d", base, index), "application/octet-stream", buf[:n])
+			if err != nil {
+				return fail(fmt.Errorf("cloud upload chunk %d: %w", index, err))
+			}
+			if code != http.StatusNoContent {
+				return fail(fmt.Errorf("cloud upload chunk %d (%d): %s", index, code, strings.TrimSpace(string(body))))
+			}
+			index++
+		}
+		if rerr != nil {
+			if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+				break
+			}
+			return fail(fmt.Errorf("cloud upload read: %w", rerr))
+		}
+	}
+	if index == 0 {
+		return fail(errors.New("cloud upload: empty source bundle"))
+	}
+	sha := hex.EncodeToString(h.Sum(nil))
+	upBody, code, err := do(http.MethodPost, base+"/complete?sha256="+sha, "application/json", []byte("{}"))
+	if err != nil {
+		return "", fmt.Errorf("cloud upload complete: %w", err)
+	}
+	if code != http.StatusOK {
+		return "", fmt.Errorf("cloud upload complete (%d): %s", code, strings.TrimSpace(string(upBody)))
 	}
 	var up struct {
 		SourceRef string `json:"source_ref"`

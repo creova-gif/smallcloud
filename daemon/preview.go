@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/creova-gif/smallcloud/pkg/config"
@@ -112,6 +113,14 @@ func (d *Daemon) DeployPreview(req PreviewRequest, now time.Time) (*PreviewResul
 	}
 	slug := PreviewSlug(req.AppName, previewID)
 
+	// Serialize preview creation per parent: the live-count check and the
+	// deploy below are otherwise a check-then-act race that lets
+	// concurrent preview_deploy calls exceed SMALLCLOUD_PREVIEW_MAX_PER_APP.
+	previewKey := tenantKey(req.OrgID, req.AppName)
+	pv, _ := d.previewLocks.LoadOrStore(previewKey, &sync.Mutex{})
+	pv.(*sync.Mutex).Lock()
+	defer pv.(*sync.Mutex).Unlock()
+
 	// Storm bound: count the parent's live previews.
 	d.metaMu.RLock()
 	live := 0
@@ -148,6 +157,13 @@ func (d *Daemon) DeployPreview(req PreviewRequest, now time.Time) (*PreviewResul
 	}
 	if parentCap > 0 && maxUSD > parentCap {
 		maxUSD = parentCap
+	}
+	// Parent aggregate gate (EXP-D): deployWithSourceNS exempts preview
+	// slugs from the aggregate check, so enforce it here — a parent
+	// already at cap must not spawn more spend-bearing previews.
+	if parentCap > 0 && d.aggregateSpend(req.OrgID, req.AppName) >= parentCap {
+		return nil, fmt.Errorf("%w: parent %s/%s aggregate spend meets cap %.2f",
+			ErrBudgetExceeded, req.OrgID, req.AppName, parentCap)
 	}
 
 	cfg := &config.Config{}
@@ -209,6 +225,28 @@ func (d *Daemon) DeployPreview(req PreviewRequest, now time.Time) (*PreviewResul
 	}, nil
 }
 
+// rollupPreviewSpend folds a deleted preview's accrued spend into its
+// parent's ledger before the preview state is dropped — OrgSummary sums
+// over live states only, so deleting without rollup would launder the
+// spend out of org totals and cap enforcement. Same-billing-month only;
+// a stale-month remainder is discarded with the state.
+func (d *Daemon) rollupPreviewSpend(orgID, slug, parentApp string) {
+	st, ok := d.budget.State(orgID, slug)
+	if !ok || st.CurrentUSD <= 0 {
+		d.budget.DeleteAppState(orgID, slug)
+		return
+	}
+	pst, ok := d.budget.State(orgID, parentApp)
+	if !ok || pst.BillingMonth != st.BillingMonth {
+		d.budget.DeleteAppState(orgID, slug)
+		return
+	}
+	// RecordSpend applies the delta and fires the parent's halt path if
+	// the aggregate now exceeds its cap — the correct enforcement.
+	_, _ = d.budget.RecordSpend(orgID, parentApp, st.CurrentUSD)
+	d.budget.DeleteAppState(orgID, slug)
+}
+
 // ListPreviews returns the live previews of an app.
 func (d *Daemon) ListPreviews(orgID, appName string) []PreviewResult {
 	d.metaMu.RLock()
@@ -246,7 +284,7 @@ func (d *Daemon) DeletePreview(orgID, appName, previewID string) error {
 	if err := d.DeleteApp(orgID, slug); err != nil {
 		return err
 	}
-	d.budget.DeleteAppState(orgID, slug)
+	d.rollupPreviewSpend(orgID, slug, appName)
 	d.audit.Record(AuditEvent{
 		Type:    "preview_delete",
 		OrgID:   orgID,
@@ -284,7 +322,7 @@ func (d *Daemon) reapPreviews(now time.Time, drain time.Duration) {
 		if err := d.DeleteApp(e.org, e.slug); err != nil {
 			continue
 		}
-		d.budget.DeleteAppState(e.org, e.slug)
+		d.rollupPreviewSpend(e.org, e.slug, e.parent)
 		d.audit.Record(AuditEvent{
 			Type:    "preview_expired",
 			OrgID:   e.org,

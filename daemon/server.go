@@ -92,6 +92,9 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 	mux.HandleFunc("DELETE /v1/preview", d.handlePreviewDelete)
 	mux.HandleFunc("GET /v1/previews", d.handlePreviewList)
 	mux.HandleFunc("PUT /v1/apps/{org}/{app}/source", d.handleUploadSource)
+	mux.HandleFunc("PUT /v1/apps/{org}/{app}/source/chunks/{upload}", d.handleUploadChunk)
+	mux.HandleFunc("POST /v1/apps/{org}/{app}/source/chunks/{upload}/complete", d.handleCompleteSourceUpload)
+	mux.HandleFunc("DELETE /v1/apps/{org}/{app}/source/chunks/{upload}", d.handleAbortSourceUpload)
 	mux.HandleFunc("GET /v1/apps/{org}/{app}/env", d.handleAppEnv)
 	mux.HandleFunc("PUT /v1/apps/{org}/{app}/env", d.handleUpdateAppEnv)
 	mux.HandleFunc("DELETE /v1/apps/{org}/{app}/env", d.handleUpdateAppEnv)
@@ -332,6 +335,78 @@ func (d *Daemon) handleUploadSource(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// chunkSources resolves the source store for chunked-upload handlers.
+func (d *Daemon) chunkSources(w http.ResponseWriter) *SourceStore {
+	sources := d.Sources()
+	if sources == nil {
+		writeHTTPErrorCode(w, http.StatusServiceUnavailable, "SOURCE_UNAVAILABLE", "daemon has no state dir bound")
+		return nil
+	}
+	return sources
+}
+
+func writeSourceErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrSourceTooLarge):
+		writeHTTPErrorCode(w, http.StatusRequestEntityTooLarge, "SOURCE_TOO_LARGE", err.Error())
+	case errors.Is(err, ErrSourceInvalid):
+		writeHTTPErrorCode(w, http.StatusBadRequest, "SOURCE_INVALID", err.Error())
+	case errors.Is(err, ErrSourceNotFound):
+		writeHTTPErrorCode(w, http.StatusNotFound, "SOURCE_NOT_FOUND", err.Error())
+	default:
+		writeHTTPError(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+// handleUploadChunk accepts one raw tar chunk of a chunked source upload
+// (?index=N). Bodies stay under the relay task cap; the bundle cap is
+// enforced across the session in SourceStore.
+func (d *Daemon) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
+	orgID, appName, uploadID := r.PathValue("org"), r.PathValue("app"), r.PathValue("upload")
+	index, err := strconv.Atoi(r.URL.Query().Get("index"))
+	if err != nil || index < 0 {
+		writeHTTPError(w, http.StatusBadRequest, "index query param must be a non-negative integer")
+		return
+	}
+	sources := d.chunkSources(w)
+	if sources == nil {
+		return
+	}
+	if err := sources.PutChunk(orgID, appName, uploadID, index, io.LimitReader(r.Body, maxChunkBytes+1)); err != nil {
+		writeSourceErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleCompleteSourceUpload promotes a chunked upload through the same
+// tar validation and sha256 check as a single-shot PUT /source.
+func (d *Daemon) handleCompleteSourceUpload(w http.ResponseWriter, r *http.Request) {
+	orgID, appName, uploadID := r.PathValue("org"), r.PathValue("app"), r.PathValue("upload")
+	sources := d.chunkSources(w)
+	if sources == nil {
+		return
+	}
+	expectSHA := strings.TrimSpace(r.URL.Query().Get("sha256"))
+	ref, buildDir, err := sources.CompleteUpload(orgID, appName, uploadID, expectSHA)
+	if err != nil {
+		writeSourceErr(w, err)
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, map[string]string{
+		"source_ref": ref,
+		"build_dir":  buildDir,
+	})
+}
+
+func (d *Daemon) handleAbortSourceUpload(w http.ResponseWriter, r *http.Request) {
+	orgID, appName, uploadID := r.PathValue("org"), r.PathValue("app"), r.PathValue("upload")
+	if sources := d.chunkSources(w); sources != nil {
+		sources.AbortUpload(orgID, appName, uploadID)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (d *Daemon) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	var req deployRequest
 	if !decodeJSONBody(w, r, &req) {
@@ -343,7 +418,9 @@ func (d *Daemon) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, ErrBudgetExceeded):
 			writeHTTPErrorCode(w, http.StatusPaymentRequired, "BUDGET_EXCEEDED", err.Error())
-		case errors.Is(err, ErrSourceNotFound), errors.Is(err, ErrSourceInvalid):
+		case errors.Is(err, ErrSourceInvalid):
+			writeHTTPErrorCode(w, http.StatusBadRequest, "SOURCE_INVALID", err.Error())
+		case errors.Is(err, ErrSourceNotFound):
 			writeHTTPErrorCode(w, http.StatusNotFound, "SOURCE_NOT_FOUND", err.Error())
 		case errors.Is(err, ErrReleaseExists):
 			writeHTTPErrorCode(w, http.StatusConflict, "RELEASE_EXISTS", err.Error())
@@ -699,6 +776,12 @@ func (d *Daemon) handleMeter(w http.ResponseWriter, r *http.Request) {
 	if req.DeltaUSD != 0 || req.MaxMonthlyUSD == 0 {
 		if req.DeltaUSD > 1000 || req.DeltaUSD < -1000 {
 			writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", "delta_usd manual adjustments are bounded to ±1000")
+			return
+		}
+		if req.DeltaUSD < 0 {
+			// BudgetTracker.RecordSpend only accepts positive deltas —
+			// downward adjustments are not supported yet.
+			writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", "delta_usd must be non-negative; downward adjustments are not supported")
 			return
 		}
 		if req.DeltaUSD != 0 {

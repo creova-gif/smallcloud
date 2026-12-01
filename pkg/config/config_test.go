@@ -160,6 +160,24 @@ sqlite_path = "/data/../../etc/passwd"
 `,
 			wantErr: "clean absolute path",
 		},
+		{
+			// Value: protects=app.runtime enum validation added for EXP-C;
+			// fails_when=the runtime whitelist is dropped or a new runtime
+			// ships without updating Validate;
+			// why_new=no existing row exercised the runtime switch;
+			// seam=none; no_claim=detect.ParseRuntime's separate enum.
+			name: "invalid app.runtime",
+			toml: `
+[app]
+name = "my-app"
+org_id = "org-1"
+domain = "my-app.smallcloud.dev"
+runtime = "rust"
+[budget]
+max_monthly_usd = 5.00
+`,
+			wantErr: "app.runtime must be one of",
+		},
 	}
 
 	for _, tc := range cases {
