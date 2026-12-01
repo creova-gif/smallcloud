@@ -303,8 +303,13 @@ func (c *DaemonClient) PutBinding(ctx context.Context, b daemon.RepoBinding) (*d
 	return &out, nil
 }
 
-func (c *DaemonClient) DeleteBinding(ctx context.Context, repo string) error {
-	return c.doJSON(ctx, http.MethodDelete, "/v1/bindings?repo="+url.QueryEscape(repo), nil, nil)
+func (c *DaemonClient) DeleteBinding(ctx context.Context, repo, orgID string) error {
+	q := url.Values{}
+	q.Set("repo", repo)
+	if orgID != "" {
+		q.Set("org_id", orgID)
+	}
+	return c.doJSON(ctx, http.MethodDelete, "/v1/bindings?"+q.Encode(), nil, nil)
 }
 
 func (c *DaemonClient) ListBindings(ctx context.Context) ([]daemon.RepoBinding, error) {

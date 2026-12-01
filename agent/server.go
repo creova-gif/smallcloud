@@ -30,7 +30,7 @@ type Backend interface {
 	DeletePreview(ctx context.Context, orgID, appName, previewID string) error
 	ListPreviews(ctx context.Context, orgID, appName string) ([]daemon.PreviewResult, error)
 	PutBinding(ctx context.Context, b daemon.RepoBinding) (*daemon.RepoBinding, error)
-	DeleteBinding(ctx context.Context, repo string) error
+	DeleteBinding(ctx context.Context, repo, orgID string) error
 	ListBindings(ctx context.Context) ([]daemon.RepoBinding, error)
 	Drill(ctx context.Context, orgID, appName string) (*daemon.DrillReceipt, error)
 	MintToken(ctx context.Context, label, orgScope, appScope string) (string, *daemon.TokenRecord, error)
@@ -42,6 +42,8 @@ type Backend interface {
 	GetAlertChannel(ctx context.Context, orgID string) (*daemon.AlertChannel, error)
 	PutAlertChannel(ctx context.Context, orgID, rawURL, secret string) (*daemon.AlertChannel, error)
 	DeleteAlertChannel(ctx context.Context, orgID string) error
+	AppEnvKeys(ctx context.Context, orgID, appName string) ([]string, error)
+	UpdateAppEnv(ctx context.Context, orgID, appName string, set map[string]string, unset []string) ([]string, error)
 }
 
 // toolErr surfaces a stable wire code first — agents match on the prefix.
@@ -113,7 +115,7 @@ func NewServer(b Backend) *mcp.Server {
 			if strings.TrimSpace(in.Repo) == "" {
 				return nil, nil, errors.New(CodeValidation + ": repo is required")
 			}
-			if err := b.DeleteBinding(ctx, in.Repo); err != nil {
+			if err := b.DeleteBinding(ctx, in.Repo, in.OrgID); err != nil {
 				return nil, nil, toolErr(err)
 			}
 			return textResult("unbound " + in.Repo), map[string]any{"deleted": in.Repo, "schema": SchemaVersion}, nil
@@ -320,6 +322,33 @@ func NewServer(b Backend) *mcp.Server {
 			}
 			out := RollbackResult{Schema: SchemaVersion, ActiveReleaseID: rt.ActiveReleaseID, Upstream: rt.ActiveUpstream}
 			return textResult("rolled back to " + out.ActiveReleaseID), out, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "env_list", Description: "app env var names — values are never returned"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in GenericInput) (*mcp.CallToolResult, any, error) {
+			if err := validatePair(in.OrgID, in.AppName); err != nil {
+				return nil, nil, err
+			}
+			keys, err := b.AppEnvKeys(ctx, in.OrgID, in.AppName)
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			return textResult(strings.Join(keys, "\n")), map[string]any{"env_keys": keys, "schema": SchemaVersion}, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "env_set", Description: "merge env vars into an app and restart its containers"},
+		func(ctx context.Context, req *mcp.CallToolRequest, in EnvSetInput) (*mcp.CallToolResult, any, error) {
+			if err := validatePair(in.OrgID, in.AppName); err != nil {
+				return nil, nil, err
+			}
+			if len(in.Set) == 0 && len(in.Unset) == 0 {
+				return nil, nil, errors.New(CodeValidation + ": set or unset is required")
+			}
+			keys, err := b.UpdateAppEnv(ctx, in.OrgID, in.AppName, in.Set, in.Unset)
+			if err != nil {
+				return nil, nil, toolErr(err)
+			}
+			return textResult(fmt.Sprintf("env updated for %s/%s (%d keys)", in.OrgID, in.AppName, len(keys))), map[string]any{"env_keys": keys, "schema": SchemaVersion}, nil
 		})
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "budget_get", Description: "current spend vs monthly cap"},

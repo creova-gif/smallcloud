@@ -67,4 +67,8 @@ var Registry = []Capability{
 		Description: "set the org's alert webhook URL + optional HMAC secret"},
 	{ID: "alert_channel_delete", MCPTool: "alert_channel_delete", CLI: "alert-channel-del", Route: "DELETE /v1/alert-channels",
 		Description: "remove the org's alert webhook channel"},
+	{ID: "env_list", MCPTool: "env_list", CLI: "env", Route: "GET /v1/apps/{org}/{app}/env",
+		Description: "app env var names — values never returned"},
+	{ID: "env_set", MCPTool: "env_set", CLI: "env set", Route: "PUT /v1/apps/{org}/{app}/env",
+		Description: "merge/unset app env vars; containers restart to apply"},
 }

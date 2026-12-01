@@ -1364,7 +1364,18 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 			return errors.New("usage: smallcloud unbind <owner/repo>")
 		}
 		if client != nil {
-			if err := client.DeleteBinding(context.Background(), args[1]); err != nil {
+			// Resolve the binding's org so scoped tokens pass ownership proof;
+			// admin tokens may pass "" and delete unscoped.
+			orgID := ""
+			if bindings, err := client.ListBindings(context.Background()); err == nil {
+				for _, b := range bindings {
+					if strings.EqualFold(b.Repo, args[1]) {
+						orgID = b.OrgID
+						break
+					}
+				}
+			}
+			if err := client.DeleteBinding(context.Background(), args[1], orgID); err != nil {
 				return err
 			}
 			return writeJSON(stdout, map[string]any{"deleted": args[1]})

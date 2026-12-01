@@ -76,7 +76,7 @@ func (f *fakeBackend) PutBinding(_ context.Context, b daemon.RepoBinding) (*daem
 	f.calls = append(f.calls, "gitops_bind")
 	return &b, nil
 }
-func (f *fakeBackend) DeleteBinding(_ context.Context, _ string) error {
+func (f *fakeBackend) DeleteBinding(_ context.Context, _, _ string) error {
 	f.calls = append(f.calls, "gitops_unbind")
 	return nil
 }
@@ -124,6 +124,14 @@ func (f *fakeBackend) PutAlertChannel(_ context.Context, orgID, rawURL, _ string
 func (f *fakeBackend) DeleteAlertChannel(_ context.Context, orgID string) error {
 	f.calls = append(f.calls, "alert_channel_delete")
 	return nil
+}
+func (f *fakeBackend) AppEnvKeys(_ context.Context, orgID, appName string) ([]string, error) {
+	f.calls = append(f.calls, "env_list")
+	return []string{"API_KEY", "DB_URL"}, nil
+}
+func (f *fakeBackend) UpdateAppEnv(_ context.Context, orgID, appName string, set map[string]string, unset []string) ([]string, error) {
+	f.calls = append(f.calls, "env_set")
+	return []string{"API_KEY", "DB_URL", "NEW_KEY"}, nil
 }
 
 func connect(t *testing.T, b Backend) *mcp.ClientSession {
@@ -356,6 +364,56 @@ func TestMCPAlertTools(t *testing.T) {
 	for i, w := range want {
 		if b.calls[i] != w {
 			t.Fatalf("call %d: got %q want %q (%v)", i, b.calls[i], w, b.calls)
+		}
+	}
+}
+
+func TestMCPEnvTools(t *testing.T) {
+	b := &fakeBackend{}
+	sess := connect(t, b)
+
+	res := callTool(t, sess, "env_list", map[string]any{"org_id": "acme", "app_name": "web"})
+	if res.IsError {
+		t.Fatalf("env_list errored: %+v", res.Content)
+	}
+	// Names only — the fake returns names; assert no value-shaped leak path
+	// by checking the result mentions a key name.
+	found := false
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok && strings.Contains(tc.Text, "API_KEY") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("env_list missing key names: %+v", res.Content)
+	}
+
+	res = callTool(t, sess, "env_set", map[string]any{
+		"org_id": "acme", "app_name": "web",
+		"set":   map[string]any{"NEW_KEY": "v"},
+		"unset": []string{"OLD_KEY"},
+	})
+	if res.IsError {
+		t.Fatalf("env_set errored: %+v", res.Content)
+	}
+
+	// Validation: empty set+unset rejected before backend.
+	before := len(b.calls)
+	res = callTool(t, sess, "env_set", map[string]any{"org_id": "acme", "app_name": "web"})
+	if !res.IsError {
+		t.Fatal("env_set with no changes should error")
+	}
+	if len(b.calls) != before {
+		t.Fatal("env_set reached backend despite invalid input")
+	}
+
+	want := []string{"env_list", "env_set"}
+	if len(b.calls) != len(want) {
+		t.Fatalf("backend calls: %v", b.calls)
+	}
+	for i, w := range want {
+		if b.calls[i] != w {
+			t.Fatalf("call %d = %s, want %s", i, b.calls[i], w)
 		}
 	}
 }

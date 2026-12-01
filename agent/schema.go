@@ -98,6 +98,15 @@ type GenericInput struct {
 	AppName string `json:"app_name"`
 }
 
+// EnvSetInput is the env_set tool's argument contract — one tool covers
+// `env set` and `env unset` (unset keys ride the same audited path).
+type EnvSetInput struct {
+	OrgID   string            `json:"org_id"`
+	AppName string            `json:"app_name"`
+	Set     map[string]string `json:"set,omitempty" jsonschema:"key/value pairs to merge"`
+	Unset   []string          `json:"unset,omitempty" jsonschema:"key names to remove"`
+}
+
 type DestroyResult struct {
 	Schema  string `json:"schema"`
 	Deleted bool   `json:"deleted"`
@@ -147,7 +156,8 @@ type BindInput struct {
 
 // UnbindInput is the gitops_unbind tool's argument contract.
 type UnbindInput struct {
-	Repo string `json:"repo"`
+	Repo  string `json:"repo"`
+	OrgID string `json:"org_id,omitempty" jsonschema:" owning org — required for org-scoped tokens"`
 }
 
 // TokenCreateInput is the token_create tool's argument contract.
