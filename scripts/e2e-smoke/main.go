@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -145,14 +146,23 @@ func main() {
 	}
 	step("built smallcloud + smallcloud-cp")
 
-	// 2. Start CP.
+	// 2. Start CP. E2E_CP_STORE selects the state backend
+	// (e.g. E2E_CP_STORE=sqlite → SMALLCLOUD_CP_STORE=sqlite, WAL-mode
+	// SQLite instead of the JSON file) — the whole suite then proves the
+	// chosen backend over real tunnels, and step 11 proves it survives
+	// a CP restart.
 	cpPort := freePort()
 	cpAddr := fmt.Sprintf("127.0.0.1:%d", cpPort)
 	cpURL := "http://" + cpAddr
-	cpProc := spawn(tmp, "cp", []string{
+	cpState := filepath.Join(tmp, "cp.json")
+	cpEnv := []string{
 		"SMALLCLOUD_CP_ADDR=" + cpAddr,
-		"SMALLCLOUD_CP_STATE=" + filepath.Join(tmp, "cp.json"),
-	}, cpBin)
+		"SMALLCLOUD_CP_STATE=" + cpState,
+	}
+	if store := strings.TrimSpace(os.Getenv("E2E_CP_STORE")); store != "" {
+		cpEnv = append(cpEnv, "SMALLCLOUD_CP_STORE="+store)
+	}
+	cpProc := spawn(tmp, "cp", cpEnv, cpBin)
 	defer cpProc.kill()
 	waitTCP(cpAddr, 10*time.Second)
 	step("cp listening on %s", cpAddr)
@@ -394,6 +404,29 @@ hard_stop = true
 		fatalf("mcp without creds: want 401, got %d", resp.StatusCode)
 	}
 	step("/mcp rejects unauthenticated requests")
+
+	// 12. CP restart: durable state must survive whichever backend
+	// E2E_CP_STORE selected. The account token minted in step 3 has to
+	// keep working after the process is killed and respawned.
+	cpProc.kill()
+	cpPort2 := freePort()
+	cpAddr2 := fmt.Sprintf("127.0.0.1:%d", cpPort2)
+	cpURL2 := "http://" + cpAddr2
+	cpEnv[0] = "SMALLCLOUD_CP_ADDR=" + cpAddr2
+	cpProc2 := spawn(tmp, "cp2", cpEnv, cpBin)
+	defer cpProc2.kill()
+	waitTCP(cpAddr2, 10*time.Second)
+	code, body = req("GET", cpURL2+"/v1/orgs", acctToken, nil)
+	if code != 200 || !bytes.Contains(body, []byte(`"e2e"`)) {
+		fatalf("state lost across CP restart: %d %s", code, body)
+	}
+	if os.Getenv("E2E_CP_STORE") != "" {
+		if _, err := os.Stat(strings.TrimSuffix(cpState, ".json") + ".db"); err != nil {
+			fatalf("expected sqlite db file beside %s: %v", cpState, err)
+		}
+	}
+	step("CP restart: account+org state survived (%s backend)",
+		map[bool]string{true: "sqlite", false: "json"}[os.Getenv("E2E_CP_STORE") != ""])
 
 	fmt.Printf("\nPASS — %d steps\n", steps)
 }
