@@ -1225,7 +1225,17 @@ func (d *Daemon) handlePutBinding(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleListBindings(w http.ResponseWriter, r *http.Request) {
-	writeHTTPJSON(w, http.StatusOK, map[string]any{"bindings": d.ListBindings()})
+	bindings := d.ListBindings()
+	if orgID := strings.TrimSpace(r.URL.Query().Get("org_id")); orgID != "" {
+		filtered := bindings[:0]
+		for _, b := range bindings {
+			if b.OrgID == orgID {
+				filtered = append(filtered, b)
+			}
+		}
+		bindings = filtered
+	}
+	writeHTTPJSON(w, http.StatusOK, map[string]any{"bindings": bindings})
 }
 
 func (d *Daemon) handleDrill(w http.ResponseWriter, r *http.Request) {
@@ -1255,7 +1265,14 @@ func (d *Daemon) handleDrill(w http.ResponseWriter, r *http.Request) {
 
 func (d *Daemon) handleDeleteBinding(w http.ResponseWriter, r *http.Request) {
 	repo := r.URL.Query().Get("repo")
-	if err := d.RemoveBinding(repo); err != nil {
+	orgID := strings.TrimSpace(r.URL.Query().Get("org_id"))
+	var err error
+	if orgID != "" {
+		err = d.RemoveBindingForOrg(repo, orgID)
+	} else {
+		err = d.RemoveBinding(repo)
+	}
+	if err != nil {
 		switch {
 		case errors.Is(err, ErrInvalidRepo):
 			writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", err.Error())

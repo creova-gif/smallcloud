@@ -4,8 +4,11 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -300,5 +303,58 @@ func TestGunzipReaderPassesPlainTar(t *testing.T) {
 	out, err := io.ReadAll(gunzipReader(&buf))
 	if err != nil || len(out) != want {
 		t.Fatalf("plain tar corrupted: %v (%d of %d bytes)", err, len(out), want)
+	}
+}
+
+// Org-scoped binding management: list filters by org_id, delete requires
+// the owning org so one tenant can't unlink another's repo on a shared
+// daemon.
+func TestBindingOrgScopeHTTP(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	if _, err := d.AddBinding("acme/web", "org-alpha", "micro-crm", "main"); err != nil {
+		t.Fatalf("AddBinding alpha: %v", err)
+	}
+	if _, err := d.AddBinding("acme/api", "org-beta", "other-app", ""); err != nil {
+		t.Fatalf("AddBinding beta: %v", err)
+	}
+	h := d.HandlerWithAuth("secret")
+	do := func(method, target string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, nil)
+		req.Header.Set("Authorization", "Bearer secret")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := do(http.MethodGet, "/v1/bindings?org_id=org-alpha")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body)
+	}
+	var list struct {
+		Bindings []RepoBinding `json:"bindings"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(list.Bindings) != 1 || list.Bindings[0].Repo != "acme/web" {
+		t.Fatalf("org filter leaked bindings: %+v", list.Bindings)
+	}
+
+	// Wrong org cannot delete.
+	rec = do(http.MethodDelete, "/v1/bindings?repo=acme/web&org_id=org-beta")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("cross-org delete: expected 404, got %d", rec.Code)
+	}
+	if _, ok := d.bindingFor("acme/web"); !ok {
+		t.Fatal("cross-org delete removed the binding")
+	}
+
+	// Owning org deletes.
+	rec = do(http.MethodDelete, "/v1/bindings?repo=acme/web&org_id=org-alpha")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner delete: %d %s", rec.Code, rec.Body)
+	}
+	if _, ok := d.bindingFor("acme/web"); ok {
+		t.Fatal("binding still present after owner delete")
 	}
 }

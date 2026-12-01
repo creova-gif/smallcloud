@@ -58,6 +58,7 @@ type AppStatus struct {
 	Litestream    *ReplicaStatus    `json:"litestream,omitempty"`
 	Usage         *AppUsage         `json:"usage,omitempty"`
 	Visibility    string            `json:"visibility,omitempty"`
+	SourceRef     string            `json:"source_ref,omitempty"`
 }
 
 // AppUsage is the since-boot request/egress counter diagnostic surfaced
@@ -1480,13 +1481,15 @@ func (d *Daemon) Status(orgID, appName string) (AppStatus, error) {
 	}
 
 	d.metaMu.RLock()
+	meta := d.appMeta[tenantKey(orgID, appName)]
 	snap := d.snapshots[tenantKey(orgID, appName)]
 	var snapCopy *SnapshotMetadata
 	if snap != nil {
 		cp := *snap
 		snapCopy = &cp
 	}
-	visibility := d.appMeta[tenantKey(orgID, appName)].Visibility
+	visibility := meta.Visibility
+	sourceRef := meta.SourceRef
 	d.metaMu.RUnlock()
 
 	return AppStatus{
@@ -1499,6 +1502,7 @@ func (d *Daemon) Status(orgID, appName string) (AppStatus, error) {
 		Litestream:    d.replicaStatus(tenantKey(orgID, appName)),
 		Usage:         d.usageFor(orgID, appName),
 		Visibility:    visibility,
+		SourceRef:     sourceRef,
 	}, nil
 }
 
@@ -1574,6 +1578,7 @@ func (d *Daemon) ListApps() []AppStatus {
 			Budget:       budgetState,
 			LastSnapshot: snap,
 			Visibility:   meta.Visibility,
+			SourceRef:    meta.SourceRef,
 		})
 	}
 

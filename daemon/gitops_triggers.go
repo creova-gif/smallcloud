@@ -253,6 +253,27 @@ func (d *Daemon) RemoveBinding(repo string) error {
 	return nil
 }
 
+// RemoveBindingForOrg deletes a binding only when it belongs to orgID —
+// the org-scoped variant used by API callers so one tenant can't remove
+// another's repo link on a shared daemon.
+func (d *Daemon) RemoveBindingForOrg(repo, orgID string) error {
+	key, err := normalizeRepo(repo)
+	if err != nil {
+		return err
+	}
+	d.bindingsMu.Lock()
+	b, ok := d.bindings[key]
+	if !ok || b.OrgID != orgID {
+		d.bindingsMu.Unlock()
+		return fmt.Errorf("%w: %s", ErrBindingMissing, key)
+	}
+	delete(d.bindings, key)
+	d.bindingsMu.Unlock()
+	d.persistNow()
+	d.reportBinding(key, "remove") // no-op when unlinked
+	return nil
+}
+
 func (d *Daemon) ListBindings() []RepoBinding {
 	d.bindingsMu.RLock()
 	defer d.bindingsMu.RUnlock()

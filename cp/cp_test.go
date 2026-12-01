@@ -1673,3 +1673,160 @@ func TestEnvWriteRelays(t *testing.T) {
 		t.Fatalf("env reveal: %d %s", rec.Code, rec.Body)
 	}
 }
+
+// GitOps binding relays: org_id canonicalizes to the tenant slug; delete
+// carries the org proof so the daemon can refuse cross-tenant unbinds.
+func TestBindingRelays(t *testing.T) {
+	store, h, _, token, org, reg := linkedFixture(t)
+	store.NoteSeen(reg.Daemon.ID)
+	daemonID := reg.Daemon.ID
+	req := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		r := httptest.NewRequest(method, path, rdr)
+		r.Header.Set("Authorization", "Bearer "+token)
+		if body != nil {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+
+	// List: org filter reaches the daemon.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "GET" || task.Path != "/v1/bindings?org_id=acme" {
+			t.Errorf("bad bindings list task: %s %s", task.Method, task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"bindings":[{"repo":"acme/web","org_id":"acme","app_name":"demo","branch":"main"}]}`)})
+	}()
+	rec := req("GET", "/v1/bindings?org_id="+org.ID, nil)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("acme/web")) {
+		t.Fatalf("bindings list: %d %s", rec.Code, rec.Body)
+	}
+
+	// Put: body org_id (id-form) canonicalizes to slug; repo/app/branch pass.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "PUT" || task.Path != "/v1/bindings" {
+			t.Errorf("bad binding put task: %s %s", task.Method, task.Path)
+		}
+		var m map[string]any
+		_ = json.Unmarshal(task.Body, &m)
+		if m["org_id"] != "acme" || m["repo"] != "acme/web" || m["app_name"] != "demo" || m["branch"] != "main" {
+			t.Errorf("binding fields wrong: %s", task.Body)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"repo":"acme/web","org_id":"acme","app_name":"demo","branch":"main"}`)})
+	}()
+	rec = req("PUT", "/v1/bindings", map[string]any{
+		"org_id": org.ID, "repo": "acme/web", "app_name": "demo", "branch": "main",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("binding put: %d %s", rec.Code, rec.Body)
+	}
+
+	// Delete: repo + org proof reach the daemon.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		want := "/v1/bindings?repo=acme%2Fweb&org_id=acme"
+		if task.Method != "DELETE" || task.Path != want {
+			t.Errorf("bad binding delete task: %s %s (want %s)", task.Method, task.Path, want)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"deleted":"acme/web"}`)})
+	}()
+	rec = req("DELETE", "/v1/bindings?org_id="+org.ID+"&repo=acme/web", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("binding delete: %d %s", rec.Code, rec.Body)
+	}
+
+	// Missing org_id/repo → 400 before tunnel traffic.
+	if rec := req("GET", "/v1/bindings", nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bindings list no org: %d", rec.Code)
+	}
+	if rec := req("DELETE", "/v1/bindings?org_id="+org.ID, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("binding delete no repo: %d", rec.Code)
+	}
+}
+
+// App-scoped preview relays: list/create/delete synthesize canonical
+// daemon params from the {org}/{app} path.
+func TestAppPreviewRelays(t *testing.T) {
+	store, h, _, token, org, reg := linkedFixture(t)
+	store.NoteSeen(reg.Daemon.ID)
+	daemonID := reg.Daemon.ID
+	req := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		r := httptest.NewRequest(method, path, rdr)
+		r.Header.Set("Authorization", "Bearer "+token)
+		if body != nil {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+	base := "/v1/apps/" + org.ID + "/demo/previews"
+
+	// List.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		want := "/v1/previews?org_id=acme&app_name=demo"
+		if task.Method != "GET" || task.Path != want {
+			t.Errorf("bad previews list task: %s %s (want %s)", task.Method, task.Path, want)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"previews":[{"preview_id":"p1","slug":"demo-p1","url":"https://demo-p1.preview.x","expires_at":"2026-01-01T00:00:00Z"}]}`)})
+	}()
+	rec := req("GET", base, nil)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("demo-p1")) {
+		t.Fatalf("previews list: %d %s", rec.Code, rec.Body)
+	}
+
+	// Create: org/app injected; client fields (release_id, ttl) pass through.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "POST" || task.Path != "/v1/preview" {
+			t.Errorf("bad preview create task: %s %s", task.Method, task.Path)
+		}
+		var m map[string]any
+		_ = json.Unmarshal(task.Body, &m)
+		if m["org_id"] != "acme" || m["app_name"] != "demo" || m["release_id"] != "v2" {
+			t.Errorf("preview body wrong: %s", task.Body)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"preview_id":"p2","slug":"demo-p2","url":"https://demo-p2.preview.x","expires_at":"2026-01-02T00:00:00Z"}`)})
+	}()
+	rec = req("POST", base, map[string]any{"release_id": "v2", "ttl_seconds": 3600})
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("demo-p2")) {
+		t.Fatalf("preview create: %d %s", rec.Code, rec.Body)
+	}
+
+	// Delete requires preview_id.
+	if rec := req("DELETE", base, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("preview delete no id: %d", rec.Code)
+	}
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		want := "/v1/preview?org_id=acme&app_name=demo&preview_id=p2"
+		if task.Method != "DELETE" || task.Path != want {
+			t.Errorf("bad preview delete task: %s %s (want %s)", task.Method, task.Path, want)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"deleted":true}`)})
+	}()
+	rec = req("DELETE", base+"?preview_id=p2", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview delete: %d %s", rec.Code, rec.Body)
+	}
+}

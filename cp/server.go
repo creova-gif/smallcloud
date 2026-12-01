@@ -80,6 +80,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/apps/{org}/{app}/env/reveal", s.handleAppEnvReveal)
 	mux.HandleFunc("POST /v1/apps/{org}/{app}/budget", s.handleAppBudget)
 	mux.HandleFunc("POST /v1/apps/{org}/{app}/restore", s.handleAppRestore)
+	mux.HandleFunc("GET /v1/apps/{org}/{app}/previews", s.handleAppPreviewsList)
+	mux.HandleFunc("POST /v1/apps/{org}/{app}/previews", s.handleAppPreviewCreate)
+	mux.HandleFunc("DELETE /v1/apps/{org}/{app}/previews", s.handleAppPreviewDelete)
 	mux.HandleFunc("GET /v1/tokens", s.handleTokensList)
 	mux.HandleFunc("PUT /v1/tokens", s.handleTokenMint)
 	mux.HandleFunc("DELETE /v1/tokens", s.handleTokenRevoke)
@@ -89,6 +92,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/alerts", s.handleAlertsList)
 	mux.HandleFunc("POST /v1/alerts", s.handleAlertPut)
 	mux.HandleFunc("DELETE /v1/alerts", s.handleAlertDelete)
+	mux.HandleFunc("GET /v1/bindings", s.handleBindingsList)
+	mux.HandleFunc("PUT /v1/bindings", s.handleBindingPut)
+	mux.HandleFunc("DELETE /v1/bindings", s.handleBindingDelete)
 	mux.HandleFunc("POST /v1/webhooks/github", s.handleGitHubWebhook)
 	mux.HandleFunc("POST /v1/tunnel/events", s.handleTunnelEvents)
 	// CP-2: Stripe webhook (own signature verify), subscription +
@@ -639,6 +645,75 @@ func (s *Server) handleAppRestore(w http.ResponseWriter, r *http.Request) {
 	s.relayOrgRequest(w, r, acct.ID, orgParam, "POST", path, nil, "application/json")
 }
 
+// --- previews -------------------------------------------------------------
+// Ephemeral per-PR/per-experiment apps. The daemon owns TTL expiry, budget
+// share caps, and the <slug>.preview.<domain> route; the CP only scopes
+// org access and synthesizes canonical daemon bodies.
+
+func (s *Server) handleAppPreviewsList(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	orgParam := r.PathValue("org")
+	org := s.appOrg(w, acct, orgParam)
+	if org == nil {
+		return
+	}
+	path := "/v1/previews?org_id=" + org.Name + "&app_name=" + r.PathValue("app")
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "GET", path, nil, "")
+}
+
+func (s *Server) handleAppPreviewCreate(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	orgParam := r.PathValue("org")
+	org := s.appOrg(w, acct, orgParam)
+	if org == nil {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var req map[string]any
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+	} else {
+		req = map[string]any{}
+	}
+	req["org_id"] = org.Name
+	req["app_name"] = r.PathValue("app")
+	out, _ := json.Marshal(req)
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "POST", "/v1/preview", out, "application/json")
+}
+
+func (s *Server) handleAppPreviewDelete(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	orgParam := r.PathValue("org")
+	org := s.appOrg(w, acct, orgParam)
+	if org == nil {
+		return
+	}
+	previewID := strings.TrimSpace(r.URL.Query().Get("preview_id"))
+	if previewID == "" {
+		writeErr(w, http.StatusBadRequest, "preview_id required")
+		return
+	}
+	path := "/v1/preview?org_id=" + org.Name + "&app_name=" + r.PathValue("app") +
+		"&preview_id=" + url.QueryEscape(previewID)
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "DELETE", path, nil, "")
+}
+
 // handleAppEnvKeys relays the env-var *names* listing — the daemon never
 // returns values, so this is safe to expose through the console.
 func (s *Server) handleAppEnvKeys(w http.ResponseWriter, r *http.Request) {
@@ -797,6 +872,67 @@ func (s *Server) handleAlertDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	s.relayOrgRequest(w, r, acct.ID, org.Name, "DELETE",
 		"/v1/alerts?org_id="+org.Name+"&id="+url.QueryEscape(id), nil, "")
+}
+
+// --- git bindings (GitOps) ------------------------------------------------
+// Repo→app bindings live on the daemon; the CP scopes every call to the
+// caller's org so a customer can only bind/unbind their own repositories.
+// The GitHub webhook ingress (POST /v1/webhooks/github) resolves bindings
+// daemon-side on push.
+
+func (s *Server) handleBindingsList(w http.ResponseWriter, r *http.Request) {
+	acct, org := s.tokenOrg(w, r)
+	if org == nil {
+		return
+	}
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "GET",
+		"/v1/bindings?org_id="+org.Name, nil, "")
+}
+
+func (s *Server) handleBindingPut(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var binding map[string]any
+	if err := json.Unmarshal(body, &binding); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	orgParam, _ := binding["org_id"].(string)
+	orgParam = strings.TrimSpace(orgParam)
+	if orgParam == "" {
+		writeErr(w, http.StatusBadRequest, "org_id required")
+		return
+	}
+	org := s.appOrg(w, acct, orgParam)
+	if org == nil {
+		return
+	}
+	binding["org_id"] = org.Name
+	out, _ := json.Marshal(binding)
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "PUT", "/v1/bindings", out, "application/json")
+}
+
+func (s *Server) handleBindingDelete(w http.ResponseWriter, r *http.Request) {
+	acct, org := s.tokenOrg(w, r)
+	if org == nil {
+		return
+	}
+	repo := strings.TrimSpace(r.URL.Query().Get("repo"))
+	if repo == "" {
+		writeErr(w, http.StatusBadRequest, "repo required")
+		return
+	}
+	// org_id proves ownership daemon-side: RemoveBindingForOrg 404s
+	// bindings belonging to another tenant on a shared daemon.
+	s.relayOrgRequest(w, r, acct.ID, org.Name, "DELETE",
+		"/v1/bindings?repo="+url.QueryEscape(repo)+"&org_id="+org.Name, nil, "")
 }
 
 // --- scoped API tokens (Settings & Secrets) -----------------------------

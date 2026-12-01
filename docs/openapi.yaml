@@ -498,6 +498,12 @@ components:
           $ref: "#/components/schemas/AppBudgetState"
         last_snapshot:
           $ref: "#/components/schemas/SnapshotMetadata"
+        visibility:
+          type: string
+          enum: [public, private]
+        source_ref:
+          type: string
+          description: Content-addressed source reference (sha256:...) of the deployed artifact.
 
     DeploymentResult:
       type: object

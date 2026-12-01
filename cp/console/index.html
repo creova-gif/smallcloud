@@ -611,7 +611,7 @@ async function loadObsLogs(){
 }
 
 // ---------- app detail ----------
-let CUR=null, APPST=null, APPLOGS='', APPTAB='overview', MINTED='', METRICS='', APPENV=null, APPENVVALS=null;
+let CUR=null, APPST=null, APPLOGS='', APPTAB='overview', MINTED='', METRICS='', APPENV=null, APPENVVALS=null, BINDINGS=null, PREVIEWS=null;
 async function apiText(path){
   const r=await fetch(path,{headers:{Authorization:'Bearer '+T.get()}});
   if(r.status===401){ logout(); throw new Error('unauthorized'); }
@@ -631,12 +631,15 @@ async function openApp(org,app){
 async function loadApp(){
   if(!CUR)return;
   try{
-    const [st,lg,mt,en]=await Promise.all([
+    const [st,lg,mt,en,bd,pv]=await Promise.all([
       api(appBase()+'/status'),
       api(appBase()+'/logs?tail=60').catch(()=>({logs:''})),
       apiText('/v1/metrics?org_id='+encodeURIComponent(CUR.org)).catch(()=> ''),
-      api(appBase()+'/env').catch(()=>null)]);
+      api(appBase()+'/env').catch(()=>null),
+      api('/v1/bindings?org_id='+encodeURIComponent(CUR.org)).catch(()=>null),
+      api(appBase()+'/previews').catch(()=>null)]);
     APPST=st; APPLOGS=lg.logs||''; METRICS=mt; APPENV=en?en.env_keys||[]:null; APPENVVALS=null;
+    BINDINGS=(bd&&bd.bindings)||[]; PREVIEWS=(pv&&pv.previews)||[];
   }catch(e){ APPST=null; APPLOGS=''; }
   renderAppDetail();
 }
@@ -706,7 +709,7 @@ function renderAppDetail(){
   const hist=(r.history||[]).slice().reverse();
   const maxB=b.max_monthly_usd||0, curB=b.current_usd||0;
   const bpct=maxB?Math.min(100,100*curB/maxB):0;
-  const tabs=[['overview','Overview'],['releases','Releases'],['domains','Domains'],['storage','Storage'],['settings','Settings']];
+  const tabs=[['overview','Overview'],['releases','Releases'],['source','Source & GitOps'],['domains','Domains'],['storage','Storage'],['settings','Settings']];
   el.innerHTML=`
    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
     <div><a href="#" onclick="show('apps');return false" style="color:var(--sage);font-size:12px">← Applications</a>
@@ -763,6 +766,41 @@ function renderAppDetail(){
     body.innerHTML=`<div class="card"><div class="lab">Release history</div>
      ${hist.length?hist.map(x=>relRow(x,r.active_release_id)).join(''):'<div class="empty" style="border:0;padding:16px">No release history yet.</div>'}
      <div class="mono-s" style="margin-top:10px">Rollback restores the previous active release. History keeps the last ${hist.length||5} releases.</div></div>`;
+  }else if(APPTAB==='source'){
+    const appBindings=(BINDINGS||[]).filter(b=>b.app_name===CUR.app);
+    const previews=PREVIEWS||[];
+    body.innerHTML=`<div class="detail-grid"><div>
+     <div class="card" style="margin-bottom:12px"><div class="lab">GitOps — repo binding</div>
+      <div class="mono-s" style="margin-bottom:8px">Bind a GitHub repo and every push to the branch redeploys this app automatically. Point a repo webhook at the URL below (contents: push + pull_request events).</div>
+      ${appBindings.length?appBindings.map(b=>`
+       <div class="kv"><span><span class="mono-s">${esc(b.repo)}</span> → ${esc(b.branch||'default branch')}</span>
+       <button class="btn ghost sm" onclick="unbindRepo('${esc(b.repo)}')">Unbind</button></div>`).join('')
+       :'<div class="empty" style="border:0;padding:12px">No repo bound — deploys are manual (CLI tar upload or console wizard).</div>'}
+      <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:6px;margin-top:10px">
+       <input id="bind-repo" placeholder="owner/name" class="mono" style="padding:6px 8px;border:1px solid var(--mist);border-radius:6px;font-size:12px">
+       <input id="bind-branch" placeholder="branch (blank = default)" class="mono" style="padding:6px 8px;border:1px solid var(--mist);border-radius:6px;font-size:12px">
+       <button class="btn ghost sm" onclick="bindRepo()">Bind</button></div>
+      <div class="mono-s" style="margin-top:8px">Webhook URL: <span class="mono">${location.origin}/v1/webhooks/github</span> — the shared webhook secret is configured on the daemon (SMALLCLOUD_GITHUB_WEBHOOK_SECRET).</div>
+     </div>
+     <div class="card"><div class="lab">Deploy pipeline</div>
+      ${kv('Active release', '<span class="mono-s">'+esc(r.active_release_id||'—')+'</span>')}
+      ${kv('Last source', '<span class="mono-s">'+esc(r.source_ref||APPST.source_ref||'—')+'</span>')}
+      <div class="mono-s" style="margin-top:8px">Push → daemon fetches the tarball at the pushed SHA → DeployWithSource with the app's persisted config and budget cap. Commit status posts back as smallcloud/deploy.</div>
+     </div></div>
+     <div><div class="card" style="margin-bottom:12px"><div class="lab">Preview environments</div>
+      <div class="mono-s" style="margin-bottom:8px">Ephemeral apps on <span class="mono">*.preview.*</span> — TTL'd, budget-capped at 10% of the app cap, auto-expire. PR webhooks create them when a repo is bound.</div>
+      ${previews.length?previews.map(p=>`
+       <div class="kv"><span><span class="mono-s">${esc(p.preview_id)}</span> · ${esc(p.slug||'')}</span>
+       <span style="display:flex;gap:8px;align-items:center">${p.url?`<a href="${esc(p.url)}" target="_blank" rel="noopener" class="mono-s" style="color:var(--sage)">${esc(p.url)}</a>`:''}
+       <button class="btn ghost sm" onclick="deletePreview('${esc(p.preview_id)}')">Delete</button></span></div>`).join('')
+       :'<div class="empty" style="border:0;padding:12px">No live previews.</div>'}
+      <div style="margin-top:10px"><button class="btn ghost sm" onclick="createPreview()" ${!r.active_release_id?'disabled':''}>New preview from active release</button>
+       <span class="mono-s">${r.active_release_id?'':'deploy first'}</span></div>
+     </div>
+     <div class="card"><div class="lab">Preview lifecycle</div>
+      ${kv('Default TTL', '24h (max 7d)')}${kv('Budget share', '10% of app cap')}${kv('Nested', 'not allowed — previews can\'t spawn previews')}
+      <div class="mono-s" style="margin-top:8px">GitHub pull_request events on a bound repo deploy a preview per PR and tear it down on close.</div>
+     </div></div></div>`;
   }else if(APPTAB==='domains'){
     body.innerHTML=`<div class="detail-grid"><div>
      <div class="card" style="margin-bottom:12px"><div class="lab">Domain & access</div>
@@ -832,6 +870,41 @@ function renderAppDetail(){
      </div></div></div>`;
   }
 }
+// ---------- gitops & previews (Source tab) ----------
+async function bindRepo(){
+  const repo=document.getElementById('bind-repo').value.trim();
+  const branch=document.getElementById('bind-branch').value.trim();
+  if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)){ alert('Repo must be owner/name'); return; }
+  const body={org_id:CUR.org, repo, app_name:CUR.app};
+  if(branch) body.branch=branch;
+  const r=await fetch('/v1/bindings',{method:'PUT',
+    headers:{Authorization:'Bearer '+T.get(),'Content-Type':'application/json'},
+    body:JSON.stringify(body)});
+  if(r.status===401){ logout(); return; }
+  if(!r.ok){ alert('Bind failed: '+await r.text()); return; }
+  await loadApp();
+}
+async function unbindRepo(repo){
+  if(!confirm('Unbind '+repo+'? Pushes will stop deploying this app.'))return;
+  const r=await fetch('/v1/bindings?org_id='+encodeURIComponent(CUR.org)+'&repo='+encodeURIComponent(repo),
+    {method:'DELETE',headers:{Authorization:'Bearer '+T.get()}});
+  if(r.status===401){ logout(); return; }
+  if(!r.ok){ alert('Unbind failed: '+await r.text()); return; }
+  await loadApp();
+}
+async function createPreview(){
+  const j=await appApi('POST','/previews',{release_id:(APPST.route||{}).active_release_id, ttl_seconds:86400});
+  if(j&&j.preview_id){ await loadApp(); }
+}
+async function deletePreview(id){
+  if(!confirm('Delete preview '+id+'? Its route and containers are torn down.'))return;
+  const r=await fetch(appBase()+'/previews?preview_id='+encodeURIComponent(id),
+    {method:'DELETE',headers:{Authorization:'Bearer '+T.get()}});
+  if(r.status===401){ logout(); return; }
+  if(!r.ok){ alert('Delete failed: '+await r.text()); return; }
+  await loadApp();
+}
+
 // ---------- onboarding (Paper XK-0 / 1NC-0) ----------
 function onboardHTML(){
   const dismissed=localStorage.getItem('sc_onboard_dismissed')==='1';
