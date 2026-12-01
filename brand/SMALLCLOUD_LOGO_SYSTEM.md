@@ -22,7 +22,7 @@ Ceiling line over container — the budget cap as geometry.
 - `svg/logo-lockup-dark.svg` / `svg/logo-lockup-light.svg`
 - `svg/app-icon.svg` — rounded-square app icon
 - `favicon/favicon.svg` (+ 32/16 raster fallbacks)
-- `png/` — exported rasters at 1x/2x
+- `png/` — exported rasters: mark 32/64/256/512/1024, icon 192/512/1024 + apple-touch-180, lockups 560, banner 1280×320, avatar 400, OG 1200×630
 
 ## Legibility rule
 At 16px only the boldened variant ships. The ceiling line must remain a distinct horizontal stroke — if it merges into the container outline, the mark is too small; step up.
