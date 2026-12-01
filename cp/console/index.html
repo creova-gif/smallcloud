@@ -388,14 +388,42 @@ async function render(){
           : DS.slice(0,6).map(d=>`<div class="evrow"><span class="t">${esc((d.last_seen_at||'').slice(11,16)||'—')}</span><span>node <b>${esc(d.label||d.id)}</b> ${liveClass(d.last_seen_at)==='online'?'heartbeat ok':'went <b class="bad">offline</b>'}</span></div>`).join('')||'<div class="empty">No events.</div>'}
       </div></div>`;
 
-    // applications page
-    document.getElementById('apps-list').innerHTML = apps.map(a=>{
-      const spendA=(METERS[a.org]||[]).filter(m=>m.app_name===a.app_name).reduce((x,m)=>x+(m.delta_usd||0),0);
-      return `<div class="approw" onclick='openApp(${JSON.stringify(a.org)},${JSON.stringify(a.app_name)})'><div><div class="name">${esc(a.app_name)} ${pill(a.role||'healthy')}</div>
-        <div class="meta mono">${esc(a.org)} · ${esc(a.daemon_id||'')} · ${esc(a.release_id||'')}</div></div>
-        <div class="spend"><b>${usd(spendA)}</b> metered${bar(Math.min(100,spendA*3))}</div>
-        <div class="rel mono">${esc((a.deployed_at||'').slice(0,10)||'')}</div></div>`;
-    }).join('') || onboardHTML();
+    // applications page — Paper 10b table: APP / STATUS / RELEASE·TRAFFIC /
+    // BUDGET (METERED) / SPEND. Rows join placement records with the
+    // daemon's AppStatus (route + budget + usage) per org.
+    const appRows=[];
+    for(const o of ORGS){
+      const sts={}; for(const s of (ASTS[o.name]||[])) sts[s.app_name]=s;
+      const placed={}; for(const p of APPS.filter(x=>x.org===o.name)) placed[p.app_name]=p;
+      const names=new Set([...Object.keys(sts),...Object.keys(placed)]);
+      for(const n of names){
+        if(qq && !n.toLowerCase().includes(qq)) continue;
+        const s=sts[n]||{}, p=placed[n]||{};
+        const b=s.budget||{};
+        const rel=(s.route&&s.route.active_release_id)||p.release_id||'';
+        const cw=(s.route&&s.route.canary_weight)||0;
+        const halted=!!(b.halted||(s.route&&s.route.halted));
+        let status='healthy';
+        if(halted)status='halted'; else if(cw>0)status='canary';
+        else if(s.metering_stale)status='warning';
+        else if(!rel)status='offline';
+        const relTxt = rel ? `rel_${esc(String(rel).replace(/^rel_/,''))}` : '';
+        const traffic = cw>0 ? ` · ${cw}% canary` : (rel ? ' · 100%' : '');
+        const note = halted ? ' · cap reached' : (s.metering_stale ? ' · metering stale' : '');
+        const cap=b.max_monthly_usd||0, cur=b.current_usd||0;
+        const bp=cap>0?Math.min(100,Math.round(100*cur/cap)):0;
+        appRows.push(`<tr style="cursor:pointer" onclick='openApp(${JSON.stringify(o.name)},${JSON.stringify(n)})'>
+          <td><b>${esc(n)}</b>${p.visibility==='private'||s.visibility==='private'?' <span class="pill off" style="margin-left:4px">private</span>':''}<div class="meta mono">${esc(o.name)}${p.daemon_id?' · '+esc(p.daemon_id):''}</div></td>
+          <td>${pill(status)}</td>
+          <td class="mono">${rel?relTxt+traffic+note:'no releases yet'}</td>
+          <td>${cap>0?`${bar(bp,bp>=100?'over':bp>=80?'warn':'')}<span class="mono" style="font-size:11px">${bp}%</span>`:'<span class="mono" style="color:var(--ink-secondary);font-size:11px">uncapped</span>'}</td>
+          <td class="mono">${cap>0?`${usd(cur)} / ${usd(cap)}`:'—'}</td></tr>`);
+      }
+    }
+    document.getElementById('apps-list').innerHTML = appRows.length
+      ? `<div class="card"><table><tr><th>APP</th><th>STATUS</th><th>RELEASE / TRAFFIC</th><th>BUDGET (METERED)</th><th>SPEND</th></tr>${appRows.join('')}</table>
+        <div class="note">Budget column is a metered estimate · rows clickable · per-app error rates are not yet exported</div></div>`
+      : onboardHTML();
 
     // deployments page
     document.getElementById('dp-list').innerHTML = ORGS.map(o=>{
