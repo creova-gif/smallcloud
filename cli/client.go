@@ -317,6 +317,57 @@ func (c *DaemonClient) ListBindings(ctx context.Context) ([]daemon.RepoBinding, 
 	return out.Bindings, nil
 }
 
+// --- alert rules + notification channels -----------------------------------
+
+func (c *DaemonClient) ListAlerts(ctx context.Context, orgID string) ([]daemon.AlertStatus, error) {
+	var out struct {
+		Alerts []daemon.AlertStatus `json:"alerts"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/alerts?org_id="+url.QueryEscape(orgID), nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Alerts, nil
+}
+
+func (c *DaemonClient) PutAlert(ctx context.Context, rule daemon.AlertRule) (*daemon.AlertRule, error) {
+	var out daemon.AlertRule
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/alerts", rule, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *DaemonClient) DeleteAlert(ctx context.Context, orgID, id string) error {
+	return c.doJSON(ctx, http.MethodDelete,
+		"/v1/alerts?org_id="+url.QueryEscape(orgID)+"&id="+url.QueryEscape(id), nil, nil)
+}
+
+func (c *DaemonClient) GetAlertChannel(ctx context.Context, orgID string) (*daemon.AlertChannel, error) {
+	var out daemon.AlertChannel
+	if err := c.doJSON(ctx, http.MethodGet,
+		"/v1/alert-channels?org_id="+url.QueryEscape(orgID), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *DaemonClient) PutAlertChannel(ctx context.Context, orgID, rawURL, secret string) (*daemon.AlertChannel, error) {
+	var out daemon.AlertChannel
+	body := map[string]string{"org_id": orgID, "url": rawURL}
+	if secret != "" {
+		body["secret"] = secret
+	}
+	if err := c.doJSON(ctx, http.MethodPut, "/v1/alert-channels", body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *DaemonClient) DeleteAlertChannel(ctx context.Context, orgID string) error {
+	return c.doJSON(ctx, http.MethodDelete,
+		"/v1/alert-channels?org_id="+url.QueryEscape(orgID), nil, nil)
+}
+
 func (c *DaemonClient) Rollback(ctx context.Context, orgID, appName string) (daemon.RouteEntry, error) {
 	req := struct {
 		OrgID   string `json:"org_id"`

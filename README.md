@@ -97,6 +97,8 @@ docker compose up -d
 | `deploy` | Deploy an application release with cgroups, storage, and Blue/Green swap. `--preview` deploys a TTL-bound preview; `--cloud` routes through a linked `smallcloud-cp` | `smallcloud deploy ./templates/fastapi-sqlite v1.0.0` |
 | `previews` / `preview-delete` | List or delete preview environments for an app | `smallcloud previews ./my-app` |
 | `bind` / `unbind` / `bindings` | Bind a GitHub repo to an app for push/PR webhook deploys, or inspect bindings | `smallcloud bind acme/my-app ./my-app main` |
+| `alerts` / `alert-add` / `alert-del` | Manage persisted alert rules (metric/op/threshold/severity) with live firing state | `smallcloud alert-add ./my-app budget_spend_usd gte 50 api critical` |
+| `alert-channel` / `alert-channel-set` / `alert-channel-del` | Manage the org's signed alert webhook endpoint | `smallcloud alert-channel-set ./my-app https://hooks.example.com/sc secret` |
 | `drill` | Run a replica restore drill and record an RPO receipt | `smallcloud drill ./my-app` |
 | `restore` | Roll the app's SQLite file back to the latest verified replica and restart | `smallcloud restore ./my-app` |
 | `token` | Mint, list, and revoke org/app-scoped `sc_*` API tokens | `smallcloud token create ci acme` |

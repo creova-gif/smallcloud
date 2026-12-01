@@ -587,14 +587,7 @@ func (d *Daemon) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusBadRequest, "org_id required")
 		return
 	}
-	// Catch up firing state before reporting — rules may predate the
-	// last budget mutation (e.g. rule created after spend accumulated).
-	d.alertsForOrg(orgID)
-	states := d.alerts.List(orgID, func(appName string) (AppBudgetState, bool) {
-		st, ok := d.budget.State(orgID, appName)
-		return st, ok
-	})
-	writeHTTPJSON(w, http.StatusOK, map[string]any{"alerts": states})
+	writeHTTPJSON(w, http.StatusOK, map[string]any{"alerts": d.ListAlertRules(orgID)})
 }
 
 // alertsForOrg re-evaluates every app's budget state so List reports
@@ -616,14 +609,11 @@ func (d *Daemon) handlePutAlert(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	if err := ValidateAlertRule(&req); err != nil {
+	saved, err := d.PutAlertRule(&req)
+	if err != nil {
 		writeHTTPError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	saved := d.alerts.Put(&req)
-	d.persistNow()
-	d.audit.Record(AuditEvent{Type: "alert_rule_set", OrgID: req.OrgID, AppName: req.AppName,
-		Detail: fmt.Sprintf("rule=%s metric=%s op=%s threshold=%.2f", saved.ID, req.Metric, req.Op, req.Threshold)})
 	writeHTTPJSON(w, http.StatusOK, saved)
 }
 
@@ -634,12 +624,10 @@ func (d *Daemon) handleDeleteAlert(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusBadRequest, "org_id and id required")
 		return
 	}
-	if !d.alerts.Delete(orgID, id) {
-		writeHTTPError(w, http.StatusNotFound, "alert rule not found")
+	if err := d.DeleteAlertRule(orgID, id); err != nil {
+		writeHTTPError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	d.persistNow()
-	d.audit.Record(AuditEvent{Type: "alert_rule_deleted", OrgID: orgID, Detail: "rule=" + id})
 	writeHTTPJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 

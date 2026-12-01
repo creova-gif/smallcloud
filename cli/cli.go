@@ -721,7 +721,7 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 
 func Run(args []string, stateDir string, stdout io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: smallcloud <init|doctor|package|deploy|rollback|status|budget|org-quota|meter|rollover|list|destroy|events|logs|canary|canary-reconcile|previews|preview-delete|bind|unbind|bindings|drill|restore|token|cloud|prune|verify-snapshot|backup|restore-bundle|nodes|serve|open|costs|config|completion|version|eval> [args]")
+		return errors.New("usage: smallcloud <init|doctor|package|deploy|rollback|status|budget|org-quota|meter|rollover|list|destroy|events|logs|canary|canary-reconcile|previews|preview-delete|bind|unbind|bindings|alerts|alert-add|alert-del|alert-channel|alert-channel-set|alert-channel-del|drill|restore|token|cloud|prune|verify-snapshot|backup|restore-bundle|nodes|serve|open|costs|config|completion|version|eval> [args]")
 	}
 
 	cmd := args[0]
@@ -806,7 +806,7 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 	var d *daemon.Daemon
 	var client *DaemonClient
 	statePath := filepath.Join(stateDir, "state.json")
-	if daemonURL := strings.TrimSpace(os.Getenv("SMALLCLOUD_DAEMON_URL")); daemonURL != "" && (cmd == "deploy" || cmd == "rollback" || cmd == "status" || cmd == "budget" || cmd == "org-quota" || cmd == "meter" || cmd == "rollover" || cmd == "list" || cmd == "ps" || cmd == "destroy" || cmd == "events" || cmd == "logs" || cmd == "canary" || cmd == "canary-reconcile" || cmd == "prune" || cmd == "backup" || cmd == "restore-bundle" || cmd == "nodes" || cmd == "costs" || cmd == "bind" || cmd == "unbind" || cmd == "bindings" || cmd == "previews" || cmd == "preview-delete" || cmd == "token" || cmd == "drill" || cmd == "restore" || cmd == "cloud") {
+	if daemonURL := strings.TrimSpace(os.Getenv("SMALLCLOUD_DAEMON_URL")); daemonURL != "" && (cmd == "deploy" || cmd == "rollback" || cmd == "status" || cmd == "budget" || cmd == "org-quota" || cmd == "meter" || cmd == "rollover" || cmd == "list" || cmd == "ps" || cmd == "destroy" || cmd == "events" || cmd == "logs" || cmd == "canary" || cmd == "canary-reconcile" || cmd == "prune" || cmd == "backup" || cmd == "restore-bundle" || cmd == "nodes" || cmd == "costs" || cmd == "bind" || cmd == "unbind" || cmd == "bindings" || cmd == "previews" || cmd == "preview-delete" || cmd == "token" || cmd == "drill" || cmd == "restore" || cmd == "cloud" || cmd == "alerts" || cmd == "alert-add" || cmd == "alert-del" || cmd == "alert-channel" || cmd == "alert-channel-set" || cmd == "alert-channel-del") {
 		client = NewDaemonClient(daemonURL, os.Getenv("SMALLCLOUD_API_TOKEN"))
 	} else {
 		d = daemon.NewDaemon(filepath.Join(stateDir, "cgroups"), filepath.Join(stateDir, "replicas"))
@@ -1225,6 +1225,172 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 			return writeJSON(stdout, map[string]any{"bindings": out})
 		}
 		return writeJSON(stdout, map[string]any{"bindings": d.ListBindings()})
+
+	case "alerts":
+		// smallcloud alerts <dir> — list the org's alert rules w/ live state.
+		dir := "."
+		if len(args) > 1 {
+			dir = args[1]
+		}
+		cfg, err := config.LoadFile(filepath.Join(dir, "smallcloud.toml"))
+		if err != nil {
+			return err
+		}
+		if client != nil {
+			out, err := client.ListAlerts(context.Background(), cfg.App.OrgID)
+			if err != nil {
+				return err
+			}
+			return writeJSON(stdout, map[string]any{"alerts": out})
+		}
+		return writeJSON(stdout, map[string]any{"alerts": d.ListAlertRules(cfg.App.OrgID)})
+
+	case "alert-add":
+		// smallcloud alert-add <dir> <metric> <op> <threshold> [app] [severity]
+		if len(args) < 5 {
+			return errors.New("usage: smallcloud alert-add <dir> <metric> <op> <threshold> [app] [severity]")
+		}
+		dir, metric, op := args[1], args[2], args[3]
+		threshold, err := strconv.ParseFloat(args[4], 64)
+		if err != nil {
+			return fmt.Errorf("threshold: %w", err)
+		}
+		cfg, err := config.LoadFile(filepath.Join(dir, "smallcloud.toml"))
+		if err != nil {
+			return err
+		}
+		rule := daemon.AlertRule{
+			OrgID: cfg.App.OrgID, Metric: metric, Op: op, Threshold: threshold,
+			Severity: "warning", Enabled: true,
+		}
+		if len(args) > 5 {
+			rule.AppName = args[5]
+		}
+		if len(args) > 6 {
+			rule.Severity = args[6]
+		}
+		if client != nil {
+			out, err := client.PutAlert(context.Background(), rule)
+			if err != nil {
+				return err
+			}
+			return writeJSON(stdout, out)
+		}
+		out, err := d.PutAlertRule(&rule)
+		if err != nil {
+			return err
+		}
+		stage("save-state")
+		if err := d.SaveState(statePath); err != nil {
+			return err
+		}
+		stage("done")
+		return writeJSON(stdout, out)
+
+	case "alert-del":
+		// smallcloud alert-del <dir> <rule-id>
+		if len(args) < 3 {
+			return errors.New("usage: smallcloud alert-del <dir> <rule-id>")
+		}
+		cfg, err := config.LoadFile(filepath.Join(args[1], "smallcloud.toml"))
+		if err != nil {
+			return err
+		}
+		if client != nil {
+			if err := client.DeleteAlert(context.Background(), cfg.App.OrgID, args[2]); err != nil {
+				return err
+			}
+			return writeJSON(stdout, map[string]any{"deleted": args[2]})
+		}
+		if err := d.DeleteAlertRule(cfg.App.OrgID, args[2]); err != nil {
+			return err
+		}
+		stage("save-state")
+		if err := d.SaveState(statePath); err != nil {
+			return err
+		}
+		stage("done")
+		return writeJSON(stdout, map[string]any{"deleted": args[2]})
+
+	case "alert-channel":
+		// smallcloud alert-channel <dir> — show the org's webhook channel.
+		dir := "."
+		if len(args) > 1 {
+			dir = args[1]
+		}
+		cfg, err := config.LoadFile(filepath.Join(dir, "smallcloud.toml"))
+		if err != nil {
+			return err
+		}
+		if client != nil {
+			out, err := client.GetAlertChannel(context.Background(), cfg.App.OrgID)
+			if err != nil {
+				return err
+			}
+			return writeJSON(stdout, out)
+		}
+		ch, ok := d.PublicAlertChannel(cfg.App.OrgID)
+		if !ok {
+			return errors.New("no alert channel configured for org " + cfg.App.OrgID)
+		}
+		return writeJSON(stdout, ch)
+
+	case "alert-channel-set":
+		// smallcloud alert-channel-set <dir> <url> [secret]
+		if len(args) < 3 {
+			return errors.New("usage: smallcloud alert-channel-set <dir> <url> [secret]")
+		}
+		cfg, err := config.LoadFile(filepath.Join(args[1], "smallcloud.toml"))
+		if err != nil {
+			return err
+		}
+		secret := ""
+		if len(args) > 3 {
+			secret = args[3]
+		}
+		if client != nil {
+			out, err := client.PutAlertChannel(context.Background(), cfg.App.OrgID, args[2], secret)
+			if err != nil {
+				return err
+			}
+			return writeJSON(stdout, out)
+		}
+		if err := d.SetAlertChannel(cfg.App.OrgID, args[2], secret); err != nil {
+			return err
+		}
+		stage("save-state")
+		if err := d.SaveState(statePath); err != nil {
+			return err
+		}
+		stage("done")
+		ch, _ := d.PublicAlertChannel(cfg.App.OrgID)
+		return writeJSON(stdout, ch)
+
+	case "alert-channel-del":
+		// smallcloud alert-channel-del <dir>
+		dir := "."
+		if len(args) > 1 {
+			dir = args[1]
+		}
+		cfg, err := config.LoadFile(filepath.Join(dir, "smallcloud.toml"))
+		if err != nil {
+			return err
+		}
+		if client != nil {
+			if err := client.DeleteAlertChannel(context.Background(), cfg.App.OrgID); err != nil {
+				return err
+			}
+			return writeJSON(stdout, map[string]any{"deleted": cfg.App.OrgID})
+		}
+		if err := d.DeleteAlertChannel(cfg.App.OrgID); err != nil {
+			return err
+		}
+		stage("save-state")
+		if err := d.SaveState(statePath); err != nil {
+			return err
+		}
+		stage("done")
+		return writeJSON(stdout, map[string]any{"deleted": cfg.App.OrgID})
 
 	case "rollback":
 		dir := "."

@@ -25,6 +25,7 @@ type AlertChannel struct {
 var (
 	ErrChannelMissing = errors.New("no alert channel for org")
 	ErrInvalidChannel = errors.New("channel url must be http(s)")
+	ErrAlertMissing   = errors.New("alert rule not found")
 )
 
 // alertChannelsMu guards d.alertChannels — separate from metaMu so the
@@ -139,6 +140,83 @@ func (d *Daemon) notifyAlertTransition(rule AlertRule, appName string, value flo
 	}()
 }
 
+// --- Daemon API (shared by HTTP handlers and the local CLI) ---------------
+
+// ListAlertRules returns org rules with live firing state, catching up
+// evaluation first so rules created after spend accumulation report
+// correctly.
+func (d *Daemon) ListAlertRules(orgID string) []AlertStatus {
+	d.alertsForOrg(orgID)
+	return d.alerts.List(orgID, func(appName string) (AppBudgetState, bool) {
+		st, ok := d.budget.State(orgID, appName)
+		return st, ok
+	})
+}
+
+// PutAlertRule validates and persists a rule.
+func (d *Daemon) PutAlertRule(r *AlertRule) (*AlertRule, error) {
+	if err := ValidateAlertRule(r); err != nil {
+		return nil, err
+	}
+	saved := d.alerts.Put(r)
+	d.persistNow()
+	d.audit.Record(AuditEvent{Type: "alert_rule_set", OrgID: r.OrgID, AppName: r.AppName,
+		Detail: fmt.Sprintf("rule=%s metric=%s op=%s threshold=%.2f", saved.ID, r.Metric, r.Op, r.Threshold)})
+	return saved, nil
+}
+
+// DeleteAlertRule removes a rule by ID within the org.
+func (d *Daemon) DeleteAlertRule(orgID, id string) error {
+	if !d.alerts.Delete(orgID, id) {
+		return fmt.Errorf("%w: %s", ErrAlertMissing, id)
+	}
+	d.persistNow()
+	d.audit.Record(AuditEvent{Type: "alert_rule_deleted", OrgID: orgID, Detail: "rule=" + id})
+	return nil
+}
+
+// AlertChannelFor returns the org's channel (includes the secret —
+// internal use only; API reads go through the stripped view).
+func (d *Daemon) AlertChannelFor(orgID string) (AlertChannel, bool) {
+	return d.alertChannels.get(orgID)
+}
+
+// PublicAlertChannel returns the channel with the secret stripped.
+func (d *Daemon) PublicAlertChannel(orgID string) (AlertChannel, bool) {
+	c, ok := d.alertChannels.get(orgID)
+	if !ok {
+		return AlertChannel{}, false
+	}
+	return AlertChannel{OrgID: c.OrgID, URL: c.URL}, true
+}
+
+// SetAlertChannel stores the org's webhook channel. An empty secret
+// retains the previously configured one.
+func (d *Daemon) SetAlertChannel(orgID, rawURL, secret string) error {
+	if secret == "" {
+		if prev, ok := d.alertChannels.get(orgID); ok {
+			secret = prev.Secret
+		}
+	}
+	if err := d.alertChannels.set(orgID, rawURL, secret); err != nil {
+		return err
+	}
+	d.persistNow()
+	d.audit.Record(AuditEvent{Type: "alert_channel_set", OrgID: orgID,
+		Detail: "url=" + strings.TrimSpace(rawURL)})
+	return nil
+}
+
+// DeleteAlertChannel removes the org's channel.
+func (d *Daemon) DeleteAlertChannel(orgID string) error {
+	if !d.alertChannels.delete(orgID) {
+		return ErrChannelMissing
+	}
+	d.persistNow()
+	d.audit.Record(AuditEvent{Type: "alert_channel_deleted", OrgID: orgID})
+	return nil
+}
+
 // --- HTTP handlers --------------------------------------------------------
 
 func (d *Daemon) handleAlertChannelGet(w http.ResponseWriter, r *http.Request) {
@@ -147,13 +225,12 @@ func (d *Daemon) handleAlertChannelGet(w http.ResponseWriter, r *http.Request) {
 		writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", "org_id required")
 		return
 	}
-	ch, ok := d.alertChannels.get(orgID)
+	ch, ok := d.PublicAlertChannel(orgID)
 	if !ok {
 		writeHTTPErrorCode(w, http.StatusNotFound, "NOT_FOUND", ErrChannelMissing.Error())
 		return
 	}
-	// Never return the secret.
-	writeHTTPJSON(w, http.StatusOK, AlertChannel{OrgID: ch.OrgID, URL: ch.URL})
+	writeHTTPJSON(w, http.StatusOK, ch)
 }
 
 func (d *Daemon) handleAlertChannelPut(w http.ResponseWriter, r *http.Request) {
@@ -165,26 +242,12 @@ func (d *Daemon) handleAlertChannelPut(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	// Empty secret keeps the previously configured one — callers rotate
-	// the URL without re-supplying the signing secret.
-	if req.Secret == "" {
-		if prev, ok := d.alertChannels.get(req.OrgID); ok {
-			req.Secret = prev.Secret
-		}
-	}
-	if err := d.alertChannels.set(req.OrgID, req.URL, req.Secret); err != nil {
-		if errors.Is(err, ErrInvalidChannel) {
-			writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", err.Error())
-			return
-		}
+	if err := d.SetAlertChannel(req.OrgID, req.URL, req.Secret); err != nil {
 		writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", err.Error())
 		return
 	}
-	d.persistNow()
-	d.audit.Record(AuditEvent{Type: "alert_channel_set", OrgID: req.OrgID,
-		Detail: "url=" + req.URL})
-	ch, _ := d.alertChannels.get(req.OrgID)
-	writeHTTPJSON(w, http.StatusOK, AlertChannel{OrgID: ch.OrgID, URL: ch.URL})
+	ch, _ := d.PublicAlertChannel(req.OrgID)
+	writeHTTPJSON(w, http.StatusOK, ch)
 }
 
 func (d *Daemon) handleAlertChannelDelete(w http.ResponseWriter, r *http.Request) {
@@ -193,11 +256,9 @@ func (d *Daemon) handleAlertChannelDelete(w http.ResponseWriter, r *http.Request
 		writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", "org_id required")
 		return
 	}
-	if !d.alertChannels.delete(orgID) {
-		writeHTTPErrorCode(w, http.StatusNotFound, "NOT_FOUND", ErrChannelMissing.Error())
+	if err := d.DeleteAlertChannel(orgID); err != nil {
+		writeHTTPErrorCode(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 		return
 	}
-	d.persistNow()
-	d.audit.Record(AuditEvent{Type: "alert_channel_deleted", OrgID: orgID})
 	writeHTTPJSON(w, http.StatusOK, map[string]any{"deleted": orgID})
 }

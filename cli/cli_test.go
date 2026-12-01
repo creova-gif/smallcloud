@@ -1553,3 +1553,80 @@ func TestCLICanaryReconcileAndEdgeErrors(t *testing.T) {
 // internals cross the MCP wire. A failed assertion here means the agent
 // gained a dependency on in-process state.
 var _ agent.Backend = (*DaemonClient)(nil)
+
+func TestCLIAlertsAndChannelsLocal(t *testing.T) {
+	templateDir := filepath.Join("..", "templates", "fastapi-sqlite")
+	stateDir := t.TempDir()
+
+	if err := Run([]string{"deploy", templateDir, "v1.0.0"}, stateDir, &bytes.Buffer{}); err != nil {
+		t.Fatalf("local deploy failed: %v", err)
+	}
+
+	// alert-add → alerts list shows the rule.
+	var addOut bytes.Buffer
+	if err := Run([]string{"alert-add", templateDir, "budget_spend_usd", "gte", "10", "fastapi-starter", "critical"}, stateDir, &addOut); err != nil {
+		t.Fatalf("alert-add failed: %v", err)
+	}
+	var rule daemon.AlertRule
+	if err := json.Unmarshal(addOut.Bytes(), &rule); err != nil {
+		t.Fatalf("unmarshal alert-add: %v", err)
+	}
+	if rule.ID == "" || rule.OrgID != "org-indie-default" || rule.Severity != "critical" {
+		t.Fatalf("unexpected rule: %+v", rule)
+	}
+
+	var listOut bytes.Buffer
+	if err := Run([]string{"alerts", templateDir}, stateDir, &listOut); err != nil {
+		t.Fatalf("alerts list failed: %v", err)
+	}
+	var listed struct {
+		Alerts []daemon.AlertStatus `json:"alerts"`
+	}
+	if err := json.Unmarshal(listOut.Bytes(), &listed); err != nil {
+		t.Fatalf("unmarshal alerts: %v", err)
+	}
+	if len(listed.Alerts) != 1 || listed.Alerts[0].ID != rule.ID {
+		t.Fatalf("unexpected alerts: %+v", listed.Alerts)
+	}
+
+	// Channel set → get (secret never echoed) → delete.
+	var chOut bytes.Buffer
+	if err := Run([]string{"alert-channel-set", templateDir, "https://hooks.example.com/x", "whsec"}, stateDir, &chOut); err != nil {
+		t.Fatalf("alert-channel-set failed: %v", err)
+	}
+	if strings.Contains(chOut.String(), "whsec") {
+		t.Fatal("secret leaked in alert-channel-set output")
+	}
+	var getOut bytes.Buffer
+	if err := Run([]string{"alert-channel", templateDir}, stateDir, &getOut); err != nil {
+		t.Fatalf("alert-channel get failed: %v", err)
+	}
+	if !strings.Contains(getOut.String(), "hooks.example.com") {
+		t.Fatalf("channel get missing url: %s", getOut.String())
+	}
+	if strings.Contains(getOut.String(), "whsec") {
+		t.Fatal("secret leaked in alert-channel output")
+	}
+
+	// Rule delete.
+	var delOut bytes.Buffer
+	if err := Run([]string{"alert-del", templateDir, rule.ID}, stateDir, &delOut); err != nil {
+		t.Fatalf("alert-del failed: %v", err)
+	}
+	var relistOut bytes.Buffer
+	if err := Run([]string{"alerts", templateDir}, stateDir, &relistOut); err != nil {
+		t.Fatalf("alerts relist failed: %v", err)
+	}
+	listed.Alerts = nil
+	if err := json.Unmarshal(relistOut.Bytes(), &listed); err != nil {
+		t.Fatalf("unmarshal relist: %v", err)
+	}
+	if len(listed.Alerts) != 0 {
+		t.Fatalf("rule still present after delete: %+v", listed.Alerts)
+	}
+
+	// Channel delete.
+	if err := Run([]string{"alert-channel-del", templateDir}, stateDir, &bytes.Buffer{}); err != nil {
+		t.Fatalf("alert-channel-del failed: %v", err)
+	}
+}
