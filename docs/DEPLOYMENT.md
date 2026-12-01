@@ -163,3 +163,59 @@ After restoring, verify the restored snapshot and application status:
 smallcloud verify-snapshot ./my-app
 smallcloud status ./my-app
 ```
+
+## 7. Hosted Control Plane (`smallcloud-cp`)
+
+The account/org control plane is a separate binary (`cli/cmd/smallcloud-cp`). It terminates account auth, org links, tunnels to daemons, billing, and the operator console. Deploy it beside — not inside — the workload daemon.
+
+### Environment
+
+```dotenv
+SMALLCLOUD_CP_ADDR=0.0.0.0:9100
+SMALLCLOUD_CP_STATE=/var/lib/smallcloud-cp/state.json
+SMALLCLOUD_CP_STORE=json          # or sqlite / sqlite:/var/lib/smallcloud-cp/cp.db
+SMALLCLOUD_CP_PUBLIC_URL=https://cp.example.com
+SMALLCLOUD_TLS_CERT=/etc/smallcloud-cp/tls.crt
+SMALLCLOUD_TLS_KEY=/etc/smallcloud-cp/tls.key
+
+# Billing (optional until live Stripe ops are configured)
+SMALLCLOUD_STRIPE_API_KEY=sk_live_...
+SMALLCLOUD_STRIPE_PRICE_ID=price_...
+SMALLCLOUD_STRIPE_WEBHOOK_SECRET=whsec_...
+
+# Required only when the CP itself schedules hosted compute (THREAT_MODEL §4.2)
+SMALLCLOUD_HOSTED_COMPUTE=true
+```
+
+`SMALLCLOUD_CP_STORE` selects the persistence backend ([ADR-013](adr/013-cp-state-backend.md)):
+
+- `json` (default): atomic tmp+rename writes to `SMALLCLOUD_CP_STATE`.
+- `sqlite`: WAL-mode SQLite at the same path with `.json`→`.db`; `sqlite:<path>` or `sqlite::memory:` override the location. Unknown values fail startup — a typo cannot silently downgrade durability.
+
+Accounts, orgs, daemon links, subscriptions, metering, buckets, and placements persist through either backend; tunnel long-poll waiters and the repo index stay in-memory by design (a CP restart drops in-flight polls — daemons reconnect).
+
+### Replication & DR
+
+With `sqlite`, point [Litestream](https://litestream.io) at the derived `state.db` — the file is an ordinary SQLite database, so WAL shipping works unmodified. On restore, stop the CP, replace `state.db`, restart. With `json`, back up the `SMALLCLOUD_CP_STATE` file on the same schedule; it is rewritten atomically (tmp+rename) on every mutation.
+
+### systemd unit
+
+```ini
+[Unit]
+Description=SmallCloud Hosted Control Plane
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/smallcloud-cp/cp.env
+ExecStart=/usr/local/bin/smallcloud-cp
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Verify with `curl -fsS https://cp.example.com/healthz` and the console at `https://cp.example.com/`.
