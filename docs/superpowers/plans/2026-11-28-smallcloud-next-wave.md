@@ -193,28 +193,28 @@ EXP-F repo binding      | tenant spoof via name| N→registry| unknown | audit t
 ## Implementation Tasks
 Synthesized from this review's findings. Strategy-depth tasks: next design/verification actions with owners. Run with Claude Code or Codex; checkbox as you ship.
 
-- [ ] **T1 (P1, human: ~1w / CC: ~8h)** — EXP-0 — design + implement source transport & route-table regen contract **incl. runtime defect set (D15)**
+- [x] **T1 (P1, human: ~1w / CC: ~8h)** — EXP-0 — design + implement source transport & route-table regen contract **incl. runtime defect set (D15)** — **shipped** (`feat/exp0-source-pipeline`: staged source refs, `PUT .../source`, route-table regen, deploy --cloud)
   - Surfaced by: Outside voice #1/#3 — config-only deploy; `/load` wipes routes; round 2 F1–F3 — no HTTP persistence, unowned container lifecycle, unauthenticated no-token mode
   - Files: `daemon/server.go`, `cli/client.go`, `daemon/daemon.go`, `daemon/proxy.go`, `daemon/storage.go`, `pkg/config/config.go` (build-context fields TBD)
   - Verify: `smallcloud deploy` against a remote daemon produces a running app; two apps coexist after sequential deploys; failed `/load` keeps prior config; kill-9 + restart preserves routes; failed `/load` on domain collision names the policy; non-loopback bind without token refuses or prints a generated token (estimate revised per F9 — original ~2d figure covered half this scope)
 - [x] ~~**T2 (P1)** — daemon — auth-gate `/`, `/ui`, `/metrics` (D12 defect)~~ — **shipped mid-review** (`5e99f99`, `isPublicRoute` at `server.go:137`, ADR-004). Residual: no-token mode is unauthenticated RCE — fail-closed bind is in T1/EXP-0 scope per D15.
-- [ ] **T3 (P2, human: ~1d / CC: ~2h)** — EXP-A — MCP + versioned agent schema design doc
+- [x] **T3 (P2, human: ~1d / CC: ~2h)** — EXP-A — MCP + versioned agent schema design doc — **shipped** (`agent/` pkg, `smallcloud mcp`, `POST /mcp`, capability registry)
   - Surfaced by: Section 6/EXP-A scope — schema, transports, error codes, `logs --errors`
   - Files: `cli/cli.go`, `daemon/server.go`, new `agent/` package TBD
   - Verify: design doc + schema draft; stdio smoke test with a local agent
-- [ ] **T4 (P2, human: ~1d / CC: ~2h)** — EXP-G — usage→USD cost model + data-plane metering spec
+- [x] **T4 (P2, human: ~1d / CC: ~2h)** — EXP-G — usage→USD cost model + data-plane metering spec — **shipped** (Caddy access-log → UsageDelta → meterLedger → budget breaker; per-app 5xx error counters)
   - Surfaced by: Outside voice #6 — breaker enforces self-reported ledger; S1.1 freshness bound
   - Files: `daemon/proxy.go`, `daemon/budget.go`, `daemon/server.go` (Caddy aggregation mechanism TBD)
   - Verify: spec names cost source per mode + metering freshness < budget-check interval
-- [ ] **T5 (P2, human: ~1d / CC: ~2h)** — EXP-E — Litestream runtime integration spike
+- [x] **T5 (P2, human: ~1d / CC: ~2h)** — EXP-E — Litestream runtime integration spike — **shipped** (daemon-managed replica lifecycle, checksum-verified restore, `smallcloud drill`/`restore`)
   - Surfaced by: Outside voice #10 — litestream is generated YML only, never launched
   - Files: `daemon/`, `cli/cli.go:79-86`
   - Verify: daemon manages litestream process; replica lands in a real remote bucket
-- [ ] **T6 (P3, human: ~2d / CC: ~3h)** — EXP-B — threat-model-compliant tenancy design + ADR-005
+- [ ] **T6 (P3, human: ~2d / CC: ~3h)** — EXP-B — threat-model-compliant tenancy design + ADR-005 — *partially shipped: hosted CP + org-scoped tokens + tenant isolation landed (`hosted-control-plane.md`, ADR-010..013); compute/build isolation (rootless vs microVM) still open, needs Linux host*
   - Surfaced by: Outside voice #7 — compute/build isolation required by THREAT_MODEL §4.2
   - Files: `docs/adr/005-*.md`, design doc TBD
   - Verify: ADR records isolation choice (rootless vs microVM) + tenancy schema
-- [ ] **T7 (P3, human: ~4h / CC: ~30min)** — EXP-F — repo→app binding registry design
+- [x] **T7 (P3, human: ~4h / CC: ~30min)** — EXP-F — repo→app binding registry design — **shipped** (`/v1/bindings`, HMAC webhook ingress, PR→preview lifecycle, org-scoped unbind)
   - Surfaced by: Outside voice #12 — naive `repo` → `org/app` split, tenant spoofable
   - Files: `daemon/gitops.go`, `daemon/server.go:734-739`
   - Verify: binding table design; spoofed repo names rejected
