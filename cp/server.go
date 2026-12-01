@@ -12,9 +12,13 @@ import (
 )
 
 const (
-	maxTaskBody    = 1 << 20
-	defaultPollMs  = 25000
-	defaultRelayMs = 60000
+	maxTaskBody = 1 << 20
+	// maxTunnelResponse bounds a relayed result body. Result.Body is
+	// base64-inflated inside the JSON envelope (~4/3x), so this covers
+	// the daemon's 8MiB response cap with headroom.
+	maxTunnelResponse = 12 << 20
+	defaultPollMs     = 25000
+	defaultRelayMs    = 60000
 )
 
 // Server is the control-plane HTTP surface.
@@ -66,6 +70,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/deploy", s.handleDeploy)
 	mux.HandleFunc("POST /v1/preview", s.handlePreviewDeploy)
 	mux.HandleFunc("PUT /v1/apps/{org}/{app}/source", s.handleUploadSource)
+	mux.HandleFunc("PUT /v1/apps/{org}/{app}/source/chunks/{upload}", s.handleSourceChunk)
+	mux.HandleFunc("POST /v1/apps/{org}/{app}/source/chunks/{upload}/complete", s.handleSourceChunk)
+	mux.HandleFunc("DELETE /v1/apps/{org}/{app}/source/chunks/{upload}", s.handleSourceChunk)
 	mux.HandleFunc("GET /v1/apps/{org}/{app}/status", s.handleAppStatus)
 	mux.HandleFunc("GET /v1/apps/{org}/{app}/logs", s.handleAppLogs)
 	mux.HandleFunc("POST /v1/apps/{org}/{app}/rollback", s.handleAppRollback)
@@ -257,7 +264,7 @@ func (s *Server) handleTunnelRespond(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var res TunnelResult
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxTaskBody*2)).Decode(&res); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxTunnelResponse)).Decode(&res); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -431,6 +438,45 @@ func (s *Server) handleUploadSource(w http.ResponseWriter, r *http.Request) {
 		path += "?" + q
 	}
 	s.relayOrgRequest(w, r, acct.ID, orgName, "PUT", path, body, "application/x-tar")
+}
+
+// handleSourceChunk relays one step of a chunked source upload — PUT a
+// <=512KiB chunk, POST .../complete?sha256=, or DELETE to abort. Each
+// request stays under the relay task bound; the daemon enforces the
+// bundle cap across the session. Query params (index, sha256) pass
+// through untouched.
+func (s *Server) handleSourceChunk(w http.ResponseWriter, r *http.Request) {
+	acct := s.accountAuth(r)
+	if acct == nil {
+		writeErr(w, http.StatusUnauthorized, "account token required")
+		return
+	}
+	orgName := r.PathValue("org")
+	appName := r.PathValue("app")
+	uploadID := r.PathValue("upload")
+	var body []byte
+	contentType := ""
+	if r.Method == http.MethodPut || r.Method == http.MethodPost {
+		var err error
+		body, err = io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		contentType = r.Header.Get("Content-Type")
+		if contentType == "" {
+			contentType = "application/octet-stream"
+		}
+	}
+	suffix := "/source/chunks/" + url.PathEscape(uploadID)
+	if r.Method == http.MethodPost {
+		suffix += "/complete"
+	}
+	path := "/v1/apps/" + url.PathEscape(orgName) + "/" + url.PathEscape(appName) + suffix
+	if q := r.URL.RawQuery; q != "" {
+		path += "?" + q
+	}
+	s.relayOrgRequest(w, r, acct.ID, orgName, r.Method, path, body, contentType)
 }
 
 // handleEvents relays the org's audit events from its linked daemon:
@@ -1024,8 +1070,10 @@ func (s *Server) handleTokensList(w http.ResponseWriter, r *http.Request) {
 	if org == nil {
 		return
 	}
+	// org_id rides alongside org_scope: the daemon's scope extractor reads
+	// org_id for authorization while org_scope drives handler filtering.
 	s.relayOrgRequest(w, r, acct.ID, org.Name, "GET",
-		"/v1/tokens?org_scope="+org.Name, nil, "")
+		"/v1/tokens?org_id="+url.QueryEscape(org.Name)+"&org_scope="+url.QueryEscape(org.Name), nil, "")
 }
 
 func (s *Server) handleTokenMint(w http.ResponseWriter, r *http.Request) {
@@ -1061,8 +1109,10 @@ func (s *Server) handleTokenMint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Scope is always forced to the resolved org — customers cannot mint
-	// "*" admin tokens through the control plane.
+	// "*" admin tokens through the control plane. org_id lets the daemon's
+	// scope extractor authorize the org-scoped relay caller.
 	delete(req, "org_id")
+	req["org_id"] = org.Name
 	req["org_scope"] = org.Name
 	out, _ := json.Marshal(req)
 	s.relayOrgRequest(w, r, acct.ID, org.Name, "PUT", "/v1/tokens", out, "application/json")
@@ -1078,7 +1128,9 @@ func (s *Server) handleTokenRevoke(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "id required")
 		return
 	}
-	path := "/v1/tokens?id=" + url.QueryEscape(id) + "&org_scope=" + url.QueryEscape(org.Name)
+	path := "/v1/tokens?id=" + url.QueryEscape(id) +
+		"&org_id=" + url.QueryEscape(org.Name) +
+		"&org_scope=" + url.QueryEscape(org.Name)
 	s.relayOrgRequest(w, r, acct.ID, org.Name, "DELETE", path, nil, "")
 }
 

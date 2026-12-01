@@ -69,10 +69,33 @@ func (s *Store) SubscriptionBlocks(orgID string) bool {
 		return false
 	}
 	switch sub.Status {
-	case "canceled", "unpaid":
+	case "canceled", "unpaid", "past_due", "incomplete_expired":
 		return true
 	}
 	return false
+}
+
+// OrgForStripeRef resolves the org that owns a Stripe subscription or
+// customer id. invoice.payment_failed payloads carry no metadata.org_id —
+// the invoice's subscription/customer ids are the only org handle.
+func (s *Store) OrgForStripeRef(subID, customerID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if subID != "" {
+		for orgID, sub := range s.subs {
+			if sub.StripeSubID == subID {
+				return orgID
+			}
+		}
+	}
+	if customerID != "" {
+		for orgID, sub := range s.subs {
+			if sub.StripeCustomerID == customerID {
+				return orgID
+			}
+		}
+	}
+	return ""
 }
 
 // RecordMetering appends a daemon-reported ledger delta.
@@ -180,9 +203,15 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 		Type string `json:"type"`
 		Data struct {
 			Object struct {
-				ID       string `json:"id"`
-				Customer string `json:"customer"`
-				Status   string `json:"status"`
+				ID           string `json:"id"`
+				Customer     string `json:"customer"`
+				Status       string `json:"status"`
+				Subscription string `json:"subscription"`
+				Parent       struct {
+					SubscriptionDetails struct {
+						Subscription string `json:"subscription"`
+					} `json:"subscription_details"`
+				} `json:"parent"`
 				Metadata struct {
 					OrgID   string `json:"org_id"`
 					OrgName string `json:"org_name"`
@@ -197,6 +226,15 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 	orgID := ev.Data.Object.Metadata.OrgID
 	if orgID == "" {
 		orgID = ev.Data.Object.Metadata.OrgName
+	}
+	if orgID == "" && ev.Type == "invoice.payment_failed" {
+		// Invoices carry no org metadata — resolve via the subscription
+		// (or customer) id recorded when the subscription was upserted.
+		subID := ev.Data.Object.Subscription
+		if subID == "" {
+			subID = ev.Data.Object.Parent.SubscriptionDetails.Subscription
+		}
+		orgID = s.store.OrgForStripeRef(subID, ev.Data.Object.Customer)
 	}
 	if orgID == "" {
 		writeJSON(w, http.StatusAccepted, map[string]string{"outcome": "no_org"})

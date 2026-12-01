@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 )
@@ -79,10 +80,21 @@ func (d *Daemon) handleGate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if q := r.URL.Query(); q.Get("key") != "" {
-		q.Del("key")
-		target := r.URL.Path
-		if enc := q.Encode(); enc != "" {
-			target += "?" + enc
+		// Under Caddy forward_auth r.URL is the gate URI, not the app's —
+		// the original request URI arrives in X-Forwarded-Uri.
+		target := r.Header.Get("X-Forwarded-Uri")
+		if target == "" {
+			target = r.URL.RequestURI()
+		}
+		if i := strings.IndexByte(target, '?'); i >= 0 {
+			if pq, err := url.ParseQuery(target[i+1:]); err == nil {
+				pq.Del("key")
+				if enc := pq.Encode(); enc != "" {
+					target = target[:i] + "?" + enc
+				} else {
+					target = target[:i]
+				}
+			}
 		}
 		http.SetCookie(w, &http.Cookie{
 			Name: "sc_key", Value: token, Path: "/",

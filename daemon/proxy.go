@@ -116,6 +116,7 @@ type CaddyRouter struct {
 	privateFn    func(orgID, appName string) bool
 	gateAddr     string
 	lastGoodFn   func(caddyfile string)
+	applyErrFn   func(err error)
 	accessLogDir string
 }
 
@@ -175,6 +176,21 @@ func (r *CaddyRouter) SetLastGoodWriter(fn func(caddyfile string)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.lastGoodFn = fn
+}
+
+// SetApplyErrorHandler reports /load failures on paths that cannot return
+// an error to their caller (HaltRoute, DeleteRoute) — without it a failed
+// apply leaves the previous Caddy config live with no signal.
+func (r *CaddyRouter) SetApplyErrorHandler(fn func(err error)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.applyErrFn = fn
+}
+
+func (r *CaddyRouter) reportApplyErr(err error) {
+	if err != nil && r.applyErrFn != nil {
+		r.applyErrFn(err)
+	}
 }
 
 // SetAccessLogDir enables per-site JSON access logs in rendered blocks
@@ -386,7 +402,7 @@ func (r *CaddyRouter) HaltRoute(orgID, appName string) {
 	if curr, exists := r.routes[tenantKey(orgID, appName)]; exists {
 		curr.Halted = true
 		curr.UpdatedAt = time.Now().UTC()
-		_ = r.applyTableLocked()
+		r.reportApplyErr(r.applyTableLocked())
 	}
 }
 
@@ -430,7 +446,7 @@ func (r *CaddyRouter) DeleteRoute(orgID, appName string) bool {
 	delete(r.routes, key)
 	// Re-render the table without this entry; otherwise the deleted app's
 	// route stays live in Caddy until the next /load.
-	_ = r.applyTableLocked()
+	r.reportApplyErr(r.applyTableLocked())
 	return true
 }
 

@@ -225,6 +225,17 @@ func writeSourceEntry(stageDir, dest string, r io.Reader, size int64, mode os.Fi
 	return nil
 }
 
+// DeleteAppData removes every stored byte for an app: promoted source
+// trees and in-flight chunk sessions. Called on app deletion so
+// delete-and-reupload cannot launder disk past GC.
+func (s *SourceStore) DeleteAppData(orgID, appName string) {
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		return
+	}
+	_ = os.RemoveAll(filepath.Join(s.root, orgID, appName))
+	_ = os.RemoveAll(filepath.Join(s.root, ".chunks", orgID, appName))
+}
+
 // Resolve maps a source ref to a promoted build dir.
 func (s *SourceStore) Resolve(orgID, appName, ref string) (string, error) {
 	if err := validateTenantSlugs(orgID, appName); err != nil {
@@ -298,6 +309,13 @@ func (s *SourceStore) GC(orgID, appName string, keepRefs ...string) error {
 const (
 	maxChunkBytes  = 1 << 20
 	maxUploadIDLen = 128
+	// chunkSessionTTL bounds abandoned upload sessions; sessions idle
+	// longer are swept on the next PutChunk for the same app.
+	chunkSessionTTL = time.Hour
+	// maxChunkSessions bounds concurrent in-flight uploads per app —
+	// each can hold up to maxBytes, so unbounded sessions are a disk
+	// exhaustion vector for org-scoped tokens.
+	maxChunkSessions = 8
 )
 
 func validUploadID(id string) bool {
@@ -333,6 +351,9 @@ func (s *SourceStore) PutChunk(orgID, appName, uploadID string, index int, r io.
 	if int64(index) < 0 || int64(index) > maxIndex {
 		return fmt.Errorf("%w: chunk index %d out of range", ErrSourceInvalid, index)
 	}
+	if err := s.sweepChunkSessions(orgID, appName, dir); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create chunk dir: %w", err)
 	}
@@ -360,6 +381,77 @@ func (s *SourceStore) PutChunk(orgID, appName, uploadID string, index int, r io.
 		return fmt.Errorf("commit chunk: %w", err)
 	}
 	return s.checkChunkTotal(dir)
+}
+
+// sweepChunkSessions drops session dirs idle past chunkSessionTTL and
+// refuses new sessions once maxChunkSessions are live for the app.
+func (s *SourceStore) sweepChunkSessions(orgID, appName, currentDir string) error {
+	parent := filepath.Dir(currentDir)
+	ents, err := os.ReadDir(parent)
+	if err != nil {
+		return nil // no sessions yet
+	}
+	cutoff := time.Now().Add(-chunkSessionTTL)
+	active := 0
+	for _, e := range ents {
+		if !e.IsDir() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		full := filepath.Join(parent, e.Name())
+		if info.ModTime().Before(cutoff) {
+			_ = os.RemoveAll(full)
+			continue
+		}
+		if full != currentDir {
+			active++
+		}
+	}
+	if active >= maxChunkSessions {
+		if _, err := os.Stat(currentDir); err != nil {
+			return errors.New("too many concurrent chunked uploads for app")
+		}
+	}
+	return nil
+}
+
+// chunkReader streams chunk files in order, opening each only when the
+// previous hits EOF — opening every chunk up front exhausts the process
+// fd limit on large bundles.
+type chunkReader struct {
+	dir   string
+	names []string
+	idx   int
+	cur   io.ReadCloser
+}
+
+func (c *chunkReader) Read(p []byte) (int, error) {
+	for {
+		if c.cur == nil {
+			if c.idx >= len(c.names) {
+				return 0, io.EOF
+			}
+			f, err := os.Open(filepath.Join(c.dir, c.names[c.idx]))
+			c.idx++
+			if err != nil {
+				return 0, fmt.Errorf("open chunk %s: %w", c.names[c.idx-1], err)
+			}
+			c.cur = f
+		}
+		n, err := c.cur.Read(p)
+		if err == io.EOF {
+			_ = c.cur.Close()
+			c.cur = nil
+			if n > 0 {
+				return n, nil
+			}
+			continue
+		}
+		return n, err
+	}
 }
 
 // checkChunkTotal enforces the bundle cap across stored chunks; on
@@ -410,22 +502,7 @@ func (s *SourceStore) CompleteUpload(orgID, appName, uploadID, expectSHA string)
 		return "", "", fmt.Errorf("%w: no chunks for upload %q", ErrSourceNotFound, uploadID)
 	}
 	sort.Strings(names)
-	readers := make([]io.Reader, 0, len(names))
-	closers := make([]io.Closer, 0, len(names))
-	defer func() {
-		for _, c := range closers {
-			c.Close()
-		}
-	}()
-	for _, name := range names {
-		f, err := os.Open(filepath.Join(dir, name))
-		if err != nil {
-			return "", "", fmt.Errorf("open chunk %s: %w", name, err)
-		}
-		closers = append(closers, f)
-		readers = append(readers, f)
-	}
-	return s.StageUpload(orgID, appName, expectSHA, io.MultiReader(readers...))
+	return s.StageUpload(orgID, appName, expectSHA, &chunkReader{dir: dir, names: names})
 }
 
 // AbortUpload drops an in-flight chunk session.

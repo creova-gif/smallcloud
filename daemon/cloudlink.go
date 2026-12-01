@@ -459,6 +459,11 @@ func (d *Daemon) resyncBindingsLoop(ctx context.Context) {
 
 const resyncBindingsInterval = 2 * time.Minute
 
+// maxTaskResponseBytes caps a relayed task's response body — the CP side
+// decodes results up to ~12MiB on the wire (base64-inflated JSON), so 8MiB
+// raw keeps every deliverable response inside that bound.
+const maxTaskResponseBytes = 8 << 20
+
 // reportBindingsSnapshot posts the daemon's full repo set; CP replaces
 // this daemon's repo-index entries wholesale.
 func (d *Daemon) reportBindingsSnapshot(repos []string) {
@@ -505,6 +510,12 @@ func (d *Daemon) executeTask(handler http.Handler, task *cpTask) cpResult {
 		res.Headers[k] = rec.Header().Get(k)
 	}
 	res.Body = rec.Body.Bytes()
+	if len(res.Body) > maxTaskResponseBytes {
+		// The CP relay cannot deliver larger bodies — fail loudly instead
+		// of shipping a truncated response the caller can't parse.
+		res.Status = http.StatusInternalServerError
+		res.Body = []byte(`{"error":"response exceeds relay size limit"}`)
+	}
 	return res
 }
 

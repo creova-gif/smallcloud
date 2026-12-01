@@ -322,8 +322,11 @@ func (c *Config) Validate() error {
 		return errors.New("budget.hard_stop cannot be disabled: SmallCloud requires 100% hard-stop enforcement at max_monthly_usd")
 	}
 	sqlPath := strings.TrimSpace(c.Storage.SQLitePath)
-	if sqlPath == "" || !strings.HasPrefix(sqlPath, "/") || strings.Contains(sqlPath, "..") || filepath.Clean(sqlPath) != sqlPath {
-		return errors.New("storage.sqlite_path must be a clean absolute path without '..'")
+	// Control characters (newline, tab, …) would inject extra keys into
+	// the generated litestream.yml — the path is interpolated unquoted.
+	if sqlPath == "" || !strings.HasPrefix(sqlPath, "/") || strings.Contains(sqlPath, "..") ||
+		filepath.Clean(sqlPath) != sqlPath || strings.IndexFunc(sqlPath, unicode.IsControl) >= 0 {
+		return errors.New("storage.sqlite_path must be a clean absolute path without '..' or control characters")
 	}
 	replicaURL := strings.TrimSpace(c.Storage.ReplicaURL)
 	if replicaURL != "" {

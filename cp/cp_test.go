@@ -611,7 +611,7 @@ func TestSettingsRelays(t *testing.T) {
 	// daemon-side.
 	go func() {
 		task := answerTaskInner(t, store, daemonID)
-		if task.Path != "/v1/tokens?org_scope=acme" {
+		if task.Path != "/v1/tokens?org_id=acme&org_scope=acme" {
 			t.Errorf("bad tokens task: %s", task.Path)
 		}
 		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
@@ -634,8 +634,10 @@ func TestSettingsRelays(t *testing.T) {
 		if m["org_scope"] != "acme" {
 			t.Errorf("scope not forced to org: %v", m["org_scope"])
 		}
-		if _, has := m["org_id"]; has {
-			t.Errorf("org_id leaked into daemon body: %s", task.Body)
+		// org_id is forced to the canonical slug — the raw org UUID must
+		// not leak, and the slug is what the daemon's scope check needs.
+		if m["org_id"] != "acme" {
+			t.Errorf("org_id not canonicalized to slug: %v", m["org_id"])
 		}
 		if m["app_scope"] != "demo" {
 			t.Errorf("app_scope not preserved: %v", m)
@@ -672,6 +674,78 @@ func TestSettingsRelays(t *testing.T) {
 	rec = req("GET", "/v1/tokens", nil)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("tokens no org: %d", rec.Code)
+	}
+}
+
+// Chunked source upload: PUT chunk, POST complete, DELETE abort all relay
+// to the daemon's /v1/apps/{org}/{app}/source/chunks/* endpoints with the
+// index/sha256 query params intact — without these routes every cloud
+// deploy over the ~1MiB relay bound 404s.
+func TestSourceChunkRelays(t *testing.T) {
+	store, h, _, token, _, reg := linkedFixture(t)
+	store.NoteSeen(reg.Daemon.ID)
+	daemonID := reg.Daemon.ID
+	raw := func(method, path string, body []byte, contentType string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, bytes.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		if contentType != "" {
+			r.Header.Set("Content-Type", contentType)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+
+	// Chunk PUT: octet-stream body and ?index= query pass through.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "PUT" ||
+			task.Path != "/v1/apps/acme/demo/source/chunks/up12345678?index=0" {
+			t.Errorf("bad chunk task: %s %s", task.Method, task.Path)
+		}
+		if string(task.Body) != "chunkdata" {
+			t.Errorf("chunk body not relayed: %q", task.Body)
+		}
+		if task.Headers["Content-Type"] != "application/octet-stream" {
+			t.Errorf("chunk content-type: %v", task.Headers)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 204})
+	}()
+	rec := raw("PUT", "/v1/apps/acme/demo/source/chunks/up12345678?index=0",
+		[]byte("chunkdata"), "application/octet-stream")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("chunk put: %d %s", rec.Code, rec.Body)
+	}
+
+	// Complete POST: /complete suffix and ?sha256= query preserved.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "POST" ||
+			task.Path != "/v1/apps/acme/demo/source/chunks/up12345678/complete?sha256=abc123" {
+			t.Errorf("bad complete task: %s %s", task.Method, task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Headers: map[string]string{"Content-Type": "application/json"},
+			Body:    []byte(`{"source_ref":"sha256:abc","build_dir":"/x"}`)})
+	}()
+	rec = raw("POST", "/v1/apps/acme/demo/source/chunks/up12345678/complete?sha256=abc123",
+		[]byte(`{}`), "application/json")
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("source_ref")) {
+		t.Fatalf("chunk complete: %d %s", rec.Code, rec.Body)
+	}
+
+	// Abort DELETE: no body, path relayed verbatim.
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "DELETE" ||
+			task.Path != "/v1/apps/acme/demo/source/chunks/up12345678" {
+			t.Errorf("bad abort task: %s %s", task.Method, task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 204})
+	}()
+	rec = raw("DELETE", "/v1/apps/acme/demo/source/chunks/up12345678", nil, "")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("chunk abort: %d %s", rec.Code, rec.Body)
 	}
 }
 

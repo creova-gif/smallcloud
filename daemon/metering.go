@@ -136,6 +136,10 @@ func (d *Daemon) StartMetering(ctx context.Context) {
 // pending ledger keeps per-tick writes out of state.json.
 func (d *Daemon) meterTick(cfg MeteringConfig, now time.Time) {
 	d.lastMeterTick.Store(now.UnixNano())
+	// Monthly budgets roll over lazily here — RecordSpend alone never
+	// advances BillingMonth, so without this an app that hit its cap
+	// stays halted forever and OrgSummary inflates across months.
+	d.RolloverAll(now)
 	routeMap := d.router.SnapshotRoutes()
 	routes := make([]RouteEntry, 0, len(routeMap))
 	for _, r := range routeMap {

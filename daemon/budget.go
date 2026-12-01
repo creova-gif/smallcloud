@@ -103,6 +103,15 @@ func tenantKey(orgID, appName string) string {
 	return orgID + "/" + appName
 }
 
+// maxMonthlyBudgetUSD mirrors config.Validate's safety cap — the API
+// paths that bypass config validation (POST /v1/meter, /v1/org-quota, the
+// CP budget relay) must not accept a larger ceiling either.
+const maxMonthlyBudgetUSD = 10000
+
+func validBudgetCap(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 && v <= maxMonthlyBudgetUSD
+}
+
 func validateTenantSlugs(orgID, appName string) error {
 	if !config.IsValidSlug(orgID) || !config.IsValidSlug(appName) {
 		return errors.New("org_id and app_name must be valid lowercase alphanumeric slugs")
@@ -114,8 +123,8 @@ func (b *BudgetTracker) RegisterApp(orgID, appName string, maxMonthlyUSD, alertA
 	if err := validateTenantSlugs(orgID, appName); err != nil {
 		return err
 	}
-	if math.IsNaN(maxMonthlyUSD) || math.IsInf(maxMonthlyUSD, 0) || maxMonthlyUSD <= 0 {
-		return errors.New("max_monthly_usd must be a finite positive number")
+	if !validBudgetCap(maxMonthlyUSD) {
+		return errors.New("max_monthly_usd must be a finite positive number no greater than 10000")
 	}
 	if math.IsNaN(alertAtPct) || math.IsInf(alertAtPct, 0) || alertAtPct <= 0 || alertAtPct >= 100 {
 		alertAtPct = 80.0
@@ -177,8 +186,8 @@ func (b *BudgetTracker) SetMaxBudget(orgID, appName string, maxMonthlyUSD float6
 	if err := validateTenantSlugs(orgID, appName); err != nil {
 		return AppBudgetState{}, err
 	}
-	if math.IsNaN(maxMonthlyUSD) || math.IsInf(maxMonthlyUSD, 0) || maxMonthlyUSD <= 0 {
-		return AppBudgetState{}, errors.New("max_monthly_usd must be a finite positive number")
+	if !validBudgetCap(maxMonthlyUSD) {
+		return AppBudgetState{}, errors.New("max_monthly_usd must be a finite positive number no greater than 10000")
 	}
 
 	b.mu.Lock()
@@ -386,8 +395,8 @@ func (b *BudgetTracker) SetOrgQuota(orgID string, maxMonthlyUSD float64) error {
 	if orgID == "" {
 		return errors.New("org_id must be non-empty")
 	}
-	if math.IsNaN(maxMonthlyUSD) || math.IsInf(maxMonthlyUSD, 0) || maxMonthlyUSD <= 0 {
-		return errors.New("max_monthly_usd must be a finite positive number")
+	if !validBudgetCap(maxMonthlyUSD) {
+		return errors.New("max_monthly_usd must be a finite positive number no greater than 10000")
 	}
 
 	b.mu.Lock()

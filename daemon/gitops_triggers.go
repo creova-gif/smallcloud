@@ -527,7 +527,18 @@ func (d *Daemon) handlePREvent(ev githubPREvent, deliveryID string) webhookOutco
 		if ev.HeadSHA == "" {
 			return webhookOutcome{Deploy: false, Reason: "missing_head_sha"}
 		}
-		go d.previewFromPR(ev, binding, previewID)
+		// Same bound as push deploys — webhook spam must not spawn
+		// unbounded fetch+build goroutines.
+		select {
+		case d.gitopsSem <- struct{}{}:
+			go func() {
+				defer func() { <-d.gitopsSem }()
+				d.previewFromPR(ev, binding, previewID, deliveryID)
+			}()
+		default:
+			d.forgetDelivery(deliveryID)
+			return webhookOutcome{Deploy: false, Reason: "deploy_in_progress"}
+		}
 		return webhookOutcome{Deploy: true}
 	case "closed":
 		if err := d.DeletePreview(binding.OrgID, binding.AppName, previewID); err != nil && !errors.Is(err, ErrNoPreview) {
@@ -542,7 +553,7 @@ func (d *Daemon) handlePREvent(ev githubPREvent, deliveryID string) webhookOutco
 	}
 }
 
-func (d *Daemon) previewFromPR(ev githubPREvent, b RepoBinding, previewID string) {
+func (d *Daemon) previewFromPR(ev githubPREvent, b RepoBinding, previewID, deliveryID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	fail := func(stage string, err error) {
@@ -551,6 +562,9 @@ func (d *Daemon) previewFromPR(ev githubPREvent, b RepoBinding, previewID string
 			Detail: fmt.Sprintf("%s pr%d: %v", stage, ev.Number, err),
 		})
 		d.postCommitStatus(b.OrgID, b.AppName, b.Repo, ev.HeadSHA, "failure", "smallcloud/preview", stage+" failed", "")
+		// Un-mark the delivery so GitHub's redelivery can retry —
+		// a failed preview must not be swallowed as a duplicate.
+		d.forgetDelivery(deliveryID)
 	}
 	rc, err := d.sourceFetcher().FetchTarball(ctx, b.Repo, ev.HeadSHA)
 	if err != nil {

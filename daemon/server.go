@@ -329,10 +329,30 @@ func (d *Daemon) handleUploadSource(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	d.gcSourceNamespace(orgID, appName)
 	writeHTTPJSON(w, http.StatusOK, map[string]string{
 		"source_ref": ref,
 		"build_dir":  buildDir,
 	})
+}
+
+// gcSourceNamespace bounds the promoted source tree after an upload that
+// may never reach a deploy — deployWithSourceNS GCs only on deploy, so
+// repeated PUT /source calls would otherwise accumulate unbounded trees.
+// keepRefs preserves the live release's tree.
+func (d *Daemon) gcSourceNamespace(orgID, appName string) {
+	sources := d.Sources()
+	if sources == nil {
+		return
+	}
+	d.metaMu.RLock()
+	meta, ok := d.appMeta[tenantKey(orgID, appName)]
+	d.metaMu.RUnlock()
+	var keep []string
+	if ok && meta.SourceRef != "" {
+		keep = append(keep, meta.SourceRef)
+	}
+	_ = sources.GC(orgID, appName, keep...)
 }
 
 // chunkSources resolves the source store for chunked-upload handlers.
@@ -393,6 +413,7 @@ func (d *Daemon) handleCompleteSourceUpload(w http.ResponseWriter, r *http.Reque
 		writeSourceErr(w, err)
 		return
 	}
+	d.gcSourceNamespace(orgID, appName)
 	writeHTTPJSON(w, http.StatusOK, map[string]string{
 		"source_ref": ref,
 		"build_dir":  buildDir,

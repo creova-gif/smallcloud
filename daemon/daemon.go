@@ -798,6 +798,9 @@ func NewDaemon(cgroupRoot, replicaRoot string) *Daemon {
 		defer d.metaMu.RUnlock()
 		return d.appMeta[tenantKey(orgID, appName)].Visibility == "private"
 	})
+	d.router.SetApplyErrorHandler(func(err error) {
+		d.audit.Record(AuditEvent{Type: "caddy_apply_failed", Detail: err.Error()})
+	})
 	d.router.SetLastGoodWriter(func(caddyfile string) {
 		dir := d.stateDir.Load()
 		if dir == nil {
@@ -1282,8 +1285,10 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 	if sourceRef != "" {
 		if sources := d.Sources(); sources != nil {
 			// Keep the standby release's tree too — rollback restarts
-			// rebuild from prevMeta.SourceRef.
-			_ = sources.GC(cfg.App.OrgID, cfg.App.Name, sourceRef, prevMeta.SourceRef)
+			// rebuild from prevMeta.SourceRef. GC the *source* namespace
+			// (orgID/appName): for previews cfg.App.Name is the slug while
+			// the staged tree lives under the parent app's builds root.
+			_ = sources.GC(orgID, appName, sourceRef, prevMeta.SourceRef)
 		}
 	}
 
@@ -1536,6 +1541,9 @@ func (d *Daemon) DeleteApp(orgID, appName string) error {
 	d.metaMu.Unlock()
 
 	_ = os.RemoveAll(filepath.Join(d.cgroups.rootDir, "smallcloud", orgID, appName))
+	if sources := d.Sources(); sources != nil {
+		sources.DeleteAppData(orgID, appName)
+	}
 
 	d.audit.Record(AuditEvent{
 		Type:      "delete",
