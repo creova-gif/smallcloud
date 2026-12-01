@@ -2360,8 +2360,8 @@ paths:
       summary: List an app's env var names
       description: >-
         Returns env var *names* only — values never leave the daemon
-        (they may be sealed at rest and are injected into containers at
-        start). Set values via `smallcloud.toml` env and redeploy.
+        on this route (they may be sealed at rest and are injected into
+        containers at start). Write via PUT, reveal via POST .../env/reveal.
       parameters:
         - $ref: '#/components/parameters/Org'
         - $ref: '#/components/parameters/App'
@@ -2378,6 +2378,115 @@ paths:
                   env_keys:
                     type: array
                     items: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      summary: Merge env vars into an app (managed secrets write)
+      description: >-
+        Merges `env` keys into the app's persisted environment and restarts
+        running containers so values take effect without a redeploy.
+        Audited as `env_updated` with key names only — values are never
+        logged. Sealed at rest when SMALLCLOUD_STATE_KEY is configured.
+      parameters:
+        - $ref: '#/components/parameters/Org'
+        - $ref: '#/components/parameters/App'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                env:
+                  type: object
+                  additionalProperties: {type: string}
+                unset:
+                  type: array
+                  items: {type: string}
+      responses:
+        '200':
+          description: Updated env var names
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  org_id: {type: string}
+                  app_name: {type: string}
+                  env_keys:
+                    type: array
+                    items: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      summary: Remove env vars from an app
+      description: >-
+        Removes the named keys (`unset` in the JSON body) and restarts
+        containers. Audited as `env_updated` with key names only.
+      parameters:
+        - $ref: '#/components/parameters/Org'
+        - $ref: '#/components/parameters/App'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [unset]
+              properties:
+                unset:
+                  type: array
+                  items: {type: string}
+      responses:
+        '200':
+          description: Updated env var names
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  org_id: {type: string}
+                  app_name: {type: string}
+                  env_keys:
+                    type: array
+                    items: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/apps/{org}/{app}/env/reveal:
+    post:
+      summary: Reveal an app's env var values (audited)
+      description: >-
+        Returns env values to the org's authenticated caller — the
+        managed-secrets reveal path. Every call is audited as
+        `env_revealed` with key names only.
+      parameters:
+        - $ref: '#/components/parameters/Org'
+        - $ref: '#/components/parameters/App'
+      responses:
+        '200':
+          description: Env var names and values
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  org_id: {type: string}
+                  app_name: {type: string}
+                  env:
+                    type: object
+                    additionalProperties: {type: string}
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':

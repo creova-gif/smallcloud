@@ -117,6 +117,55 @@ func (d *Daemon) handleAppEnv(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleUpdateAppEnv merges env vars into an app's persisted config and
+// restarts containers so they take effect. Values are never audited.
+func (d *Daemon) handleUpdateAppEnv(w http.ResponseWriter, r *http.Request) {
+	orgID, appName := r.PathValue("org"), r.PathValue("app")
+	var req struct {
+		Env   map[string]string `json:"env"`
+		Unset []string          `json:"unset"`
+	}
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	names, err := d.UpdateAppEnv(r.Context(), orgID, appName, req.Env, req.Unset)
+	if err != nil {
+		writeHTTPError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, map[string]any{
+		"org_id": orgID, "app_name": appName, "env_keys": names,
+	})
+}
+
+// handleRevealAppEnv returns env values to the org's authenticated caller —
+// the managed-secrets reveal path. Audited as env_revealed (names only).
+func (d *Daemon) handleRevealAppEnv(w http.ResponseWriter, r *http.Request) {
+	orgID, appName := r.PathValue("org"), r.PathValue("app")
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		writeHTTPError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	key := tenantKey(orgID, appName)
+	d.metaMu.RLock()
+	meta, ok := d.appMeta[key]
+	d.metaMu.RUnlock()
+	if !ok {
+		writeHTTPError(w, http.StatusNotFound, "app not found")
+		return
+	}
+	names := make([]string, 0, len(meta.Env))
+	for k := range meta.Env {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	d.audit.Record(AuditEvent{Type: "env_revealed", OrgID: orgID, AppName: appName,
+		Detail: "keys=" + strings.Join(names, ",")})
+	writeHTTPJSON(w, http.StatusOK, map[string]any{
+		"org_id": orgID, "app_name": appName, "env": meta.Env,
+	})
+}
+
 func (d *Daemon) handleSetVisibility(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Visibility string `json:"visibility"`

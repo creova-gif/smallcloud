@@ -143,7 +143,27 @@ td{padding:9px 10px;border-bottom:1px solid var(--cloud)}
 #modal .dlg input{width:100%;padding:9px 12px;border:1px solid var(--mist);border-radius:8px;font-family:"JetBrains Mono",monospace;font-size:13px;margin:6px 0 14px}
 .approw{cursor:pointer}.approw:hover{border-color:var(--sage)}
 input[type=range]{width:130px;accent-color:var(--mint-deep)}
+@media (max-width:1100px){#ov-lower,#obs-lower{grid-template-columns:1fr!important}.detail-grid{grid-template-columns:1fr}main{padding:20px 22px}}
 @media (max-width:860px){aside{width:64px;padding:14px 6px}nav a,.brand,.foot{font-size:0;padding:10px}.brand .mark{font-size:12px}.approw{grid-template-columns:1fr}.search{display:none}.detail-grid{grid-template-columns:1fr}}
+@media (max-width:640px){
+  aside{width:56px;padding:12px 4px}
+  nav a{padding:8px 4px}
+  main{padding:14px 12px}
+  .topbar{flex-wrap:wrap}
+  .topbar .search{display:none}
+  .hero{padding:22px 18px}
+  .steps3{grid-template-columns:1fr}
+  .cards{grid-template-columns:1fr 1fr;gap:8px}
+  .card{padding:12px 14px}
+  .stat{font-size:22px}
+  .approw{grid-template-columns:1fr;padding:12px 14px}
+  .alrow{grid-template-columns:1fr auto;row-gap:3px}
+  .alrow .cond{grid-column:1/-1;order:3}
+  .tabs{overflow-x:auto;flex-wrap:nowrap}
+  .tabs a{white-space:nowrap;padding:8px 10px;font-size:12px}
+  .setcard{padding:14px 16px}
+  table{font-size:11px}
+}
 </style>
 </head>
 <body>
@@ -193,7 +213,27 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
   </div>
 
   <div class="page" id="p-deploy">
-    <h1 class="title">Deployments</h1><div class="sub">Last deploy placement per app.</div>
+    <h1 class="title">Deployments</h1><div class="sub">Deploy an app from a source tarball, or redeploy an existing app's staged source.</div>
+    <div class="card" style="margin-bottom:14px"><div class="lab">New deployment</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px">
+        <select id="dep-org"></select>
+        <input id="dep-app" placeholder="app-name" class="mono">
+        <input id="dep-port" type="number" value="8080" placeholder="port" class="mono">
+        <input id="dep-domain" placeholder="domain (auto)" class="mono">
+        <input id="dep-cap" type="number" step="any" value="5" placeholder="budget $/mo" class="mono">
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
+        <input id="dep-cpu" type="number" value="500" placeholder="cpu millicores" class="mono">
+        <input id="dep-mem" type="number" value="256" placeholder="memory MB" class="mono">
+      </div>
+      <textarea id="dep-env" rows="2" placeholder="ENV_KEY=value — one per line (optional)" class="mono" style="width:100%;margin-top:8px;padding:8px;border:1px solid var(--mist);border-radius:8px;font-size:12px"></textarea>
+      <div style="display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap">
+        <input type="file" id="dep-src" accept=".tar,.tgz,.tar.gz" style="font-size:12px">
+        <button class="btn" id="dep-go" onclick="runDeploy()">Deploy</button>
+        <span class="mono-s" id="dep-status"></span></div>
+      <div class="mono-s" style="margin-top:8px">Source must be a tar of the app dir (Dockerfile or detected runtime). Leave the file empty to redeploy the app's previously staged source. Git-push deploys go through repo bindings + webhooks.</div>
+    </div>
+    <div class="lab" style="margin:6px 0 10px">Last deploy placement</div>
     <div id="dp-list"></div>
   </div>
 
@@ -303,6 +343,11 @@ async function render(){
       for(const p of ps) APPS.push({org:o.name, ...p});
     }
     EVENTS.sort((a,b)=>new Date(b.timestamp)-new Date(a.timestamp));
+    for(const id of ['dep-org','af-org']){
+      const sel=document.getElementById(id);
+      if(sel && sel.options.length!==ORGS.length)
+        sel.innerHTML=ORGS.map(o=>`<option value="${esc(o.name)}">${esc(o.name)}</option>`).join('');
+    }
     const online = DS.filter(d=>liveClass(d.last_seen_at)==='online').length;
     document.getElementById('daemon-state').textContent = online? 'daemon connected' : 'daemon offline';
     document.getElementById('daemon-dot').className = 'dot'+(online?'':' off');
@@ -436,10 +481,6 @@ function renderObs(){
   const ALERT_TYPES={budget_halted:'fail',budget_alert:'warn',gate_reject:'warn',deploy_failed:'fail',budget_unhalted:'ok',deploy_succeeded:'ok',alert_fired:'fail',alert_resolved:'ok'};
   const rules=ORGS.flatMap(o=>(ALR[o.name]||[]).map(r=>({...r,org:o.name})));
   const alerts=EVENTS.filter(e=>e.type==='alert_fired'||e.type==='alert_resolved'||ALERT_TYPES[e.type]).slice(0,10);
-  const afOrg=document.getElementById('af-org');
-  if(afOrg && afOrg.options.length!==ORGS.length){
-    afOrg.innerHTML=ORGS.map(o=>`<option value="${esc(o.name)}">${esc(o.name)}</option>`).join('');
-  }
   document.getElementById('obs-alerts').innerHTML =
     (rules.length ? `<div style="margin-bottom:10px">`+rules.map(r=>
       `<div class="alrow"><span class="mono-s">${esc(r.app_name||'*')}</span>
@@ -478,6 +519,83 @@ async function delAlert(id,org){
   if(!r.ok){ alert('Delete failed: '+await r.text()); return; }
   render();
 }
+function envKeysHTML(){
+  if(APPENV===null) return '<div class="mono-s">env unavailable</div>';
+  if(!APPENV.length) return '<div class="mono-s">No env vars yet.</div>';
+  return APPENV.map(k=>{
+    const v=APPENVVALS?APPENVVALS[k]:null;
+    return `<div class="tokrow" style="padding:5px 0">
+     <div><b class="mono" style="font-size:12px">${esc(k)}</b>
+      ${v!=null?`<span class="mono-s" style="margin-left:8px">${esc(v)}</span>`:'<span class="mono-s" style="margin-left:8px">••••••</span>'}</div>
+     <button class="btn ghost sm" onclick="unsetEnvVar('${esc(k)}')">Remove</button></div>`;
+  }).join('');
+}
+async function saveEnvVar(){
+  const k=document.getElementById('env-k').value.trim(), v=document.getElementById('env-v').value;
+  if(!k){ alert('Enter a variable name'); return; }
+  if(await appApi('PUT','/env',{env:{[k]:v}})){ document.getElementById('env-k').value=''; document.getElementById('env-v').value=''; await loadApp(); }
+}
+async function unsetEnvVar(k){
+  if(!confirm('Remove env var '+k+'? The app restarts to apply.'))return;
+  if(await appApi('DELETE','/env',{unset:[k]})){ APPENVVALS=null; await loadApp(); }
+}
+async function revealEnv(){
+  if(APPENVVALS){ APPENVVALS=null; renderAppDetail(); return; }
+  const j=await appApi('POST','/env/reveal',{});
+  if(j&&j.env){ APPENVVALS=j.env; renderAppDetail(); }
+}
+async function runDeploy(){
+  const st=document.getElementById('dep-status'), btn=document.getElementById('dep-go');
+  const org=document.getElementById('dep-org').value.trim(),
+        app=(document.getElementById('dep-app').value||'').trim().toLowerCase(),
+        port=parseInt(document.getElementById('dep-port').value||'0',10),
+        domain=(document.getElementById('dep-domain').value||'').trim(),
+        cap=parseFloat(document.getElementById('dep-cap').value||'0'),
+        cpu=parseInt(document.getElementById('dep-cpu').value||'0',10),
+        mem=parseInt(document.getElementById('dep-mem').value||'0',10);
+  const env={};
+  for(const line of document.getElementById('dep-env').value.split('\n')){
+    const m=line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
+    if(m) env[m[1]]=m[2];
+  }
+  if(!org||!app){ st.textContent='org and app name required'; return; }
+  if(!/^[a-z0-9][a-z0-9-]{0,62}$/.test(app)){ st.textContent='app name must be a lowercase slug'; return; }
+  if(!(port>0&&port<65536)){ st.textContent='port required'; return; }
+  if(!(cap>0)){ st.textContent='budget cap required'; return; }
+  const file=document.getElementById('dep-src').files[0];
+  btn.disabled=true;
+  try{
+    let source_ref='';
+    if(file){
+      st.textContent='uploading source…';
+      const up=await fetch('/v1/apps/'+encodeURIComponent(org)+'/'+encodeURIComponent(app)+'/source',
+        {method:'PUT',headers:{Authorization:'Bearer '+T.get(),'Content-Type':'application/x-tar'},body:await file.arrayBuffer()});
+      if(up.status===401){logout();return}
+      const uj=await up.json().catch(()=>({}));
+      if(!up.ok){ st.textContent='upload failed: '+(uj.error||up.status); return; }
+      source_ref=uj.source_ref||'';
+      st.textContent='deploying…';
+    }else{
+      st.textContent='deploying (reuses staged source)…';
+    }
+    const body={config:{app:{name:app,org_id:org,domain:domain||(app+'.smallcloud.dev'),port:port,healthcheck:'/healthz',runtime:'auto'},
+      resources:{cpu_millicores:cpu,memory_mb:mem},
+      budget:{max_monthly_usd:cap,alert_at_pct:80,hard_stop:true},
+      storage:{sqlite_path:'/data/app.db',sync_ms:1000},
+      env:Object.keys(env).length?env:undefined},
+      source_ref:source_ref||undefined};
+    const r=await fetch('/v1/deploy',{method:'POST',
+      headers:{Authorization:'Bearer '+T.get(),'Content-Type':'application/json'},
+      body:JSON.stringify(body)});
+    if(r.status===401){logout();return}
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok){ st.textContent='deploy failed: '+(j.error||r.status); return; }
+    st.textContent='deployed '+(j.release_id||'')+' → '+((j.route&&j.route.domain)||'');
+    document.getElementById('dep-src').value='';
+    render();
+  }catch(e){ st.textContent='deploy error: '+e.message; }
+  finally{ btn.disabled=false; }
+}
 async function loadObsLogs(){
   const sel=document.getElementById('obs-app-sel'), pre=document.getElementById('obs-logs');
   const v=sel.value; if(!v){ pre.textContent=''; return; }
@@ -493,7 +611,7 @@ async function loadObsLogs(){
 }
 
 // ---------- app detail ----------
-let CUR=null, APPST=null, APPLOGS='', APPTAB='overview', MINTED='', METRICS='';
+let CUR=null, APPST=null, APPLOGS='', APPTAB='overview', MINTED='', METRICS='', APPENV=null, APPENVVALS=null;
 async function apiText(path){
   const r=await fetch(path,{headers:{Authorization:'Bearer '+T.get()}});
   if(r.status===401){ logout(); throw new Error('unauthorized'); }
@@ -502,7 +620,7 @@ async function apiText(path){
 }
 function appBase(){ return '/v1/apps/'+encodeURIComponent(CUR.org)+'/'+encodeURIComponent(CUR.app); }
 async function openApp(org,app){
-  CUR={org,app}; APPTAB='overview'; APPST=null; APPLOGS=''; MINTED='';
+  CUR={org,app}; APPTAB='overview'; APPST=null; APPLOGS=''; MINTED=''; APPENV=null; APPENVVALS=null;
   document.querySelectorAll('.page').forEach(e=>e.classList.remove('active'));
   document.querySelectorAll('nav a').forEach(e=>e.classList.remove('active'));
   document.getElementById('p-app').classList.add('active');
@@ -513,11 +631,12 @@ async function openApp(org,app){
 async function loadApp(){
   if(!CUR)return;
   try{
-    const [st,lg,mt]=await Promise.all([
+    const [st,lg,mt,en]=await Promise.all([
       api(appBase()+'/status'),
       api(appBase()+'/logs?tail=60').catch(()=>({logs:''})),
-      apiText('/v1/metrics?org_id='+encodeURIComponent(CUR.org)).catch(()=> '')]);
-    APPST=st; APPLOGS=lg.logs||''; METRICS=mt;
+      apiText('/v1/metrics?org_id='+encodeURIComponent(CUR.org)).catch(()=> ''),
+      api(appBase()+'/env').catch(()=>null)]);
+    APPST=st; APPLOGS=lg.logs||''; METRICS=mt; APPENV=en?en.env_keys||[]:null; APPENVVALS=null;
   }catch(e){ APPST=null; APPLOGS=''; }
   renderAppDetail();
 }
@@ -692,10 +811,20 @@ function renderAppDetail(){
        <button class="btn ghost sm" onclick="setVis('public')" ${!privateApp?'disabled':''}>Public</button>
        <button class="btn ghost sm" onclick="setVis('private')" ${privateApp?'disabled':''}>Private (share-link gate)</button></div>
      </div>
-     <div class="card"><div class="lab">Deploy config</div>
+     <div class="card"><div class="lab">Env vars &amp; secrets</div>
+      <div class="mono-s" style="margin-bottom:8px">Sealed at rest when SMALLCLOUD_STATE_KEY is set; writes restart the app's containers. Reveal is audited.</div>
+      <div id="env-list">${envKeysHTML()}</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:6px;margin-top:10px">
+       <input id="env-k" placeholder="KEY" class="mono" style="padding:6px 8px;border:1px solid var(--mist);border-radius:6px;font-size:12px">
+       <input id="env-v" placeholder="value" type="password" class="mono" style="padding:6px 8px;border:1px solid var(--mist);border-radius:6px;font-size:12px">
+       <button class="btn ghost sm" onclick="saveEnvVar()">Set</button></div>
+      <div style="margin-top:8px"><button class="btn ghost sm" onclick="revealEnv()">${APPENVVALS?'Hide values':'Reveal values'}</button>
+       <span class="mono-s">${APPENVVALS?'values shown until next load — reveal is audited':''}</span></div>
+     </div>
+     <div class="card" style="margin-top:12px"><div class="lab">Deploy config</div>
       ${kv('Org', esc(CUR.org))}${kv('App', esc(CUR.app))}
       ${kv('Visibility persisted', 'yes — survives redeploys')}
-      <div class="mono-s" style="margin-top:8px">Env vars and secrets live in the app's smallcloud.toml / state — sealed at rest when SMALLCLOUD_STATE_KEY is set on the node.</div>
+      <div class="mono-s" style="margin-top:8px">Note: a redeploy replaces env vars with the deploy payload — include console-set keys there or re-apply them after.</div>
      </div></div>
      <div><div class="card" style="border-color:var(--tint-fail)"><div class="lab" style="color:var(--red-deep)">Danger zone</div>
       <div class="mono-s">Delete stops containers, removes the Caddy route and clears release history. Metered spend for the period is retained.</div>

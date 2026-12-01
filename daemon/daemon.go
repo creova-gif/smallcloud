@@ -455,6 +455,86 @@ func (d *Daemon) RestoreSnapshot(ctx context.Context, orgID, appName string) (*S
 	return snap, nil
 }
 
+// UpdateAppEnv merges set keys and removes unset keys on an app's persisted
+// env, then restarts running containers so the new environment takes effect.
+// Values are never logged — the audit event records key names only.
+func (d *Daemon) UpdateAppEnv(ctx context.Context, orgID, appName string, set map[string]string, unset []string) ([]string, error) {
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		return nil, err
+	}
+	if len(set) == 0 && len(unset) == 0 {
+		return nil, errors.New("nothing to update: provide env or unset")
+	}
+	key := tenantKey(orgID, appName)
+	d.metaMu.Lock()
+	meta, ok := d.appMeta[key]
+	if !ok {
+		d.metaMu.Unlock()
+		return nil, fmt.Errorf("app %s/%s not found", orgID, appName)
+	}
+	newEnv := make(map[string]string, len(meta.Env)+len(set))
+	for k, v := range meta.Env {
+		newEnv[k] = v
+	}
+	changed := make([]string, 0, len(set)+len(unset))
+	for k := range set {
+		if _, existed := newEnv[k]; !existed {
+			changed = append(changed, "+"+k)
+		} else {
+			changed = append(changed, "~"+k)
+		}
+		newEnv[k] = set[k]
+	}
+	for _, k := range unset {
+		if _, existed := newEnv[k]; existed {
+			changed = append(changed, "-"+k)
+			delete(newEnv, k)
+		}
+	}
+	meta.Env = newEnv
+	d.appMeta[key] = meta
+	d.metaMu.Unlock()
+
+	// Restart live containers so env changes apply without a redeploy.
+	// ensureReleaseRunning only starts dead containers, so stop first.
+	restarted := false
+	if route, ok := d.router.GetRoute(orgID, appName); ok {
+		rt := d.Runtime()
+		for _, rel := range []string{route.ActiveReleaseID, route.StandbyReleaseID} {
+			if rel == "" {
+				continue
+			}
+			_ = rt.Stop(ctx, orgID, appName, rel)
+			if _, err := d.ensureReleaseRunning(ctx, route, rel, upstreamFor(route, rel)); err != nil {
+				d.audit.Record(AuditEvent{Type: "env_update_restart_failed", OrgID: orgID,
+					AppName: appName, ReleaseID: rel, Detail: err.Error()})
+			}
+		}
+		restarted = true
+	}
+
+	names := make([]string, 0, len(newEnv))
+	for k := range newEnv {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	d.audit.Record(AuditEvent{Type: "env_updated", OrgID: orgID, AppName: appName,
+		Detail: fmt.Sprintf("keys=%s restarted=%t", strings.Join(changed, ","), restarted)})
+	d.persistNow()
+	return names, nil
+}
+
+// upstreamFor picks the route's upstream matching a release id.
+func upstreamFor(route RouteEntry, releaseID string) string {
+	if route.ActiveReleaseID == releaseID {
+		return route.ActiveUpstream
+	}
+	if route.StandbyReleaseID == releaseID {
+		return route.StandbyUpstream
+	}
+	return ""
+}
+
 func splitTenantKey(key string) (orgID, appName string) {
 	orgID, appName, _ = strings.Cut(key, "/")
 	return orgID, appName
@@ -935,6 +1015,15 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 	}
 
 	buildDir := "."
+	if sourceRef == "" {
+		// Redeploy: reuse the app's previously staged source so callers
+		// (console redeploy, CI retry) don't need to re-upload the tarball.
+		d.metaMu.RLock()
+		if m, ok := d.appMeta[tenantKey(cfg.App.OrgID, cfg.App.Name)]; ok {
+			sourceRef = m.SourceRef
+		}
+		d.metaMu.RUnlock()
+	}
 	if sourceRef != "" {
 		sources := d.Sources()
 		if sources == nil {

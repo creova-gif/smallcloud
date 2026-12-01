@@ -362,18 +362,22 @@ func TestConcurrentSpendAndStatusRaceSafety(t *testing.T) {
 }
 
 type stubContainerRuntime struct {
-	mu       sync.Mutex
-	started  []ContainerSpec
-	stopped  []string
-	upstream string
-	startErr error
-	dead     bool
+	mu         sync.Mutex
+	started    []ContainerSpec
+	stopped    []string
+	stoppedSet map[string]bool
+	upstream   string
+	startErr   error
+	dead       bool
 }
 
 func (s *stubContainerRuntime) Start(_ context.Context, spec ContainerSpec) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.started = append(s.started, spec)
+	if s.stoppedSet != nil {
+		delete(s.stoppedSet, spec.OrgID+"/"+spec.AppName+"/"+spec.ReleaseID)
+	}
 	if s.startErr != nil {
 		return "", s.startErr
 	}
@@ -386,11 +390,21 @@ func (s *stubContainerRuntime) Start(_ context.Context, spec ContainerSpec) (str
 func (s *stubContainerRuntime) Stop(_ context.Context, orgID, appName, releaseID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.stopped = append(s.stopped, orgID+"/"+appName+"/"+releaseID)
+	key := orgID + "/" + appName + "/" + releaseID
+	s.stopped = append(s.stopped, key)
+	if s.stoppedSet == nil {
+		s.stoppedSet = map[string]bool{}
+	}
+	s.stoppedSet[key] = true
 	return nil
 }
 
-func (s *stubContainerRuntime) Running(_ context.Context, _, _, _ string) (bool, error) {
+func (s *stubContainerRuntime) Running(_ context.Context, orgID, appName, releaseID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stoppedSet[orgID+"/"+appName+"/"+releaseID] {
+		return false, nil
+	}
 	return !s.dead, nil
 }
 

@@ -1603,3 +1603,73 @@ func TestAlertRelays(t *testing.T) {
 		t.Fatalf("POST no org_id: expected 400, got %d", rec.Code)
 	}
 }
+
+// Managed-secret write/reveal relays: PUT/DELETE pass the body verbatim
+// to the app-scoped daemon route; reveal is a POST with no body.
+func TestEnvWriteRelays(t *testing.T) {
+	store, h, _, token, _, reg := linkedFixture(t)
+	store.NoteSeen(reg.Daemon.ID)
+	daemonID := reg.Daemon.ID
+	req := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		r := httptest.NewRequest(method, path, rdr)
+		r.Header.Set("Authorization", "Bearer "+token)
+		if body != nil {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "PUT" || task.Path != "/v1/apps/acme/demo/env" {
+			t.Errorf("bad env PUT task: %s %s", task.Method, task.Path)
+		}
+		var m map[string]any
+		_ = json.Unmarshal(task.Body, &m)
+		env, _ := m["env"].(map[string]any)
+		if env["API_KEY"] != "s3cr3t" {
+			t.Errorf("env body not forwarded: %s", task.Body)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"env_keys":["API_KEY"]}`)})
+	}()
+	rec := req("PUT", "/v1/apps/acme/demo/env",
+		map[string]any{"env": map[string]string{"API_KEY": "s3cr3t"}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("env PUT: %d %s", rec.Code, rec.Body)
+	}
+
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "DELETE" || task.Path != "/v1/apps/acme/demo/env" {
+			t.Errorf("bad env DELETE task: %s %s", task.Method, task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"env_keys":[]}`)})
+	}()
+	rec = req("DELETE", "/v1/apps/acme/demo/env",
+		map[string]any{"unset": []string{"API_KEY"}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("env DELETE: %d %s", rec.Code, rec.Body)
+	}
+
+	go func() {
+		task := answerTaskInner(t, store, daemonID)
+		if task.Method != "POST" || task.Path != "/v1/apps/acme/demo/env/reveal" {
+			t.Errorf("bad reveal task: %s %s", task.Method, task.Path)
+		}
+		_ = store.Resolve(daemonID, TunnelResult{ID: task.ID, Status: 200,
+			Body: []byte(`{"env":{"API_KEY":"s3cr3t"}}`)})
+	}()
+	rec = req("POST", "/v1/apps/acme/demo/env/reveal", nil)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("s3cr3t")) {
+		t.Fatalf("env reveal: %d %s", rec.Code, rec.Body)
+	}
+}

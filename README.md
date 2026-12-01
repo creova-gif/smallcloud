@@ -163,7 +163,7 @@ LOG_LEVEL = "info"
 - **`[resources]`**: `cpu_millicores` (default `500`), `memory_mb` (default `256`).
 - **`[budget]`**: `max_monthly_usd`, `alert_at_pct` (default `80.0`), `hard_stop` (default `true`).
 - **`[storage]`**: `sqlite_path` (default `/data/app.db`), `replica_url`, `sync_ms` (default `1000`).
-- **`[env]`**: Key-value pairs injected securely into the container runtime.
+- **`[env]`**: Key-value pairs injected securely into the container runtime. Env vars can also be managed at runtime: `PUT /v1/apps/{org}/{app}/env` merges keys and `DELETE` unsets them (containers restart to apply), `POST .../env/reveal` returns values to the org's authenticated caller (audited as `env_revealed`, key names only). Values are sealed at rest in `state.json` when `SMALLCLOUD_STATE_KEY` is set.
 
 ## Hosted Control Plane (`smallcloud-cp`)
 

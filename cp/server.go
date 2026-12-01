@@ -75,6 +75,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/apps/{org}/{app}/shares", s.handleAppShareMint)
 	mux.HandleFunc("DELETE /v1/apps/{org}/{app}/shares", s.handleAppShareRevoke)
 	mux.HandleFunc("GET /v1/apps/{org}/{app}/env", s.handleAppEnvKeys)
+	mux.HandleFunc("PUT /v1/apps/{org}/{app}/env", s.handleAppEnvWrite)
+	mux.HandleFunc("DELETE /v1/apps/{org}/{app}/env", s.handleAppEnvWrite)
+	mux.HandleFunc("POST /v1/apps/{org}/{app}/env/reveal", s.handleAppEnvReveal)
 	mux.HandleFunc("POST /v1/apps/{org}/{app}/budget", s.handleAppBudget)
 	mux.HandleFunc("POST /v1/apps/{org}/{app}/restore", s.handleAppRestore)
 	mux.HandleFunc("GET /v1/tokens", s.handleTokensList)
@@ -649,6 +652,41 @@ func (s *Server) handleAppEnvKeys(w http.ResponseWriter, r *http.Request) {
 	}
 	path := "/v1/apps/" + orgParam + "/" + r.PathValue("app") + "/env"
 	s.relayOrgRequest(w, r, acct.ID, orgParam, "GET", path, nil, "")
+}
+
+// handleAppEnvWrite relays managed-secret writes (PUT merge / DELETE
+// unset) verbatim — the daemon audits key names only, never values.
+func (s *Server) handleAppEnvWrite(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	orgParam := r.PathValue("org")
+	if s.appOrg(w, acct, orgParam) == nil {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	path := "/v1/apps/" + orgParam + "/" + r.PathValue("app") + "/env"
+	s.relayOrgRequest(w, r, acct.ID, orgParam, r.Method, path, body, "application/json")
+}
+
+// handleAppEnvReveal relays the audited secret-reveal call — values cross
+// the tunnel to the org's authenticated caller only.
+func (s *Server) handleAppEnvReveal(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	orgParam := r.PathValue("org")
+	if s.appOrg(w, acct, orgParam) == nil {
+		return
+	}
+	path := "/v1/apps/" + orgParam + "/" + r.PathValue("app") + "/env/reveal"
+	s.relayOrgRequest(w, r, acct.ID, orgParam, "POST", path, nil, "application/json")
 }
 
 // handleAppBudget relays a per-app monthly cap set to the daemon's meter
