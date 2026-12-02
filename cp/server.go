@@ -428,8 +428,17 @@ func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "daemon not found")
 		return
 	}
-	if s.store.OrgOwnedBy(acct.ID, daemon.OrgID) == nil {
+	org := s.store.OrgOwnedBy(acct.ID, daemon.OrgID)
+	if org == nil {
 		writeErr(w, http.StatusForbidden, "daemon not owned by account")
+		return
+	}
+	// Same hosted-compute gate as relayOrgRequest — the generic relay
+	// must not become a back door around THREAT_MODEL §4.2 while
+	// compute isolation is off.
+	if org.Compute == "hosted" && !s.hostedEnabled {
+		writeErr(w, http.StatusNotImplemented,
+			"hosted compute requires compute isolation (THREAT_MODEL §4.2) — gate not lifted")
 		return
 	}
 	// Same billing gate as relayOrgRequest, applied to every mutating

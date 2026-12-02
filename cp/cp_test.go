@@ -2268,3 +2268,25 @@ func TestStripeWebhookOrgNameResolvesToID(t *testing.T) {
 		t.Fatal("active subscription blocks deploys")
 	}
 }
+
+func TestRelayHostedGate(t *testing.T) {
+	store := NewStore(t.TempDir() + "/state.json")
+	srv := NewServer(store)
+	h := srv.Handler()
+	acct, token := store.CreateAccount("dev@x.io")
+	org, _ := store.CreateOrg(acct.ID, "hosted-org", "hosted")
+	link, _ := store.CreateLink(org.ID)
+	reg, _ := store.RegisterDaemon(link.Code, "worker-1")
+	store.NoteSeen(reg.Daemon.ID)
+
+	// Generic relay must honor the same §4.2 hosted-compute gate as
+	// relayOrgRequest — otherwise it is a back door while isolation is off.
+	req := httptest.NewRequest(http.MethodPost,
+		"/v1/relay/"+reg.Daemon.ID+"/v1/deploy", bytes.NewReader([]byte(`{}`)))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501 hosted gate, got %d: %s", rec.Code, rec.Body)
+	}
+}
