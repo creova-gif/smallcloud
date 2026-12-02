@@ -76,6 +76,23 @@ func (s *Store) SubscriptionBlocks(orgID string) bool {
 	return true
 }
 
+// OrgIDForName resolves an org name to its ID — only when the name is
+// unique across orgs (names are unique per account, not globally).
+func (s *Store) OrgIDForName(name string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	found := ""
+	for id, o := range s.Orgs {
+		if o.Name == name {
+			if found != "" {
+				return "" // ambiguous — refuse to guess
+			}
+			found = id
+		}
+	}
+	return found
+}
+
 // OrgForStripeRef resolves the org that owns a Stripe subscription or
 // customer id. invoice.payment_failed payloads carry no metadata.org_id —
 // the invoice's subscription/customer ids are the only org handle.
@@ -99,6 +116,11 @@ func (s *Store) OrgForStripeRef(subID, customerID string) string {
 	return ""
 }
 
+// maxMeteringRows bounds the in-memory spend ledger — daemon reports
+// arrive over the unauthenticated-beyond-secret tunnel and would
+// otherwise grow state.json/sqlite without limit.
+const maxMeteringRows = 8192
+
 // RecordMetering appends a daemon-reported ledger delta.
 func (s *Store) RecordMetering(orgID, appName, month string, deltaUSD float64) {
 	s.mu.Lock()
@@ -110,6 +132,9 @@ func (s *Store) RecordMetering(orgID, appName, month string, deltaUSD float64) {
 		OrgID: orgID, AppName: appName, Month: month,
 		DeltaUSD: deltaUSD, At: time.Now().UTC().Format(time.RFC3339),
 	})
+	if len(s.metering) > maxMeteringRows {
+		s.metering = s.metering[len(s.metering)-maxMeteringRows:]
+	}
 	s.persistLocked()
 }
 
@@ -225,8 +250,11 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orgID := ev.Data.Object.Metadata.OrgID
-	if orgID == "" {
-		orgID = ev.Data.Object.Metadata.OrgName
+	if orgID == "" && ev.Data.Object.Metadata.OrgName != "" {
+		// org_name is a fallback hint, not a key — resolve it to the org
+		// ID or the subscription lands under a name key that
+		// SubscriptionFor(org.ID) never finds (billing fails open).
+		orgID = s.store.OrgIDForName(ev.Data.Object.Metadata.OrgName)
 	}
 	if orgID == "" && ev.Type == "invoice.payment_failed" {
 		// Invoices carry no org metadata — resolve via the subscription
@@ -238,6 +266,13 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 		orgID = s.store.OrgForStripeRef(subID, ev.Data.Object.Customer)
 	}
 	if orgID == "" {
+		if ev.Type == "invoice.payment_failed" {
+			// payment_failed may arrive before subscription.created is
+			// processed — a 2xx would permanently lose the past_due
+			// transition; 500 makes Stripe retry the delivery.
+			writeErr(w, http.StatusInternalServerError, "org unresolved")
+			return
+		}
 		writeJSON(w, http.StatusAccepted, map[string]string{"outcome": "no_org"})
 		return
 	}
@@ -257,10 +292,15 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 			StripeSubID:      ev.Data.Object.ID,
 		})
 	case "invoice.payment_failed":
-		if sub := s.store.SubscriptionFor(orgID); sub != nil {
-			sub.Status = "past_due"
-			s.store.UpsertSubscription(orgID, *sub)
+		sub := s.store.SubscriptionFor(orgID)
+		if sub == nil {
+			// No recorded subscription yet (payment_failed can beat
+			// subscription.created) — still fail closed: an unresolved
+			// past_due must block mutating relays, not silently allow.
+			sub = &Subscription{OrgID: orgID, Plan: "app_monthly"}
 		}
+		sub.Status = "past_due"
+		s.store.UpsertSubscription(orgID, *sub)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"outcome": "recorded"})
 }

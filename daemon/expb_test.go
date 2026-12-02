@@ -288,9 +288,127 @@ func TestScopedTokenDeployTargetedByConfigApp(t *testing.T) {
 	}
 
 	// Same-org deploy passes authorization (fails later on validation —
-	// any non-403 proves the scope check saw config.app).
-	ownTenant := `{"org_id":"org-beta","app_name":"y","config":{"app":{"org_id":"org-alpha","name":"demo"}}}`
+	// any non-403 proves the scope check saw config.app). A request that
+	// carries a *foreign* identity anywhere — even a field the handler
+	// ignores — fails closed: contradictory targets are rejected.
+	ownTenant := `{"config":{"app":{"org_id":"org-alpha","name":"demo"}}}`
 	if rec := deploy(orgSecret, ownTenant); rec.Code == http.StatusForbidden {
 		t.Fatalf("own-org deploy wrongly denied: %d %s", rec.Code, rec.Body)
+	}
+	conflicting := `{"org_id":"org-beta","config":{"app":{"org_id":"org-alpha","name":"demo"}}}`
+	if rec := deploy(orgSecret, conflicting); rec.Code != http.StatusForbidden {
+		t.Fatalf("conflicting-identity deploy should 403, got %d", rec.Code)
+	}
+}
+
+func TestScopedTokenQueryBodyPaddingDenied(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	d.SetStateDir(t.TempDir(), 1<<20)
+	h := d.HandlerWithAuth("admin-token")
+
+	_, secret, err := d.MintToken("ci", "org-alpha", "")
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	call := func(method, path, body string) int {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+secret)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	// Query org_id=own used to satisfy authorize() before the body was
+	// ever read — body-targeted handlers (rollback/canary/meter/preview/
+	// bindings) then mutated whatever the body named. Now every identity
+	// the request carries must match the scope.
+	if got := call("POST", "/v1/rollback?org_id=org-alpha",
+		`{"org_id":"org-beta","app_name":"victim"}`); got != http.StatusForbidden {
+		t.Fatalf("query-padded cross-org rollback: expected 403, got %d", got)
+	}
+	// Consistent own-org request is not denied at the scope layer.
+	if got := call("POST", "/v1/rollback?org_id=org-alpha",
+		`{"org_id":"org-alpha","app_name":"demo"}`); got == http.StatusForbidden {
+		t.Fatal("consistent own-org rollback denied")
+	}
+}
+
+func TestScopedTokenAppParamConfusionDenied(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	d.SetStateDir(t.TempDir(), 1<<20)
+	h := d.HandlerWithAuth("admin-token")
+
+	_, secret, err := d.MintToken("deployer", "org-alpha", "micro-crm")
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	call := func(path string) int {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Authorization", "Bearer "+secret)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	// "app" and "app_name" are both candidates — naming two different
+	// apps fails closed even though each handler reads only one spelling.
+	if got := call("/v1/events?org_id=org-alpha&app_name=micro-crm&app=other-app"); got != http.StatusForbidden {
+		t.Fatalf("app/app_name confusion: expected 403, got %d", got)
+	}
+	if got := call("/v1/events?org_id=org-alpha&app=micro-crm"); got == http.StatusForbidden {
+		t.Fatal("app= alias denied for its own app")
+	}
+}
+
+func TestRelayTokenDoesNotLockOutOpenMode(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	d.SetStateDir(t.TempDir(), 1<<20)
+	// A cloud-linked daemon holds only a CP-minted relay token — that
+	// must not flip it into auth-required mode or the operator (who
+	// holds no credential) is locked out.
+	d.installScopedToken(TokenRecord{
+		ID: "tok_relay", OrgScope: "org-alpha", Relay: true,
+		SecretSHA256: hashSecret("sc_cp_relay"),
+	})
+	h := d.HandlerWithAuth("")
+	req := httptest.NewRequest("GET", "/v1/apps", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden {
+		t.Fatalf("relay-only daemon locked out of open mode: %d", rec.Code)
+	}
+	// A real user token still flips the daemon into auth-required mode.
+	if _, _, err := d.MintToken("ci", "org-alpha", ""); err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	h2 := d.HandlerWithAuth("")
+	req2 := httptest.NewRequest("GET", "/v1/apps", nil)
+	rec2 := httptest.NewRecorder()
+	h2.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusUnauthorized {
+		t.Fatalf("user token should require auth, got %d", rec2.Code)
+	}
+}
+
+func TestCloudUnlinkRevokesRelayToken(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	d.SetStateDir(t.TempDir(), 1<<20)
+	relaySecret := "sc_cp_relay_test"
+	d.installScopedToken(TokenRecord{
+		ID: "tok_relay", OrgScope: "org-alpha", Relay: true,
+		SecretSHA256: hashSecret(relaySecret),
+	})
+	if _, err := d.LookupToken(relaySecret); err != nil {
+		t.Fatalf("relay token should resolve before unlink: %v", err)
+	}
+	// Simulate the persisted link — CloudUnlink revokes the relay token
+	// and attempts the CP DELETE (unreachable here; best-effort).
+	d.cloudMu.Lock()
+	d.cloudLink = &CloudLink{CPURL: "http://127.0.0.1:1", DaemonID: "daemon_x",
+		Secret: "s3cret", RelayTokenID: "tok_relay"}
+	d.cloudMu.Unlock()
+	d.CloudUnlink()
+	if _, err := d.LookupToken(relaySecret); err == nil {
+		t.Fatal("relay token still resolves after unlink")
 	}
 }

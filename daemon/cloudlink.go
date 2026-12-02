@@ -25,6 +25,9 @@ type CloudLink struct {
 	// pulled at tunnel start, applied at deploy when config doesn't set
 	// its own replica_url.
 	ManagedBucket *ManagedBucketCreds `json:"managed_bucket,omitempty"`
+	// RelayTokenID is the daemon-side ID of the CP-minted relay token —
+	// revoked on unlink so the credential can't outlive the link.
+	RelayTokenID string `json:"relay_token_id,omitempty"`
 }
 
 // ManagedBucketCreds is the daemon-side view of the org's managed
@@ -89,7 +92,7 @@ func (d *Daemon) CloudRegister(ctx context.Context, cpURL, code, label string) (
 		return nil, fmt.Errorf("bad register response: %v", err)
 	}
 	link := &CloudLink{CPURL: cpURL, DaemonID: out.Daemon.ID, Secret: out.Secret,
-		LinkedAt: time.Now().UTC().Format(time.RFC3339)}
+		LinkedAt: time.Now().UTC().Format(time.RFC3339), RelayTokenID: out.Relay.Record.ID}
 	d.cloudMu.Lock()
 	d.cloudLink = link
 	d.cloudMu.Unlock()
@@ -106,9 +109,18 @@ func (d *Daemon) CloudRegister(ctx context.Context, cpURL, code, label string) (
 // installScopedToken inserts a CP-pushed TokenRecord (already hashed —
 // the daemon never sees the plaintext relay secret).
 func (d *Daemon) installScopedToken(rec TokenRecord) {
+	rec.Relay = true
 	d.tokensMu.Lock()
 	if d.tokens == nil {
 		d.tokens = make(map[string]TokenRecord)
+	}
+	// A fresh link supersedes any prior relay credential — revoking here
+	// keeps a stale cp-relay token from outliving its link.
+	for id, t := range d.tokens {
+		if t.Relay {
+			t.Revoked = true
+			d.tokens[id] = t
+		}
 	}
 	d.tokens[rec.ID] = rec
 	d.tokensMu.Unlock()
@@ -117,11 +129,37 @@ func (d *Daemon) installScopedToken(rec TokenRecord) {
 // CloudUnlink forgets the link and stops the tunnel loop.
 func (d *Daemon) CloudUnlink() {
 	d.cloudMu.Lock()
+	link := d.cloudLink
 	d.cloudLink = nil
 	d.cloudMu.Unlock()
+	if link != nil {
+		// Revoke the CP-minted relay credential and tell the CP to drop
+		// the daemon record — otherwise the daemon secret stays valid on
+		// the CP and the relay token stays valid here.
+		if link.RelayTokenID != "" {
+			_ = d.RevokeToken(link.RelayTokenID)
+		}
+		d.revokeCPDaemon(link)
+	}
 	d.StopTunnel()
 	d.persistNow()
 	d.audit.Record(AuditEvent{Type: "cloud_unlinked"})
+}
+
+// revokeCPDaemon asks the CP to delete this daemon's registration —
+// best-effort; unlink must succeed even when the CP is unreachable.
+func (d *Daemon) revokeCPDaemon(link *CloudLink) {
+	req, err := http.NewRequest(http.MethodDelete,
+		link.CPURL+"/v1/daemons/"+link.DaemonID, nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+link.DaemonID+":"+link.Secret)
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err == nil {
+		resp.Body.Close()
+	}
 }
 
 // CloudLinkState reports link status for `cloud status`.
@@ -233,6 +271,10 @@ func (d *Daemon) tunnelLoop(ctx context.Context) {
 	client := &http.Client{Timeout: 40 * time.Second}
 	handler := d.Handler()
 	backoff := time.Second
+	// Tasks run concurrently (bounded): a synchronous deploy or source
+	// upload can legitimately hold a task for minutes — sequential
+	// execution would starve every other relayed call behind it.
+	taskSem := make(chan struct{}, 4)
 	go d.resyncBindingsLoop(inner)
 	go d.fetchManagedBucketLoop(inner)
 
@@ -267,11 +309,19 @@ func (d *Daemon) tunnelLoop(ctx context.Context) {
 		if task == nil {
 			continue // long-poll timeout — poll again
 		}
-		res := d.executeTask(handler, task)
-		if err := postResult(inner, client, cur, res); err != nil && inner.Err() == nil {
-			d.audit.Record(AuditEvent{Type: "tunnel_error",
-				Detail: "respond " + task.ID + ": " + err.Error()})
+		select {
+		case taskSem <- struct{}{}:
+		case <-inner.Done():
+			return
 		}
+		go func(task *cpTask, link *CloudLink) {
+			defer func() { <-taskSem }()
+			res := d.executeTask(handler, task)
+			if err := postResult(inner, client, link, res); err != nil && inner.Err() == nil {
+				d.audit.Record(AuditEvent{Type: "tunnel_error",
+					Detail: "respond " + task.ID + ": " + err.Error()})
+			}
+		}(task, cur)
 	}
 }
 

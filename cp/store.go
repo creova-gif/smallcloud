@@ -622,6 +622,38 @@ func (s *Store) DaemonByID(daemonID string) *LinkedDaemon {
 	return &daemon
 }
 
+// removeDaemonLocked deletes a daemon and everything routed through it —
+// repo bindings, queued tunnel tasks, waiters. Caller holds s.mu.
+func (s *Store) removeDaemonLocked(daemonID string) {
+	delete(s.Daemons, daemonID)
+	for repo, id := range s.repoIndex {
+		if id == daemonID {
+			delete(s.repoIndex, repo)
+		}
+	}
+	delete(s.queues, daemonID)
+	for taskID, d := range s.taskDaemon {
+		if d == daemonID {
+			delete(s.tasks, taskID)
+			delete(s.taskDaemon, taskID)
+		}
+	}
+}
+
+// RemoveDaemon deletes a daemon registration — its credential and relay
+// secret stop working immediately. Used by operator unlink and daemon
+// self-unlink.
+func (s *Store) RemoveDaemon(daemonID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.Daemons[daemonID]; !ok {
+		return false
+	}
+	s.removeDaemonLocked(daemonID)
+	s.persistLocked()
+	return true
+}
+
 // DaemonForRepo resolves a repo full_name to its linked daemon.
 func (s *Store) DaemonForRepo(repo string) *LinkedDaemon {
 	s.mu.Lock()
@@ -743,6 +775,16 @@ func (s *Store) RegisterDaemon(code, label string) (Registration, error) {
 	}
 	d := LinkedDaemon{ID: newID("daemon"), OrgID: l.OrgID, Label: label,
 		Role: role, SecretSHA256: hashSecret(secret), RelaySecret: relaySecret}
+	// Newest link wins for BYO orgs: a re-register must evict prior
+	// daemon credentials or a stale or squatted credential keeps relay
+	// access forever. Hosted workers are exempt — orgs may run several.
+	if role == "byo" {
+		for id := range s.Daemons {
+			if id != d.ID && s.Daemons[id].OrgID == l.OrgID && s.Daemons[id].Role == "byo" {
+				s.removeDaemonLocked(id)
+			}
+		}
+	}
 	s.Daemons[d.ID] = d
 	delete(s.Links, code) // one-time use
 	s.persistLocked()

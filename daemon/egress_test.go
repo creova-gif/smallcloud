@@ -22,16 +22,15 @@ func TestContainerEnvEgressInjection(t *testing.T) {
 	}
 	env := rt.started[0].Env
 
-	want := map[string]string{
-		"SMALLCLOUD_EGRESS_URL":         "http://edgegate.internal:8080",
-		"SMALLCLOUD_EGRESS_TOKEN":       "user-override", // user key wins — per-app opt-out
-		"SMALLCLOUD_EGRESS_AUTH_HEADER": "X-EdgeGate-Token",
-		"SMALLCLOUD_EGRESS_ORG":         cfg.App.OrgID,
-		"SMALLCLOUD_EGRESS_WORKLOAD":    cfg.App.Name,
+	// Injection is all-or-nothing: any user-set SMALLCLOUD_EGRESS_* var
+	// disables injection entirely — a partial override would pair a
+	// user-chosen URL with the daemon's workload token.
+	if env["SMALLCLOUD_EGRESS_TOKEN"] != "user-override" {
+		t.Errorf("user egress override lost: %q", env["SMALLCLOUD_EGRESS_TOKEN"])
 	}
-	for k, v := range want {
-		if env[k] != v {
-			t.Errorf("env[%s] = %q, want %q", k, env[k], v)
+	for _, k := range []string{"SMALLCLOUD_EGRESS_URL", "SMALLCLOUD_EGRESS_AUTH_HEADER", "SMALLCLOUD_EGRESS_ORG", "SMALLCLOUD_EGRESS_WORKLOAD"} {
+		if env[k] != "" {
+			t.Errorf("env[%s] injected despite user override: %q", k, env[k])
 		}
 	}
 	if env["API_KEY"] != "user-secret" {

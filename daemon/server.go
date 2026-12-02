@@ -158,7 +158,7 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 		// no minted tokens = local mode — the fail-closed bind (EXP-0)
 		// already keeps such daemons on loopback.
 		presented := presentedCredential(r)
-		if token == "" && len(d.ListTokens()) == 0 {
+		if token == "" && !d.hasUserTokens() {
 			mux.ServeHTTP(w, r)
 			return
 		}
@@ -324,6 +324,8 @@ func (d *Daemon) handleUploadSource(w http.ResponseWriter, r *http.Request) {
 			writeHTTPErrorCode(w, http.StatusRequestEntityTooLarge, "SOURCE_TOO_LARGE", err.Error())
 		case errors.Is(err, ErrSourceInvalid):
 			writeHTTPErrorCode(w, http.StatusBadRequest, "SOURCE_INVALID", err.Error())
+		case errors.Is(err, ErrSourceUploadBudget), errors.Is(err, ErrSourceNamespaceLimit):
+			writeHTTPErrorCode(w, http.StatusTooManyRequests, "SOURCE_BUDGET", err.Error())
 		default:
 			writeHTTPError(w, http.StatusInternalServerError, err.Error())
 		}
@@ -373,6 +375,10 @@ func writeSourceErr(w http.ResponseWriter, err error) {
 		writeHTTPErrorCode(w, http.StatusBadRequest, "SOURCE_INVALID", err.Error())
 	case errors.Is(err, ErrSourceNotFound):
 		writeHTTPErrorCode(w, http.StatusNotFound, "SOURCE_NOT_FOUND", err.Error())
+	case errors.Is(err, ErrSourceUploadBudget):
+		writeHTTPErrorCode(w, http.StatusTooManyRequests, "SOURCE_BUDGET", err.Error())
+	case errors.Is(err, ErrSourceNamespaceLimit):
+		writeHTTPErrorCode(w, http.StatusTooManyRequests, "SOURCE_BUDGET", err.Error())
 	default:
 		writeHTTPError(w, http.StatusInternalServerError, err.Error())
 	}
@@ -494,8 +500,9 @@ func (d *Daemon) handlePreviewDeploy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handlePreviewDelete(w http.ResponseWriter, r *http.Request) {
-	orgID := r.URL.Query().Get("org_id")
-	appName := r.URL.Query().Get("app_name")
+	q := r.URL.Query()
+	orgID := q.Get("org_id")
+	appName := queryAppParam(q)
 	previewID := r.URL.Query().Get("preview_id")
 	if orgID == "" || appName == "" || previewID == "" {
 		writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", "org_id, app_name and preview_id are required")
@@ -513,8 +520,9 @@ func (d *Daemon) handlePreviewDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handlePreviewList(w http.ResponseWriter, r *http.Request) {
-	orgID := r.URL.Query().Get("org_id")
-	appName := r.URL.Query().Get("app_name")
+	q := r.URL.Query()
+	orgID := q.Get("org_id")
+	appName := queryAppParam(q)
 	if orgID == "" || appName == "" {
 		writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", "org_id and app_name are required")
 		return
@@ -546,8 +554,9 @@ func (d *Daemon) handleRollback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
-	orgID := r.URL.Query().Get("org_id")
-	appName := r.URL.Query().Get("app_name")
+	q := r.URL.Query()
+	orgID := q.Get("org_id")
+	appName := queryAppParam(q)
 	if err := validateTenantSlugs(orgID, appName); err != nil {
 		writeHTTPError(w, http.StatusBadRequest, err.Error())
 		return
@@ -769,11 +778,9 @@ func (d *Daemon) handleDeleteAlert(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleDeleteApp(w http.ResponseWriter, r *http.Request) {
-	orgID := r.URL.Query().Get("org_id")
-	appName := r.URL.Query().Get("app")
-	if appName == "" {
-		appName = r.URL.Query().Get("app_name")
-	}
+	q := r.URL.Query()
+	orgID := q.Get("org_id")
+	appName := queryAppParam(q)
 	if err := validateTenantSlugs(orgID, appName); err != nil {
 		writeHTTPError(w, http.StatusBadRequest, err.Error())
 		return
@@ -797,7 +804,7 @@ func (d *Daemon) handleDeleteApp(w http.ResponseWriter, r *http.Request) {
 func (d *Daemon) handleEvents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	orgID := q.Get("org_id")
-	appName := q.Get("app")
+	appName := queryAppParam(q)
 	eventType := strings.TrimSpace(r.URL.Query().Get("type"))
 	limit := 0
 	if rawLimit := q.Get("limit"); rawLimit != "" {
@@ -1100,10 +1107,7 @@ func (d *Daemon) handleCanaryReconcile(w http.ResponseWriter, r *http.Request) {
 func (d *Daemon) handleLogs(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	orgID := q.Get("org_id")
-	appName := q.Get("app")
-	if appName == "" {
-		appName = q.Get("app_name")
-	}
+	appName := queryAppParam(q)
 	if err := validateTenantSlugs(orgID, appName); err != nil {
 		writeHTTPError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1421,8 +1425,9 @@ func (d *Daemon) handleDeleteBinding(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleBackup(w http.ResponseWriter, r *http.Request) {
-	orgID := r.URL.Query().Get("org_id")
-	appName := r.URL.Query().Get("app")
+	q := r.URL.Query()
+	orgID := q.Get("org_id")
+	appName := queryAppParam(q)
 	if err := validateTenantSlugs(orgID, appName); err != nil {
 		writeHTTPError(w, http.StatusBadRequest, err.Error())
 		return

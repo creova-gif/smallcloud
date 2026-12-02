@@ -2128,3 +2128,143 @@ func TestRegisterDaemonRateLimited(t *testing.T) {
 		t.Fatalf("11th attempt: got %d, want 429", rec.Code)
 	}
 }
+
+func TestRemoveDaemonRevokesAccess(t *testing.T) {
+	store, h, acct, token, org, reg := linkedFixture(t)
+	d := reg.Daemon
+
+	// Self-delete with the tunnel credential works and kills the record.
+	req := httptest.NewRequest(http.MethodDelete, "/v1/daemons/"+d.ID, nil)
+	req.Header.Set("Authorization", "Bearer "+d.ID+":"+reg.Secret)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("self-delete: %d %s", rec.Code, rec.Body)
+	}
+	if store.DaemonByID(d.ID) != nil {
+		t.Fatal("daemon record survived delete")
+	}
+	if _, err := store.Authenticate(d.ID, reg.Secret); err == nil {
+		t.Fatal("deleted daemon credential still authenticates")
+	}
+	// Account-side delete of an unknown daemon → 404.
+	req = httptest.NewRequest(http.MethodDelete, "/v1/daemons/"+d.ID, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("account delete missing daemon: %d", rec.Code)
+	}
+	_ = acct
+	_ = org
+}
+
+func TestDeleteDaemonAccountScoped(t *testing.T) {
+	store, h, _, token, _, reg := linkedFixture(t)
+	d := reg.Daemon
+
+	// Foreign account → 403.
+	_, otherTok := store.CreateAccount("mallory@x.io")
+	req := httptest.NewRequest(http.MethodDelete, "/v1/daemons/"+d.ID, nil)
+	req.Header.Set("Authorization", "Bearer "+otherTok)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("foreign delete: %d", rec.Code)
+	}
+	// Owner account → 200.
+	req = httptest.NewRequest(http.MethodDelete, "/v1/daemons/"+d.ID, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner delete: %d %s", rec.Code, rec.Body)
+	}
+	// Daemon cannot delete a *different* daemon — reg2's credential
+	// targeting reg3's ID must 403.
+	reg2 := secondLinkedDaemon(t, store, "b2@x.io", "org-b")
+	reg3 := secondLinkedDaemon(t, store, "b3@x.io", "org-c")
+	req = httptest.NewRequest(http.MethodDelete, "/v1/daemons/"+reg3.Daemon.ID, nil)
+	req.Header.Set("Authorization", "Bearer "+reg2.Daemon.ID+":"+reg2.Secret)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-daemon delete: %d", rec.Code)
+	}
+}
+
+func TestRegisterDaemonEvictsPriorBYO(t *testing.T) {
+	store := NewStore(t.TempDir() + "/state.json")
+	acct, _ := store.CreateAccount("dev@x.io")
+	org, _ := store.CreateOrg(acct.ID, "acme", "linked")
+	link1, _ := store.CreateLink(org.ID)
+	reg1, _ := store.RegisterDaemon(link1.Code, "first")
+	// Re-link the same org: the newest credential wins, the old one dies.
+	link2, _ := store.CreateLink(org.ID)
+	reg2, _ := store.RegisterDaemon(link2.Code, "second")
+	if store.DaemonByID(reg1.Daemon.ID) != nil {
+		t.Fatal("stale BYO daemon credential survived re-register")
+	}
+	if store.DaemonByID(reg2.Daemon.ID) == nil {
+		t.Fatal("new daemon missing after re-register")
+	}
+	if _, err := store.Authenticate(reg1.Daemon.ID, reg1.Secret); err == nil {
+		t.Fatal("evicted daemon secret still authenticates")
+	}
+}
+
+func TestRelayTimeoutFor(t *testing.T) {
+	if got := relayTimeoutFor(http.MethodGet, "/v1/deploy"); got != 60*time.Second {
+		t.Fatalf("GET deploy: %v", got)
+	}
+	if got := relayTimeoutFor(http.MethodPost, "/v1/status?x=1"); got != 60*time.Second {
+		t.Fatalf("POST status: %v", got)
+	}
+	for _, p := range []string{"/v1/deploy", "/v1/preview", "/v1/rollback",
+		"/v1/canary", "/v1/restore", "/v1/prune", "/v1/apps",
+		"/v1/apps/acme/demo/source", "/v1/apps/acme/demo/env"} {
+		if got := relayTimeoutFor(http.MethodPost, p); got != relayLongMs {
+			t.Fatalf("%s: got %v, want %v", p, got, relayLongMs)
+		}
+	}
+}
+
+func TestStripeWebhookOrgNameResolvesToID(t *testing.T) {
+	store, h, _, _, org, _ := linkedFixture(t)
+	s := NewServer(store)
+	s.SetStripeSecret("whsec_test")
+	h = s.Handler()
+
+	// subscription_data metadata carrying only org_name (no org_id) must
+	// still land the subscription under org.ID — otherwise the billing
+	// gate never sees it.
+	ev := map[string]any{
+		"type": "customer.subscription.created",
+		"data": map[string]any{"object": map[string]any{
+			"id": "sub_123", "customer": "cus_1", "status": "active",
+			"metadata": map[string]string{"org_name": org.Name},
+		}},
+	}
+	body, _ := json.Marshal(ev)
+	ts := time.Now().Unix()
+	mac := hmac.New(sha256.New, []byte("whsec_test"))
+	mac.Write([]byte(strconv.FormatInt(ts, 10)))
+	mac.Write([]byte("."))
+	mac.Write(body)
+	sig := hex.EncodeToString(mac.Sum(nil))
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/stripe", bytes.NewReader(body))
+	req.Header.Set("Stripe-Signature", fmt.Sprintf("t=%d,v1=%s", ts, sig))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("webhook: %d %s", rec.Code, rec.Body)
+	}
+	sub := store.SubscriptionFor(org.ID)
+	if sub == nil || sub.StripeSubID != "sub_123" {
+		t.Fatalf("subscription not keyed by org ID: %+v", sub)
+	}
+	if store.SubscriptionBlocks(org.ID) {
+		t.Fatal("active subscription blocks deploys")
+	}
+}

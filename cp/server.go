@@ -21,7 +21,30 @@ const (
 	maxTunnelResponse = 12 << 20
 	defaultPollMs     = 25000
 	defaultRelayMs    = 60000
+	// relayLongMs covers routes whose daemon work is synchronous and
+	// slow — docker builds, source promotion, container restarts. The
+	// CP http.Server WriteTimeout must exceed it.
+	relayLongMs = 15 * time.Minute
 )
+
+// relayTimeoutFor picks the relay deadline by route: reads and quick
+// mutations keep the short window; deploys/uploads/app mutations under
+// /v1/apps run synchronously on the daemon (docker build included) and
+// legitimately exceed it. Query strings are stripped before matching.
+func relayTimeoutFor(method, daemonPath string) time.Duration {
+	if method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions {
+		return time.Duration(defaultRelayMs) * time.Millisecond
+	}
+	base := strings.SplitN(daemonPath, "?", 2)[0]
+	switch {
+	case base == "/v1/deploy", base == "/v1/preview", base == "/v1/rollback",
+		base == "/v1/canary", base == "/v1/canary/reconcile", base == "/v1/drill",
+		base == "/v1/restore", base == "/v1/prune", base == "/v1/apps",
+		strings.HasPrefix(base, "/v1/apps/"):
+		return relayLongMs
+	}
+	return time.Duration(defaultRelayMs) * time.Millisecond
+}
 
 // Server is the control-plane HTTP surface.
 type Server struct {
@@ -76,6 +99,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/links", s.handleCreateLink)
 	mux.HandleFunc("POST /v1/daemons/register", s.handleRegisterDaemon)
 	mux.HandleFunc("GET /v1/daemons", s.handleListDaemons)
+	mux.HandleFunc("DELETE /v1/daemons/{id}", s.handleDeleteDaemon)
 	mux.HandleFunc("GET /v1/tunnel/poll", s.handleTunnelPoll)
 	mux.HandleFunc("POST /v1/tunnel/respond", s.handleTunnelRespond)
 	// Relay: any CP client request forwarded to a linked daemon over the
@@ -141,10 +165,18 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
+	// Account creation is unauthenticated — throttle per-IP like daemon
+	// registration so the endpoint can't be used to flood the store.
+	ip := registerClientIP(r)
+	if s.registerLocked(ip) {
+		writeErr(w, http.StatusTooManyRequests, "too many requests")
+		return
+	}
+	s.registerFail(ip)
 	var req struct {
 		Email string `json:"email"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Email) == "" {
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxTaskBody)).Decode(&req); err != nil || strings.TrimSpace(req.Email) == "" {
 		writeErr(w, http.StatusBadRequest, "email required")
 		return
 	}
@@ -165,7 +197,7 @@ func (s *Server) handleCreateOrg(w http.ResponseWriter, r *http.Request) {
 		Name    string `json:"name"`
 		Compute string `json:"compute"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxTaskBody)).Decode(&req); err != nil || strings.TrimSpace(req.Name) == "" {
 		writeErr(w, http.StatusBadRequest, "name required")
 		return
 	}
@@ -187,7 +219,7 @@ func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		OrgID string `json:"org_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxTaskBody)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -213,7 +245,7 @@ func (s *Server) handleRegisterDaemon(w http.ResponseWriter, r *http.Request) {
 		Code  string `json:"code"`
 		Label string `json:"label"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxTaskBody)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "code required")
 		return
 	}
@@ -286,6 +318,41 @@ func (s *Server) handleListDaemons(w http.ResponseWriter, r *http.Request) {
 	}
 	s.store.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"daemons": out})
+}
+
+// handleDeleteDaemon removes a daemon registration — its credential,
+// relay secret, repo bindings, and queued tunnel work all stop working.
+// A daemon may delete itself with its tunnel credential (cloud unlink);
+// account holders may delete daemons in their orgs.
+func (s *Server) handleDeleteDaemon(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if d, err := s.daemonAuth(r); err == nil {
+		if d.ID != id {
+			writeErr(w, http.StatusForbidden, "cannot delete another daemon")
+			return
+		}
+		s.store.RemoveDaemon(id)
+		s.store.CancelWaiters(id)
+		writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+		return
+	}
+	acct := s.accountAuth(r)
+	if acct == nil {
+		writeErr(w, http.StatusUnauthorized, "account token required")
+		return
+	}
+	d := s.store.DaemonByID(id)
+	if d == nil {
+		writeErr(w, http.StatusNotFound, "daemon not found")
+		return
+	}
+	if s.store.OrgOwnedBy(acct.ID, d.OrgID) == nil {
+		writeErr(w, http.StatusForbidden, "daemon not owned by account")
+		return
+	}
+	s.store.RemoveDaemon(id)
+	s.store.CancelWaiters(id)
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
 // daemonAuth authenticates tunnel-side requests: Authorization: Bearer
@@ -406,7 +473,7 @@ func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(res.Status)
 		_, _ = w.Write(res.Body)
-	case <-time.After(time.Duration(defaultRelayMs) * time.Millisecond):
+	case <-time.After(relayTimeoutFor(r.Method, daemonPath)):
 		s.store.CancelTask(task.ID)
 		writeErr(w, http.StatusGatewayTimeout, ErrTaskTimeout.Error())
 	case <-r.Context().Done():
@@ -1298,7 +1365,7 @@ func (s *Server) relayOrgRequest(w http.ResponseWriter, r *http.Request,
 		}
 		w.WriteHeader(res.Status)
 		_, _ = w.Write(res.Body)
-	case <-time.After(time.Duration(defaultRelayMs) * time.Millisecond):
+	case <-time.After(relayTimeoutFor(method, daemonPath)):
 		s.store.CancelTask(task.ID)
 		writeErr(w, http.StatusGatewayTimeout, ErrTaskTimeout.Error())
 	case <-r.Context().Done():
@@ -1403,7 +1470,7 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(res.Status)
 		_, _ = w.Write(res.Body)
-	case <-time.After(time.Duration(defaultRelayMs) * time.Millisecond):
+	case <-time.After(relayTimeoutFor("POST", "/webhooks/github")):
 		s.store.CancelTask(task.ID)
 		writeErr(w, http.StatusGatewayTimeout, ErrTaskTimeout.Error())
 	case <-r.Context().Done():

@@ -52,7 +52,7 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		OrgID string `json:"org_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.OrgID == "" {
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxTaskBody)).Decode(&req); err != nil || req.OrgID == "" {
 		writeErr(w, http.StatusBadRequest, "org_id required")
 		return
 	}

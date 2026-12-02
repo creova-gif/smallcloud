@@ -83,14 +83,16 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "warning: non-loopback bind without TLS — account and tunnel credentials travel cleartext; set SMALLCLOUD_TLS_CERT/SMALLCLOUD_TLS_KEY or terminate TLS upstream")
 	}
 
-	// Tunnel polls hold a request open for the poll window (~25s) and
-	// relayed calls return quickly, so a generous write deadline is safe;
-	// read/header deadlines stop slowloris-style connection exhaustion.
+	// Tunnel polls hold a request open for the poll window (~25s); slow
+	// relays (deploys, source uploads) run synchronously on the daemon
+	// and legitimately hold a request for the 15min relay deadline, so
+	// the write deadline must exceed it with margin. Read/header
+	// deadlines still stop slowloris-style connection exhaustion.
 	httpSrv := &http.Server{
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      2 * time.Minute,
+		WriteTimeout:      20 * time.Minute,
 		IdleTimeout:       2 * time.Minute,
 	}
 	ln, err := net.Listen("tcp", addr)

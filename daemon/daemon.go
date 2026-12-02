@@ -164,29 +164,31 @@ func (d *Daemon) SetEgress(addr, token string) {
 }
 
 // containerEnv merges daemon-level egress wiring into the runtime env.
-// User-supplied keys win — setting any SMALLCLOUD_EGRESS_* var explicitly is
-// the per-app opt-out/override. Egress vars are injected at container start
-// only and never persisted into AppMeta.Env, keeping the workload token out
-// of state.json.
+// Injection is all-or-nothing: if the app sets ANY SMALLCLOUD_EGRESS_*
+// var, the daemon injects none — a partial override would pair a
+// user-chosen URL with the daemon's workload token and leak the
+// EdgeGate credential to an attacker host. Egress vars are injected at
+// container start only and never persisted into AppMeta.Env, keeping the
+// workload token out of state.json.
 func (d *Daemon) containerEnv(orgID, appName string, env map[string]string) map[string]string {
 	eg := d.egress.Load()
 	if eg == nil {
 		return env
 	}
+	for k := range env {
+		if strings.HasPrefix(k, "SMALLCLOUD_EGRESS_") {
+			return env
+		}
+	}
 	out := make(map[string]string, len(env)+5)
 	for k, v := range env {
 		out[k] = v
 	}
-	set := func(k, v string) {
-		if _, ok := out[k]; !ok {
-			out[k] = v
-		}
-	}
-	set("SMALLCLOUD_EGRESS_URL", eg.addr)
-	set("SMALLCLOUD_EGRESS_TOKEN", eg.token)
-	set("SMALLCLOUD_EGRESS_AUTH_HEADER", "X-EdgeGate-Token")
-	set("SMALLCLOUD_EGRESS_ORG", orgID)
-	set("SMALLCLOUD_EGRESS_WORKLOAD", appName)
+	out["SMALLCLOUD_EGRESS_URL"] = eg.addr
+	out["SMALLCLOUD_EGRESS_TOKEN"] = eg.token
+	out["SMALLCLOUD_EGRESS_AUTH_HEADER"] = "X-EdgeGate-Token"
+	out["SMALLCLOUD_EGRESS_ORG"] = orgID
+	out["SMALLCLOUD_EGRESS_WORKLOAD"] = appName
 	return out
 }
 

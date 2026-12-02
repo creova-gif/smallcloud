@@ -34,6 +34,14 @@ var (
 	ErrSourceTooLarge = errors.New("source bundle exceeds maximum size")
 	ErrSourceNotFound = errors.New("source ref not found")
 	ErrDomainConflict = errors.New("domain already claimed")
+	// ErrSourceUploadBudget rejects a chunk commit once the store-wide
+	// staged-upload ledger exceeds the global disk budget — the per-app
+	// session cap alone leaves total staged bytes unbounded across apps.
+	ErrSourceUploadBudget = errors.New("global staged-upload budget exceeded")
+	// ErrSourceNamespaceLimit rejects new app build roots once the
+	// store-wide app count is exhausted — promoted trees are GC'd per
+	// app but the app count itself was unbounded.
+	ErrSourceNamespaceLimit = errors.New("source namespace limit reached")
 )
 
 // SourceStore manages staged tar uploads and the content-addressed builds
@@ -44,6 +52,13 @@ type SourceStore struct {
 	// sessionsMu serializes chunk-session admission (count + create) so
 	// concurrent first PUTs can't race past maxChunkSessions.
 	sessionsMu sync.Mutex
+	// chunkBytesMu guards the global staged-upload ledger. The per-app
+	// session cap bounds one app, not total disk — chunk sessions across
+	// app names share one byte budget.
+	chunkBytesMu sync.Mutex
+	chunkBytes   map[string]int64
+	chunkTotal   int64
+	chunkBudget  int64
 }
 
 // NewSourceStore returns a store rooted at <root>; maxBytes<=0 uses the
@@ -52,7 +67,16 @@ func NewSourceStore(root string, maxBytes int64) *SourceStore {
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxUploadBytes
 	}
-	return &SourceStore{root: root, maxBytes: maxBytes}
+	// Global staged-upload budget: allows several max-size concurrent
+	// uploads while capping total chunk bytes at 4GiB across all apps.
+	// The floor keeps two max-size sessions possible even when
+	// SMALLCLOUD_MAX_UPLOAD_BYTES is raised above 2GiB.
+	budget := int64(4) << 30
+	if 2*maxBytes > budget {
+		budget = 2 * maxBytes
+	}
+	return &SourceStore{root: root, maxBytes: maxBytes,
+		chunkBytes: make(map[string]int64), chunkBudget: budget}
 }
 
 // SourceRef returns the canonical ref form for a hex digest.
@@ -85,6 +109,13 @@ func (s *SourceStore) StageUpload(orgID, appName, expectSHA string, r io.Reader)
 		return "", "", err
 	}
 	appRoot := filepath.Join(s.root, orgID, appName)
+	if _, err := os.Stat(appRoot); err != nil {
+		// New namespace — enforce the store-wide app cap before creating
+		// it. Existing apps always pass (updates/deploys to known apps).
+		if n := s.namespaceCount(); n >= maxSourceNamespaces {
+			return "", "", ErrSourceNamespaceLimit
+		}
+	}
 	if err := os.MkdirAll(appRoot, 0o755); err != nil {
 		return "", "", fmt.Errorf("create app build root: %w", err)
 	}
@@ -237,7 +268,35 @@ func (s *SourceStore) DeleteAppData(orgID, appName string) {
 		return
 	}
 	_ = os.RemoveAll(filepath.Join(s.root, orgID, appName))
-	_ = os.RemoveAll(filepath.Join(s.root, ".chunks", orgID, appName))
+	chunkRoot := filepath.Join(s.root, ".chunks", orgID, appName)
+	_ = os.RemoveAll(chunkRoot)
+	s.forgetChunkPrefix(chunkRoot)
+}
+
+// namespaceCount returns the number of org/app build roots — two-level
+// scan, dot-prefixed entries (.chunks, .staging-*) excluded. Uploads are
+// infrequent enough that the scan cost is irrelevant.
+func (s *SourceStore) namespaceCount() int {
+	orgs, err := os.ReadDir(s.root)
+	if err != nil {
+		return 0
+	}
+	total := 0
+	for _, org := range orgs {
+		if !org.IsDir() || strings.HasPrefix(org.Name(), ".") {
+			continue
+		}
+		apps, err := os.ReadDir(filepath.Join(s.root, org.Name()))
+		if err != nil {
+			continue
+		}
+		for _, app := range apps {
+			if app.IsDir() && !strings.HasPrefix(app.Name(), ".") {
+				total++
+			}
+		}
+	}
+	return total
 }
 
 // Resolve maps a source ref to a promoted build dir.
@@ -320,6 +379,11 @@ const (
 	// each can hold up to maxBytes, so unbounded sessions are a disk
 	// exhaustion vector for org-scoped tokens.
 	maxChunkSessions = 8
+	// maxSourceNamespaces bounds total org/app build roots — promoted
+	// trees are retained per app (sourceKeepGenerations × maxBytes), so
+	// an unbounded app count is a disk exhaustion vector even though
+	// each app's footprint is capped.
+	maxSourceNamespaces = 1024
 )
 
 func validUploadID(id string) bool {
@@ -342,6 +406,40 @@ func (s *SourceStore) chunkDir(orgID, appName, uploadID string) (string, error) 
 		return "", fmt.Errorf("%w: bad upload id %q", ErrSourceInvalid, uploadID)
 	}
 	return filepath.Join(s.root, ".chunks", orgID, appName, uploadID), nil
+}
+
+// accountChunkBytes applies a signed delta to a session's staged-byte
+// ledger entry — chunk rewrites at the same index adjust rather than
+// double-count.
+func (s *SourceStore) accountChunkBytes(dir string, delta int64) {
+	s.chunkBytesMu.Lock()
+	defer s.chunkBytesMu.Unlock()
+	s.chunkBytes[dir] += delta
+	s.chunkTotal += delta
+}
+
+// forgetChunkDir releases a session's staged-byte accounting.
+func (s *SourceStore) forgetChunkDir(dir string) {
+	s.chunkBytesMu.Lock()
+	defer s.chunkBytesMu.Unlock()
+	if n, ok := s.chunkBytes[dir]; ok {
+		s.chunkTotal -= n
+		delete(s.chunkBytes, dir)
+	}
+}
+
+// forgetChunkPrefix releases accounting for every session under a dir —
+// app deletion removes the whole .chunks/<org>/<app> subtree. The
+// trailing separator keeps "app" from matching "app2".
+func (s *SourceStore) forgetChunkPrefix(prefix string) {
+	s.chunkBytesMu.Lock()
+	defer s.chunkBytesMu.Unlock()
+	for dir, n := range s.chunkBytes {
+		if strings.HasPrefix(dir, prefix+string(filepath.Separator)) {
+			s.chunkTotal -= n
+			delete(s.chunkBytes, dir)
+		}
+	}
 }
 
 // PutChunk stores one chunk of an in-flight upload. index must fit the
@@ -391,11 +489,31 @@ func (s *SourceStore) PutChunk(orgID, appName, uploadID string, index int, r io.
 		os.Remove(tmp)
 		return fmt.Errorf("%w: chunk exceeds %d bytes", ErrSourceInvalid, maxChunkBytes)
 	}
-	if err := os.Rename(tmp, filepath.Join(dir, fmt.Sprintf("chunk-%08d", index))); err != nil {
+	dest := filepath.Join(dir, fmt.Sprintf("chunk-%08d", index))
+	var prev int64
+	if info, err := os.Stat(dest); err == nil {
+		prev = info.Size()
+	}
+	if err := os.Rename(tmp, dest); err != nil {
 		os.Remove(tmp)
 		return fmt.Errorf("commit chunk: %w", err)
 	}
+	s.accountChunkBytes(dir, n-prev)
+	if s.chunkBudgetExceeded() {
+		// Global staged-upload budget exceeded — drop this session;
+		// the client retries once other uploads drain.
+		os.RemoveAll(dir)
+		s.forgetChunkDir(dir)
+		return ErrSourceUploadBudget
+	}
 	return s.checkChunkTotal(dir)
+}
+
+// chunkBudgetExceeded reports whether staged bytes exceed the global cap.
+func (s *SourceStore) chunkBudgetExceeded() bool {
+	s.chunkBytesMu.Lock()
+	defer s.chunkBytesMu.Unlock()
+	return s.chunkTotal > s.chunkBudget
 }
 
 // sweepChunkSessions drops session dirs idle past chunkSessionTTL and
@@ -419,6 +537,7 @@ func (s *SourceStore) sweepChunkSessions(orgID, appName, currentDir string) erro
 		full := filepath.Join(parent, e.Name())
 		if info.ModTime().Before(cutoff) {
 			_ = os.RemoveAll(full)
+			s.forgetChunkDir(full)
 			continue
 		}
 		if full != currentDir {
@@ -489,6 +608,7 @@ func (s *SourceStore) checkChunkTotal(dir string) error {
 	}
 	if total > s.maxBytes {
 		os.RemoveAll(dir)
+		s.forgetChunkDir(dir)
 		return ErrSourceTooLarge
 	}
 	return nil
@@ -517,6 +637,7 @@ func (s *SourceStore) CompleteUpload(orgID, appName, uploadID, expectSHA string)
 		return "", "", fmt.Errorf("%w: no chunks for upload %q", ErrSourceNotFound, uploadID)
 	}
 	sort.Strings(names)
+	defer s.forgetChunkDir(dir)
 	return s.StageUpload(orgID, appName, expectSHA, &chunkReader{dir: dir, names: names})
 }
 
@@ -524,6 +645,7 @@ func (s *SourceStore) CompleteUpload(orgID, appName, uploadID, expectSHA string)
 func (s *SourceStore) AbortUpload(orgID, appName, uploadID string) {
 	if dir, err := s.chunkDir(orgID, appName, uploadID); err == nil {
 		os.RemoveAll(dir)
+		s.forgetChunkDir(dir)
 	}
 }
 

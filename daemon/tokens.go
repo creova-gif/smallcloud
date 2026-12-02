@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -25,6 +26,10 @@ type TokenRecord struct {
 	SecretSHA256 string `json:"secret_sha256"`
 	CreatedAt    string `json:"created_at"`
 	Revoked      bool   `json:"revoked,omitempty"`
+	// Relay marks CP-installed relay credentials (cloud link). They are
+	// excluded from the open-mode check — a linked daemon with no user
+	// tokens must stay operable — and revoked on unlink/relink.
+	Relay bool `json:"relay,omitempty"`
 }
 
 // TokenScope is the enforcement view attached to the request context.
@@ -151,47 +156,77 @@ func (d *Daemon) LookupToken(secret string) (*TokenScope, error) {
 
 // --- scope enforcement -----------------------------------------------
 
-// extractTargetOrgApp derives the request's target org/app from path
-// values, query params, then a buffered JSON body peek. The body is
-// restored — handlers re-read it normally.
-func extractTargetOrgApp(r *http.Request) (orgID, appName string) {
-	orgID = r.PathValue("org")
-	appName = r.PathValue("app")
-	if orgID != "" {
-		return
+// hasUserTokens reports whether any live, non-relay scoped token exists.
+// Relay credentials arrive via cloud link, not user action, so they must
+// not flip a tokenless daemon into auth-required mode — the operator
+// would hold no credential to present and be locked out.
+func (d *Daemon) hasUserTokens() bool {
+	d.tokensMu.RLock()
+	defer d.tokensMu.RUnlock()
+	for _, t := range d.tokens {
+		if !t.Relay && !t.Revoked {
+			return true
+		}
 	}
-	// Path-scoped routes (/v1/apps/{org}/{app}/...): PathValue is empty
-	// when this runs in middleware outside mux dispatch — parse
-	// positionally. Org names are slugs, so the segments are safe.
+	return false
+}
+
+// targetCandidates collects every org/app pair a request could act on.
+// Handlers disagree about which source is authoritative — mux path
+// values, query params ("app" vs "app_name"), or JSON body fields
+// (top-level org_id/app_name vs config.app.*) — so scoped authorization
+// gathers all of them and requires the scope to cover every candidate;
+// any disagreement fails closed.
+func targetCandidates(r *http.Request) (orgs, apps []string) {
+	add := func(org, app string) {
+		if org != "" {
+			orgs = append(orgs, org)
+		}
+		if app != "" {
+			apps = append(apps, app)
+		}
+	}
+	// Path-scoped routes (/v1/apps/{org}/{app}/...): PathValue is
+	// authoritative — handlers read it and nothing else can disagree.
+	// (Empty under middleware outside mux dispatch → parse positionally;
+	// org names are slugs, so the segments are safe.)
+	if orgID := r.PathValue("org"); orgID != "" {
+		return []string{orgID}, []string{r.PathValue("app")}
+	}
 	if segs := strings.Split(strings.Trim(r.URL.Path, "/"), "/"); len(segs) >= 4 && segs[0] == "v1" && segs[1] == "apps" {
-		orgID, appName = segs[2], segs[3]
-		return
+		return []string{segs[2]}, []string{segs[3]}
 	}
 	q := r.URL.Query()
-	orgID = q.Get("org_id")
-	appName = q.Get("app_name")
-	if appName == "" {
-		// Several org routes name the app "app" (logs, events, delete).
-		appName = q.Get("app")
+	if orgID := q.Get("org_id"); orgID != "" {
+		orgs = append(orgs, orgID)
 	}
-	if orgID != "" {
-		return
+	// Handlers grew two spellings for the app param; both are candidates.
+	for _, key := range []string{"app_name", "app"} {
+		if appName := q.Get(key); appName != "" {
+			apps = append(apps, appName)
+		}
 	}
-	if r.Body == nil || r.Method == http.MethodGet || r.Method == http.MethodDelete {
-		return
+	if r.Body == nil || r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodDelete {
+		return orgs, apps
+	}
+	if r.ContentLength > maxRequestBodyBytes {
+		// decodeJSONBody rejects this anyway — skip the peek instead of
+		// buffering a body no handler will accept.
+		return orgs, apps
 	}
 	ct := r.Header.Get("Content-Type")
 	if !strings.Contains(ct, "json") {
-		return
+		return orgs, apps
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBodyBytes))
 	if err != nil || len(body) == 0 {
-		return
+		return orgs, apps
 	}
 	r.Body = io.NopCloser(strings.NewReader(string(body)))
 	var peek struct {
 		OrgID   string `json:"org_id"`
 		AppName string `json:"app_name"`
+		App     string `json:"app"`
 		Config  struct {
 			App struct {
 				OrgID string `json:"org_id"`
@@ -200,19 +235,31 @@ func extractTargetOrgApp(r *http.Request) (orgID, appName string) {
 		} `json:"config"`
 	}
 	if err := json.Unmarshal(body, &peek); err == nil {
-		orgID, appName = peek.OrgID, peek.AppName
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/deploy" && peek.Config.App.OrgID != "" {
-			// deployRequest has no top-level org fields — it ignores
-			// org_id/app_name and deploys into config.app.*. Authorize
-			// against the real target or a scoped token could deploy
-			// into a foreign tenant by padding the ignored fields.
-			orgID, appName = peek.Config.App.OrgID, peek.Config.App.Name
-		} else if orgID == "" {
-			// /v1/deploy nests identity under config.app.
-			orgID, appName = peek.Config.App.OrgID, peek.Config.App.Name
+		// deployRequest ignores top-level org fields and deploys into
+		// config.app.*; preview/bindings/meter/rollback read the
+		// top-level pair. Collecting every identity the body carries —
+		// including ones a given handler ignores — is what stops a
+		// scoped token from authorizing as one tenant and mutating
+		// another through padding.
+		add(peek.OrgID, peek.AppName)
+		if peek.App != "" {
+			apps = append(apps, peek.App)
 		}
+		add(peek.Config.App.OrgID, peek.Config.App.Name)
 	}
-	return
+	return orgs, apps
+}
+
+// queryAppParam resolves the app slug from either query spelling —
+// "app_name" is canonical, "app" the alias several handlers grew
+// independently. Scope extraction treats both as candidates, so a
+// request naming two different apps already fails closed for
+// app-scoped tokens; for everyone else the canonical spelling wins.
+func queryAppParam(q url.Values) string {
+	if v := q.Get("app_name"); v != "" {
+		return v
+	}
+	return q.Get("app")
 }
 
 // scopedOrgRoutes is the allowlist of org-level routes a scoped (non-admin)
@@ -243,18 +290,27 @@ func authorize(r *http.Request, scope *TokenScope) bool {
 	if scope == nil || scope.Admin {
 		return true
 	}
-	orgID, appName := extractTargetOrgApp(r)
-	if orgID == "" {
+	orgs, apps := targetCandidates(r)
+	if len(orgs) == 0 {
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/apps" {
 			return true // response filtered by handleListApps
 		}
 		return r.URL.Path == "/v1/tokens"
 	}
-	if scope.OrgID != orgID {
-		return false
+	for _, orgID := range orgs {
+		if orgID != scope.OrgID {
+			return false
+		}
 	}
-	if scope.AppName != "" && appName != scope.AppName {
-		return false
+	if scope.AppName != "" {
+		if len(apps) == 0 {
+			return false
+		}
+		for _, appName := range apps {
+			if appName != scope.AppName {
+				return false
+			}
+		}
 	}
 	// Path-scoped app routes already proved org+app above.
 	if strings.HasPrefix(r.URL.Path, "/v1/apps/") {
