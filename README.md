@@ -4,13 +4,18 @@
 [![Go 1.26](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-SmallCloud deploys single-node and edge-routed web applications from a repository to HTTPS in under 30 seconds. It enforces Linux cgroups v2 limits, replicates SQLite with Litestream, swaps Blue/Green and canary routes through Caddy, and stops traffic when an application reaches `max_monthly_usd`.
+SmallCloud deploys single-node and edge-routed web applications from a repository to HTTPS. It enforces Linux cgroups v2 limits, replicates SQLite with Litestream, swaps Blue/Green and canary routes through Caddy, and stops traffic when an application reaches `max_monthly_usd`.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     CLI["smallcloud CLI"] -->|HTTP / Local State| Daemon["Control Plane Daemon (smallcloud serve)"]
+    CLI -->|--cloud / account token| CP["Hosted Control Plane (smallcloud-cp)"]
+    CP <-->|long-poll tunnel / scoped relay| Daemon
+    Agents["Agent clients"] -->|stdio| MCP["smallcloud mcp"]
+    MCP -->|DaemonClient → /v1| Daemon
+    Agents -->|POST /mcp| Daemon
     Daemon --> Runtime["Docker / OCI Runtime & cgroups v2"]
     Daemon --> Caddy["Caddy Reverse Proxy (Blue/Green & Canary)"]
     Daemon --> Litestream["Litestream SQLite WAL Replication"]
@@ -20,7 +25,7 @@ flowchart LR
 
 ## Key Features
 
-- **Zero-Downtime Blue/Green & Canary Swaps**: Atomic Caddy upstream switching, weighted canary traffic splitting (`X%` Blue / `Y%` Green), automated canary rollback, and instant `rollback` to previous releases.
+- **Blue/Green & Canary Swaps**: Atomic Caddy upstream switching, weighted canary traffic splitting (`X%` Blue / `Y%` Green), automated canary rollback, and instant `rollback` to previous releases.
 - **Hard Monthly Budget Caps & Org Quotas**: Synchronous spend circuit breaker (`ErrBudgetExceeded` / HTTP `402` with `Retry-After`), per-app `max_monthly_usd` limits, automated monthly billing-cycle rollovers, and org-level aggregate quotas.
 - **Streaming SQLite WAL Replication & Snapshot Pruning**: Bounded-buffer `io.Copy` + `io.TeeReader` WAL streaming with SHA-256 verification, atomic `os.Rename` restores, and automated retention-based snapshot pruning.
 - **Durable Control-Plane State**: Atomic `state.json` persistence with `.bak` fallback recovery and `.sha256` checksum verification across daemon restarts.
@@ -192,7 +197,7 @@ CP env vars: `SMALLCLOUD_CP_ADDR` (listen), `SMALLCLOUD_CP_STATE` (state file pa
 | Variable | Description |
 | :--- | :--- |
 | `SMALLCLOUD_DAEMON_URL` | Base URL of a running `smallcloud serve` daemon (e.g., `http://127.0.0.1:7420`) so CLI commands talk to the daemon over HTTP instead of local state files. |
-| `SMALLCLOUD_API_TOKEN` | Require auth on all HTTP endpoints (`/healthz`, `/readyz`, and the HMAC-verified `/webhooks/github` stay open). Accepts `Authorization: Bearer <token>` or HTTP Basic auth with the token as the password — the browser prompt covers the Web UI, and Prometheus can scrape `/metrics` via `basic_auth`. The CLI attaches the token when `SMALLCLOUD_DAEMON_URL` is set. |
+| `SMALLCLOUD_API_TOKEN` | Require auth on all HTTP endpoints when set (`/healthz`, `/readyz`, the HMAC-verified `/webhooks/github`, and the share-token `/v1/gate/*` forward-auth check stay open). `smallcloud serve` generates a token for loopback binds when unset and refuses non-loopback binds without one. Accepts `Authorization: Bearer <token>` or HTTP Basic auth with the token as the password — the browser prompt covers the Web UI, and Prometheus can scrape `/metrics` via `basic_auth`. The CLI attaches the token when `SMALLCLOUD_DAEMON_URL` is set. |
 | `SMALLCLOUD_CADDY_ADMIN_URL` | Caddy Admin API URL used when syncing live Blue/Green routes. |
 | `SMALLCLOUD_RUNTIME` | Container runtime for `smallcloud serve` (`docker` enables real containers; unset deploys to the noop runtime — routes register but nothing runs). |
 | `SMALLCLOUD_WEBHOOK_URL` | Target HTTP endpoint for signed budget/alert webhook deliveries. |

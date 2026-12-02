@@ -29,3 +29,7 @@ Two credential forms are accepted:
 - Deployments that scrape `/metrics` must add `basic_auth` or `bearer_token` to the scrape config.
 - New routes are auth-gated by default; anything meant to be public must be explicitly added to `isPublicRoute`.
 - Basic credentials traverse the wire on every request — TLS termination in front of the daemon remains mandatory for non-loopback traffic (unchanged requirement).
+
+## Update — share-token gate
+
+Private apps later added `/v1/gate/{org}/{app}` to the public allowlist: it is the Caddy `forward_auth` target and performs its own end-user `sc_share_*` check, so it must be reachable without daemon API credentials. `smallcloud serve` also generates a loopback API token when `SMALLCLOUD_API_TOKEN` is unset and refuses non-loopback binds without one.

@@ -123,7 +123,7 @@ curl -fsS http://127.0.0.1:7420/healthz
 curl -fsS http://127.0.0.1:7420/readyz
 ```
 
-When `SMALLCLOUD_API_TOKEN` is set, every route except `/healthz`, `/readyz`, and `/webhooks/github` requires credentials. Open the operator UI in a browser and enter any username with the API token as the password when prompted, or pass a Bearer header:
+When `SMALLCLOUD_API_TOKEN` is set, every route except `/healthz`, `/readyz`, the HMAC-verified `/webhooks/github`, and the share-token `/v1/gate/*` forward-auth check requires credentials. If the variable is unset, `smallcloud serve` generates a token for loopback binds (printed once to stderr) and refuses non-loopback binds without one. Open the operator UI in a browser and enter any username with the API token as the password when prompted, or pass a Bearer header:
 
 ```bash
 curl -fsS -H "Authorization: Bearer $SMALLCLOUD_API_TOKEN" http://127.0.0.1:7420/metrics
