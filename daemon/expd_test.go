@@ -220,3 +220,55 @@ func TestPreviewSlugCollisionRejected(t *testing.T) {
 		t.Fatal("victim app was marked as a preview")
 	}
 }
+
+func TestManagedCredsForExactMatchOnly(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	d.cloudLink = &CloudLink{ManagedBucket: &ManagedBucketCreds{
+		Bucket: "sc-managed", OrgName: "acme", AccessKey: "ak", SecretKey: "sk",
+	}}
+	if a, s := d.managedCredsFor("acme", "demo", "s3://sc-managed/acme/demo"); a != "ak" || s != "sk" {
+		t.Fatal("exact managed URL should receive creds")
+	}
+	for _, u := range []string{
+		"s3://sc-managed/other-org/other-app",
+		"s3://sc-managed/acme/demo/extra",
+		"s3://other-bucket/acme/demo",
+		"",
+	} {
+		if a, s := d.managedCredsFor("acme", "demo", u); a != "" || s != "" {
+			t.Fatalf("replica %q must not receive managed creds", u)
+		}
+	}
+}
+
+func TestDeleteAppRollsUpPreviewSpend(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	deployParent(t, d)
+	res, err := d.DeployPreview(PreviewRequest{
+		OrgID: "org-alpha", AppName: "micro-crm", PreviewID: "abc123",
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("DeployPreview: %v", err)
+	}
+	if _, err := d.RecordSpend("org-alpha", "micro-crm", 1.00); err != nil {
+		t.Fatalf("parent spend: %v", err)
+	}
+	if _, err := d.RecordSpend("org-alpha", res.Slug, 0.30); err != nil {
+		t.Fatalf("preview spend: %v", err)
+	}
+	// Generic delete path — not DeletePreview — must still roll the
+	// preview's spend up to the parent before dropping the linkage.
+	if err := d.DeleteApp("org-alpha", res.Slug); err != nil {
+		t.Fatalf("DeleteApp: %v", err)
+	}
+	pst, ok := d.budget.State("org-alpha", "micro-crm")
+	if !ok {
+		t.Fatal("parent budget state missing")
+	}
+	if pst.CurrentUSD < 1.29 || pst.CurrentUSD > 1.31 {
+		t.Fatalf("parent spend should include rolled-up preview spend, got %v", pst.CurrentUSD)
+	}
+	if _, ok := d.budget.State("org-alpha", res.Slug); ok {
+		t.Fatal("preview budget state should be deleted after rollup")
+	}
+}

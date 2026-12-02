@@ -18,6 +18,7 @@ import (
 type fakeBackend struct {
 	deployRes *daemon.DeploymentResult
 	deployErr error
+	deployCfg *config.Config
 	status    daemon.AppStatus
 	statusErr error
 	apps      []daemon.AppStatus
@@ -28,8 +29,9 @@ type fakeBackend struct {
 	calls     []string
 }
 
-func (f *fakeBackend) DeployWithSource(_ context.Context, _ *config.Config, releaseID, sourceRef string) (*daemon.DeploymentResult, error) {
+func (f *fakeBackend) DeployWithSource(_ context.Context, cfg *config.Config, releaseID, sourceRef string) (*daemon.DeploymentResult, error) {
 	f.calls = append(f.calls, "deploy")
+	f.deployCfg = cfg
 	return f.deployRes, f.deployErr
 }
 func (f *fakeBackend) Status(_ context.Context, orgID, appName string) (daemon.AppStatus, error) {
@@ -172,6 +174,29 @@ func TestMCPStatusToolEndToEnd(t *testing.T) {
 	}
 	if len(b.calls) != 1 || b.calls[0] != "status" {
 		t.Fatalf("backend calls: %v", b.calls)
+	}
+}
+
+func TestMCPDeployToolAppliesDefaults(t *testing.T) {
+	b := &fakeBackend{deployRes: &daemon.DeploymentResult{ReleaseID: "v1"}}
+	sess := connect(t, b)
+	res := callTool(t, sess, "deploy", map[string]any{
+		"org_id": "acme", "app_name": "web", "domain": "web.acme.example", "port": 8080,
+	})
+	if res.IsError {
+		t.Fatalf("deploy tool errored: %+v", res.Content)
+	}
+	cfg := b.deployCfg
+	if cfg == nil {
+		t.Fatal("backend never received a config")
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("minimal deploy produced invalid config: %v", err)
+	}
+	if cfg.Resources.CPUMillicores != 500 || cfg.Resources.MemoryMB != 256 ||
+		cfg.Budget.MaxMonthlyUSD != 5.00 || cfg.App.Runtime != "auto" ||
+		cfg.App.Healthcheck != "/healthz" {
+		t.Fatalf("defaults not applied: %+v", cfg)
 	}
 }
 

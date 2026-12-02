@@ -287,9 +287,7 @@ func (d *Daemon) startReplica(cfg *config.Config) {
 		replicaURL = meta.ReplicaURL
 	}
 	var access, secret string
-	if strings.HasPrefix(replicaURL, "s3://sc-managed/") {
-		access, secret = d.managedReplicaCreds()
-	}
+	access, secret = d.managedCredsFor(cfg.App.OrgID, cfg.App.Name, replicaURL)
 	st := r.Start(key, ReplicaSpec{
 		DBPath:     dbPath,
 		ReplicaURL: replicaURL,
@@ -333,10 +331,7 @@ func (d *Daemon) ReconcileReplicas() {
 				AppName: m.AppName, Detail: "sqlite path rejected: " + err.Error()})
 			continue
 		}
-		var access, secret string
-		if strings.HasPrefix(m.ReplicaURL, "s3://sc-managed/") {
-			access, secret = d.managedReplicaCreds()
-		}
+		access, secret := d.managedCredsFor(m.OrgID, m.AppName, m.ReplicaURL)
 		r.Start(tenantKey(m.OrgID, m.AppName), ReplicaSpec{
 			DBPath:     dbPath,
 			ReplicaURL: m.ReplicaURL,
@@ -1609,7 +1604,7 @@ func (d *Daemon) DeleteApp(orgID, appName string) error {
 	key := tenantKey(orgID, appName)
 	route, hasRoute := d.router.GetRoute(orgID, appName)
 	d.metaMu.RLock()
-	_, hasMeta := d.appMeta[key]
+	meta, hasMeta := d.appMeta[key]
 	d.metaMu.RUnlock()
 
 	if !hasRoute && !hasMeta {
@@ -1632,6 +1627,14 @@ func (d *Daemon) DeleteApp(orgID, appName string) error {
 	delete(d.appMeta, key)
 	delete(d.snapshots, key)
 	d.metaMu.Unlock()
+
+	// A preview deleted through the generic path must still roll its
+	// accrued spend up to the parent — aggregateSpend counts previews via
+	// live appMeta, so dropping the linkage first would launder the spend
+	// out of the parent's cap enforcement.
+	if hasMeta && meta.Preview != nil {
+		d.rollupPreviewSpend(orgID, appName, meta.Preview.ParentApp)
+	}
 
 	_ = os.RemoveAll(filepath.Join(d.cgroups.rootDir, "smallcloud", orgID, appName))
 	if sources := d.Sources(); sources != nil {

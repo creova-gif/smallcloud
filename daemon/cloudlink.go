@@ -468,6 +468,17 @@ func (d *Daemon) managedReplicaURL(orgID, appName string) string {
 	return fmt.Sprintf("s3://%s/%s/%s", link.ManagedBucket.Bucket, org, appName)
 }
 
+// managedCredsFor returns the managed-bucket credential pair only when
+// replicaURL is exactly this app's managed destination. The sc-managed
+// bucket is shared across orgs, so a prefix match would hand this org's
+// credentials to a foreign <org>/<app> path chosen by the tenant.
+func (d *Daemon) managedCredsFor(orgID, appName, replicaURL string) (access, secret string) {
+	if replicaURL == "" || replicaURL != d.managedReplicaURL(orgID, appName) {
+		return "", ""
+	}
+	return d.managedReplicaCreds()
+}
+
 // managedReplicaCreds returns the managed-bucket credential pair for the
 // replica's yml, or empty strings.
 func (d *Daemon) managedReplicaCreds() (access, secret string) {

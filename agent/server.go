@@ -243,6 +243,34 @@ func NewServer(b Backend) *mcp.Server {
 			cfg.Resources.MemoryMB = in.MemoryMB
 			cfg.Budget.MaxMonthlyUSD = in.MaxMonthlyUSD
 			cfg.Env = in.Env
+			// DeployInput omits several config fields and zero-values the
+			// rest — apply the same defaults config.Parse uses so a minimal
+			// call produces a valid config instead of failing Validate().
+			if cfg.App.Healthcheck == "" {
+				cfg.App.Healthcheck = "/healthz"
+			}
+			if cfg.App.Runtime == "" {
+				cfg.App.Runtime = "auto"
+			}
+			if cfg.Resources.CPUMillicores == 0 {
+				cfg.Resources.CPUMillicores = 500
+			}
+			if cfg.Resources.MemoryMB == 0 {
+				cfg.Resources.MemoryMB = 256
+			}
+			if cfg.Budget.MaxMonthlyUSD == 0 {
+				cfg.Budget.MaxMonthlyUSD = 5.00
+			}
+			if cfg.Budget.AlertAtPct == 0 {
+				cfg.Budget.AlertAtPct = 80.0
+			}
+			cfg.Budget.HardStop = true
+			if cfg.Storage.SQLitePath == "" {
+				cfg.Storage.SQLitePath = "/data/app.db"
+			}
+			if cfg.Storage.SyncMs == 0 {
+				cfg.Storage.SyncMs = 1000
+			}
 			res, err := b.DeployWithSource(ctx, cfg, in.ReleaseID, in.SourceRef)
 			if err != nil {
 				return nil, nil, toolErr(err)

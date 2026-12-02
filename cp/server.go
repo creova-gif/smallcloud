@@ -1489,6 +1489,22 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 
 // handleTunnelEvents ingests daemon→CP events (binding reports drive the
 // webhook relay's repo index).
+// validMeteringKey bounds daemon-supplied metering keys (app/month):
+// non-empty, <=128 bytes, slug-safe charset — they become ledger keys
+// persisted on every mutation.
+func validMeteringKey(s string) bool {
+	if s == "" || len(s) > 128 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+			r == '-' || r == '_' || r == '.') {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) handleTunnelEvents(w http.ResponseWriter, r *http.Request) {
 	d, err := s.daemonAuth(r)
 	if err != nil {
@@ -1515,12 +1531,20 @@ func (s *Server) handleTunnelEvents(w http.ResponseWriter, r *http.Request) {
 	case "bindings_snapshot":
 		s.store.ReplaceBindingsFor(d.ID, ev.Repos)
 	case "metering":
+		// app/month are daemon-controlled strings — bound them before they
+		// become metering keys, or a registered daemon grows the ledger
+		// (and every persistLocked rewrite) without limit.
+		app, month := ev.Extra["app"], ev.Extra["month"]
+		if !validMeteringKey(app) || (month != "" && !validMeteringKey(month)) {
+			writeErr(w, http.StatusBadRequest, "invalid metering app/month")
+			return
+		}
 		// Cumulative reports upsert (self-healing on drops); a legacy
 		// delta-only report still appends.
 		if total, err := strconv.ParseFloat(ev.Extra["total_usd"], 64); err == nil && total > 0 {
-			s.store.SetMeteredTotal(d.OrgID, ev.Extra["app"], ev.Extra["month"], total)
+			s.store.SetMeteredTotal(d.OrgID, app, month, total)
 		} else if usd, _ := strconv.ParseFloat(ev.Extra["delta_usd"], 64); usd > 0 {
-			s.store.RecordMetering(d.OrgID, ev.Extra["app"], ev.Extra["month"], usd)
+			s.store.RecordMetering(d.OrgID, app, month, usd)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})

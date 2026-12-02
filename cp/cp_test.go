@@ -2290,3 +2290,23 @@ func TestRelayHostedGate(t *testing.T) {
 		t.Fatalf("expected 501 hosted gate, got %d: %s", rec.Code, rec.Body)
 	}
 }
+
+func TestMeteringRejectsOversizedKeys(t *testing.T) {
+	_, h, _, _, _, reg := linkedFixture(t)
+	auth := "Bearer " + reg.Daemon.ID + ":" + reg.Secret
+
+	for _, extra := range []map[string]string{
+		{"app": strings.Repeat("a", 200), "delta_usd": "0.5", "month": "2026-11"},
+		{"app": "demo", "delta_usd": "0.5", "month": strings.Repeat("m", 200)},
+		{"app": "bad app!", "delta_usd": "0.5", "month": "2026-11"},
+	} {
+		body, _ := json.Marshal(map[string]any{"kind": "metering", "extra": extra})
+		req := httptest.NewRequest(http.MethodPost, "/v1/tunnel/events", bytes.NewReader(body))
+		req.Header.Set("Authorization", auth)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %+v, got %d", extra, rec.Code)
+		}
+	}
+}

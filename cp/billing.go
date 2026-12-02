@@ -158,6 +158,9 @@ func (s *Store) SetMeteredTotal(orgID, appName, month string, totalUSD float64) 
 		OrgID: orgID, AppName: appName, Month: month,
 		DeltaUSD: totalUSD, At: time.Now().UTC().Format(time.RFC3339),
 	})
+	if len(s.metering) > maxMeteringRows {
+		s.metering = s.metering[len(s.metering)-maxMeteringRows:]
+	}
 	s.persistLocked()
 }
 
