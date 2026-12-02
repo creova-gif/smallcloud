@@ -14,7 +14,7 @@
 ## Surfaces
 | Surface | Tooling | Notes |
 |---|---|---|
-| CLI `sc` | Go | Primary power path |
+| CLI `smallcloud` | Go | Primary power path |
 | Console | Web UI | The designed experience (this workspace) |
 | Daemon API | `/v1/*` REST | Everything the UI does, it does |
 

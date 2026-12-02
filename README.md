@@ -1,7 +1,7 @@
 # SmallCloud
 
 [![CI](https://github.com/creova-gif/smallcloud/actions/workflows/ci.yml/badge.svg)](https://github.com/creova-gif/smallcloud/actions/workflows/ci.yml)
-[![Go 1.25](https://img.shields.io/badge/Go-1.25-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Go 1.26](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 SmallCloud deploys single-node and edge-routed web applications from a repository to HTTPS in under 30 seconds. It enforces Linux cgroups v2 limits, replicates SQLite with Litestream, swaps Blue/Green and canary routes through Caddy, and stops traffic when an application reaches `max_monthly_usd`.
@@ -25,6 +25,7 @@ flowchart LR
 - **Streaming SQLite WAL Replication & Snapshot Pruning**: Bounded-buffer `io.Copy` + `io.TeeReader` WAL streaming with SHA-256 verification, atomic `os.Rename` restores, and automated retention-based snapshot pruning.
 - **Durable Control-Plane State**: Atomic `state.json` persistence with `.bak` fallback recovery and `.sha256` checksum verification across daemon restarts.
 - **Multi-Runtime Starter Templates**: Production-ready templates for FastAPI (`templates/fastapi-sqlite/`), Node.js 22 ESM (`templates/node-sqlite/`), and Go (`templates/go-sqlite/`).
+- **Zero-Config Deploys**: With `app.runtime = "auto"` (the default) or an explicit `go`/`node`/`python`, the daemon detects the source tree's runtime and generates a `Dockerfile` when the tree has none; an existing `Dockerfile` always wins.
 - **Operator Web UI & Prometheus `/metrics`**: Embedded single-binary dashboard at `/` and `/ui` for inspecting app health, budget burn, and recent deployments, plus Prometheus metrics and `/healthz`.
 - **HMAC Webhooks & GitOps**: HMAC-SHA256 signed budget/alert webhook deliveries (`X-SmallCloud-Signature-256`) and GitHub push webhook verification for GitOps deployments.
 
@@ -32,7 +33,7 @@ flowchart LR
 
 Prebuilt release binaries for `linux` and `darwin` (`amd64` and `arm64`) with SHA-256 `checksums.txt` are published on GitHub Releases for `v*` tags.
 
-Install with Go 1.25+:
+Install with Go 1.26+:
 
 ```bash
 go install github.com/creova-gif/smallcloud/cli/cmd/smallcloud@latest
@@ -164,7 +165,7 @@ LOG_LEVEL = "info"
 
 ### Sections
 
-- **`[app]`**: `name`, `org_id`, `domain`, `port` (default `8000`), `healthcheck` (default `/healthz`), `runtime` (default `dockerfile`).
+- **`[app]`**: `name`, `org_id`, `domain`, `port` (default `8000`), `healthcheck` (default `/healthz`), `runtime` (default `auto`; one of `auto`, `dockerfile`, `go`, `node`, `python`).
 - **`[resources]`**: `cpu_millicores` (default `500`), `memory_mb` (default `256`).
 - **`[budget]`**: `max_monthly_usd`, `alert_at_pct` (default `80.0`), `hard_stop` (default `true`).
 - **`[storage]`**: `sqlite_path` (default `/data/app.db`), `replica_url`, `sync_ms` (default `1000`).
@@ -184,7 +185,7 @@ SMALLCLOUD_CP_URL=http://cp:9100 SMALLCLOUD_CP_TOKEN=sc_acct_... \
   smallcloud deploy --cloud ./my-app v1.0.0
 ```
 
-CP env vars: `SMALLCLOUD_CP_ADDR` (listen), `SMALLCLOUD_CP_STATE` (state file path), `SMALLCLOUD_CP_STORE` (`json` default, or `sqlite[:path]` for a WAL-mode SQLite backend — see [ADR-013](docs/adr/013-cp-state-backend.md)), `SMALLCLOUD_HOSTED_COMPUTE=true` (lifts the THREAT_MODEL §4.2 hosted-compute gate), `SMALLCLOUD_STRIPE_API_KEY` + `SMALLCLOUD_STRIPE_PRICE_ID` + `SMALLCLOUD_STRIPE_WEBHOOK_SECRET` + `SMALLCLOUD_CP_PUBLIC_URL` (billing), `SMALLCLOUD_TLS_CERT`/`SMALLCLOUD_TLS_KEY`. Full design: [docs/designs/hosted-control-plane.md](docs/designs/hosted-control-plane.md) and [ADR-010](docs/adr/010-hosted-control-plane.md).
+CP env vars: `SMALLCLOUD_CP_ADDR` (listen), `SMALLCLOUD_CP_STATE` (state file path), `SMALLCLOUD_CP_STORE` (`json` default, or `sqlite[:path]` for a WAL-mode SQLite backend — see [ADR-013](docs/adr/013-cp-state-backend.md)), `SMALLCLOUD_HOSTED_COMPUTE=true` (lifts the THREAT_MODEL §4.2 hosted-compute gate), `STRIPE_SECRET_KEY` + `STRIPE_PRICE_ID` + `SMALLCLOUD_STRIPE_WEBHOOK_SECRET` + `SMALLCLOUD_CP_PUBLIC_URL` (billing), `SMALLCLOUD_TLS_CERT`/`SMALLCLOUD_TLS_KEY`. Full design: [docs/designs/hosted-control-plane.md](docs/designs/hosted-control-plane.md) and [ADR-010](docs/adr/010-hosted-control-plane.md).
 
 ## Environment Variables
 
@@ -198,7 +199,7 @@ CP env vars: `SMALLCLOUD_CP_ADDR` (listen), `SMALLCLOUD_CP_STATE` (state file pa
 | `SMALLCLOUD_WEBHOOK_SECRET` | HMAC-SHA256 signing secret for `X-SmallCloud-Signature-256` webhook headers. |
 | `SMALLCLOUD_HEALTH_PROBE_TIMEOUT` | Timeout duration for HTTP readiness probes (e.g., `2s`). |
 | `SMALLCLOUD_ROLLOVER_INTERVAL` | Background interval for automated monthly billing-cycle rollover checks (e.g., `1h`). |
-| `SMALLCLOUD_RATE_LIMIT` | Maximum HTTP API requests per second allowed by `RateLimitMiddleware` (e.g., `20`). |
+| `SMALLCLOUD_RATE_LIMIT` | Maximum HTTP API requests per minute allowed by `RateLimitMiddleware` (default `600`, e.g., `20`). |
 | `SMALLCLOUD_TRUSTED_PROXIES` | Comma-separated trusted proxy IPs or CIDRs used by `ClientIP` to honor `X-Forwarded-For` / `X-Real-IP` headers for `RateLimitMiddleware`. |
 | `SMALLCLOUD_ACCESS_LOG` | Log structured JSON HTTP access records to stderr (default `true`). |
 | `SMALLCLOUD_WORKER_TTL` | Stale worker-node reaper TTL in `smallcloud serve` (default `5m`). |
@@ -210,6 +211,14 @@ CP env vars: `SMALLCLOUD_CP_ADDR` (listen), `SMALLCLOUD_CP_STATE` (state file pa
 | `SMALLCLOUD_CP_URL` / `SMALLCLOUD_CP_TOKEN` | Control-plane URL and `sc_acct_*` account token for `deploy --cloud` and `cloud` subcommands. |
 | `SMALLCLOUD_GITHUB_WEBHOOK_SECRET` | HMAC-SHA256 secret verifying `X-Hub-Signature-256` on `POST /webhooks/github` (push → deploy, `pull_request` → preview). |
 | `SMALLCLOUD_GIT_TOKEN` | GitHub token for private-repo codeload fetches and commit-status posts (`smallcloud/deploy`, `smallcloud/preview` contexts) after GitOps deploys/previews. |
+| `SMALLCLOUD_STATE_DIR` | Directory for CLI/daemon local state (`state.json`, cgroups, replicas); defaults to a temp-dir `smallcloud-state` when unset. |
+| `SMALLCLOUD_MAX_UPLOAD_BYTES` | Override the source-upload size cap in bytes for `PUT /v1/apps/{org}/{app}/source`. |
+| `SMALLCLOUD_PREVIEW_MAX_PER_APP` | Maximum live preview environments per app (default `4`). |
+| `SMALLCLOUD_PREVIEW_DRAIN` | Drain window applied when the preview reaper expires a TTL-bound preview (default `5s`). |
+| `SMALLCLOUD_ALERT_WEBHOOK_ALLOW_PRIVATE` | Set to `1` to permit alert-channel webhook URLs targeting loopback/private/link-local addresses; by default they are blocked as an SSRF surface. |
+| `SMALLCLOUD_METER_INTERVAL` | Usage-metering sample interval as a duration (default `1m`). |
+| `SMALLCLOUD_USD_PER_APP_HOUR` / `SMALLCLOUD_USD_PER_MREQ` / `SMALLCLOUD_USD_PER_GB` | Override the metering rate card; defaults derive from the $5/app-month price (~$0.006944/app-hour, $0.10 per million requests, $0.10/GB). |
+| `SMALLCLOUD_LITESTREAM_BIN` | Path to the `litestream` binary used for WAL replication (default: `litestream` on `PATH`). |
 ### Private apps & share links
 
 Set `visibility: private` on an app (`PUT /v1/apps/{org}/{app}/visibility`) and
@@ -238,10 +247,14 @@ for i in 1 2 3 4 5 6 7; do /tmp/smallcloud-bin eval; done
 
 ## Repository Layout
 
-- `cli/`: CLI commands, HTTP `DaemonClient`, `doctor` preflight checks, and entrypoint `cli/cmd/smallcloud/main.go`.
-- `daemon/`: Control-plane HTTP server, cgroups v2 writer, `StorageManager`, `CaddyRouter`, `BudgetTracker`, audit log, webhooks, GitOps, canary auto-rollback, and Operator Web UI.
+- `cli/`: CLI commands, HTTP `DaemonClient`, `doctor` preflight checks, and entrypoints `cli/cmd/smallcloud/main.go` (`smallcloud`) and `cli/cmd/smallcloud-cp/main.go` (`smallcloud-cp`).
+- `daemon/`: Control-plane HTTP server, cgroups v2 writer, `StorageManager`, `CaddyRouter`, `BudgetTracker`, audit log, webhooks, GitOps, canary auto-rollback, alert rules/channels, preview environments, usage metering, env sealing, and Operator Web UI.
+- `agent/`: Agent-native deploy surface — the capability registry (`registry.go`) plus the MCP server (`smallcloud mcp` stdio and `POST /mcp` streamable HTTP) whose tools map 1:1 to CLI commands and `/v1` routes.
+- `cp/`: `smallcloud-cp` hosted control plane — accounts/orgs/members, daemon links and tunnels, Stripe billing, the operator console, and a pluggable JSON/SQLite state backend.
 - `pkg/config/`: `smallcloud.toml` parser and validator (`org_id` tenant scoping, `max_monthly_usd`, `[env]`).
 - `pkg/core/`: Release artifact attestation and HTTP readiness health probing.
+- `pkg/detect/`: Zero-config runtime detection and Dockerfile rendering for source trees without a `Dockerfile` (EXP-C).
+- `templates/`: Embedded starter-template catalog (`templates.go`) powering `smallcloud templates` and `init`.
 - `templates/fastapi-sqlite/`: Python 3.12 FastAPI + SQLite starter (`Dockerfile`, `Caddyfile`, `litestream.yml`, `smallcloud.toml`).
 - `templates/node-sqlite/`: Zero-dependency Node.js 22 ESM HTTP starter (`Dockerfile`, `smallcloud.toml`, `server.mjs`, `test_server.mjs`).
 - `templates/go-sqlite/`: Zero-dependency Go starter (`Dockerfile`, `smallcloud.toml`, `main.go`, `main_test.go`).
