@@ -88,8 +88,17 @@ func NewAlertEngine() *AlertEngine {
 	}
 }
 
-func alertRuleKey(orgID, appName string) string {
-	return tenantKey(orgID, appName)
+// alertRuleKey scopes rules per org+app+metric: one rule per metric per
+// app, so adding an app_halted rule no longer silently replaces the
+// app's spend-threshold rule. Rules of different metrics coexist.
+func alertRuleKey(orgID, appName, metric string) string {
+	return tenantKey(orgID, appName) + "|" + metric
+}
+
+// canonicalRuleKey re-keys a persisted rule to the current scheme —
+// pre-metric keys (org|app) are migrated on Restore.
+func canonicalRuleKey(r *AlertRule) string {
+	return alertRuleKey(r.OrgID, r.AppName, r.Metric)
 }
 
 // fireKey scopes firing state per app — org-wide rules (AppName "")
@@ -109,10 +118,10 @@ func (e *AlertEngine) Restore(rules map[string]*AlertRule) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.rules = make(map[string]*AlertRule, len(rules))
-	for k, r := range rules {
+	for _, r := range rules {
 		if r != nil {
 			cp := *r
-			e.rules[k] = &cp
+			e.rules[canonicalRuleKey(&cp)] = &cp
 		}
 	}
 }
@@ -140,8 +149,22 @@ func (e *AlertEngine) Put(r *AlertRule) *AlertRule {
 		r.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
 	cp := *r
-	e.rules[alertRuleKey(r.OrgID, r.AppName)] = &cp
+	e.rules[canonicalRuleKey(&cp)] = &cp
 	return &cp
+}
+
+// RuleByID returns the org's rule with the given ID, or nil — used by
+// handlers that must check the resolved rule's scope before mutating.
+func (e *AlertEngine) RuleByID(orgID, id string) *AlertRule {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, r := range e.rules {
+		if r != nil && r.ID == id && r.OrgID == orgID {
+			cp := *r
+			return &cp
+		}
+	}
+	return nil
 }
 
 // Delete removes a rule by ID within an org; reports whether it existed.

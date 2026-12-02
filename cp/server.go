@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -1540,10 +1541,11 @@ func (s *Server) handleTunnelEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Cumulative reports upsert (self-healing on drops); a legacy
-		// delta-only report still appends.
-		if total, err := strconv.ParseFloat(ev.Extra["total_usd"], 64); err == nil && total > 0 {
+		// delta-only report still appends. ParseFloat accepts "+Inf" —
+		// a non-finite total would poison every later JSON persist.
+		if total, err := strconv.ParseFloat(ev.Extra["total_usd"], 64); err == nil && total > 0 && !math.IsInf(total, 0) && !math.IsNaN(total) {
 			s.store.SetMeteredTotal(d.OrgID, app, month, total)
-		} else if usd, _ := strconv.ParseFloat(ev.Extra["delta_usd"], 64); usd > 0 {
+		} else if usd, _ := strconv.ParseFloat(ev.Extra["delta_usd"], 64); usd > 0 && !math.IsInf(usd, 0) && !math.IsNaN(usd) {
 			s.store.RecordMetering(d.OrgID, app, month, usd)
 		}
 	}

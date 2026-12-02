@@ -122,9 +122,12 @@ type Store struct {
 	// repoIndex maps repo full_name → daemonID — populated by daemon
 	// binding events so the webhook relay can route deliveries.
 	repoIndex map[string]string
-	subs      map[string]Subscription
-	metering  []MeteredSpend
-	buckets   map[string]ManagedBucket
+	// lastPersistErr records the most recent backend.Save failure for
+	// callers that can't propagate it (void/bool signatures).
+	lastPersistErr error
+	subs           map[string]Subscription
+	metering       []MeteredSpend
+	buckets        map[string]ManagedBucket
 	// placements records where each org/app was last deployed —
 	// the CP-3 "App.placement" equivalent until CP grows app records.
 	placements map[string]Placement
@@ -260,15 +263,28 @@ func (s *Store) load() {
 
 // persistLocked writes the durable snapshot. Caller holds s.mu. Unlike the
 // old silent-drop JSON path, backend failures are loud — a CP that can't
-// persist must not look healthy.
-func (s *Store) persistLocked() {
-	if err := s.backend.Save(&persisted{
+// persist must not look healthy. Error-returning callers propagate the
+// failure; void callers record it in lastPersistErr for health surfacing.
+func (s *Store) persistLocked() error {
+	err := s.backend.Save(&persisted{
 		Accounts: s.Accounts, Orgs: s.Orgs, Links: s.Links,
 		Daemons: s.Daemons, RepoIndex: s.repoIndex, Subs: s.subs,
 		Metering: s.metering, Buckets: s.buckets, Placements: s.placements,
-	}); err != nil {
+	})
+	if err != nil {
+		s.lastPersistErr = err
 		fmt.Fprintf(os.Stderr, "smallcloud-cp: state persist failed: %v\n", err)
+	} else {
+		s.lastPersistErr = nil
 	}
+	return err
+}
+
+// PersistErr reports the most recent snapshot-write failure, if any.
+func (s *Store) PersistErr() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastPersistErr
 }
 
 // --- backends ---------------------------------------------------------
@@ -345,8 +361,17 @@ func openSQLiteBackend(path string) (*sqliteBackend, error) {
 	dsn := path
 	if path == ":memory:" {
 		dsn = "file:smallcloud-cp-mem?mode=memory&cache=shared"
-	} else if !strings.HasPrefix(path, "file:") {
-		dsn = "file:" + path
+	} else {
+		// sqlite doesn't create parent dirs — a nested SMALLCLOUD_CP_STORE
+		// path would fail at first write with a confusing error.
+		if dir := filepath.Dir(strings.SplitN(strings.TrimPrefix(path, "file:"), "?", 2)[0]); dir != "." && dir != "" {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return nil, fmt.Errorf("create sqlite dir: %w", err)
+			}
+		}
+		if !strings.HasPrefix(path, "file:") {
+			dsn = "file:" + path
+		}
 	}
 	sep := "?"
 	if strings.Contains(dsn, "?") {
@@ -559,8 +584,7 @@ func (s *Store) TrackBinding(daemonID, repo, action string) error {
 	} else {
 		s.repoIndex[repo] = daemonID
 	}
-	s.persistLocked()
-	return nil
+	return s.persistLocked()
 }
 
 // bindingWritableLocked reports whether daemonID may mutate repo's binding:
@@ -698,7 +722,9 @@ func (s *Store) CreateOrg(accountID, name, compute string) (Org, error) {
 	o := Org{ID: newID("org"), Name: name, AccountID: accountID, Compute: compute,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339)}
 	s.Orgs[o.ID] = o
-	s.persistLocked()
+	if err := s.persistLocked(); err != nil {
+		return Org{}, fmt.Errorf("persist org: %w", err)
+	}
 	return o, nil
 }
 
@@ -716,7 +742,9 @@ func (s *Store) CreateLink(orgID string) (Link, error) {
 	l := Link{Code: hex.EncodeToString(code), OrgID: orgID,
 		ExpiresAt: time.Now().UTC().Add(10 * time.Minute).Format(time.RFC3339)}
 	s.Links[l.Code] = l
-	s.persistLocked()
+	if err := s.persistLocked(); err != nil {
+		return Link{}, fmt.Errorf("persist link: %w", err)
+	}
 	return l, nil
 }
 
@@ -787,7 +815,9 @@ func (s *Store) RegisterDaemon(code, label string) (Registration, error) {
 	}
 	s.Daemons[d.ID] = d
 	delete(s.Links, code) // one-time use
-	s.persistLocked()
+	if err := s.persistLocked(); err != nil {
+		return Registration{}, fmt.Errorf("persist registration: %w", err)
+	}
 	return Registration{
 		Daemon: d,
 		Secret: secret,

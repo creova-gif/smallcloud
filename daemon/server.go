@@ -159,19 +159,33 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 		// already keeps such daemons on loopback.
 		presented := presentedCredential(r)
 		if token == "" && !d.hasUserTokens() {
+			// The UI shell is static HTML — serve it regardless of a
+			// stale/invalid bearer so browsers aren't locked out of a
+			// public page; every /v1 fetch it makes still enforces auth.
+			if r.Method == http.MethodGet && (r.URL.Path == "/" || r.URL.Path == "/ui") {
+				mux.ServeHTTP(w, r)
+				return
+			}
 			// Open local mode — credential-less requests stay open, but a
 			// presented credential that resolves to a live token (e.g. a
 			// CP relay token arriving over the tunnel) is still enforced.
 			// Skipping the lookup would run every relayed task as admin.
+			// A presented credential that resolves to nothing — revoked,
+			// unknown, or garbage — is rejected, never silently upgraded
+			// to admin: the tunnel reaches this handler with whatever
+			// secret the CP last minted, including after revocation.
 			if presented != "" {
-				if scope, err := d.LookupToken(presented); err == nil && scope != nil {
-					if r.URL.Path != "/mcp" && !authorize(r, scope) {
-						writeHTTPErrorCode(w, http.StatusForbidden, "FORBIDDEN", "token scope does not cover this resource")
-						return
-					}
-					mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), scopeContextKey{}, scope)))
+				scope, err := d.LookupToken(presented)
+				if err != nil || scope == nil {
+					writeHTTPError(w, http.StatusUnauthorized, "unauthorized")
 					return
 				}
+				if r.URL.Path != "/mcp" && !authorize(r, scope) {
+					writeHTTPErrorCode(w, http.StatusForbidden, "FORBIDDEN", "token scope does not cover this resource")
+					return
+				}
+				mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), scopeContextKey{}, scope)))
+				return
 			}
 			mux.ServeHTTP(w, r)
 			return
@@ -779,11 +793,33 @@ func (d *Daemon) handlePutAlert(w http.ResponseWriter, r *http.Request) {
 	writeHTTPJSON(w, http.StatusOK, saved)
 }
 
+// resolvedScopeDenied re-checks a caller's token scope against the
+// resource a handler actually resolved — authorize() only sees the
+// request's declared targets, so ID/repo-keyed deletes must prove the
+// resolved record belongs to the token's app before mutating it.
+func resolvedScopeDenied(r *http.Request, orgID, appName string) bool {
+	scope := ScopeFromContext(r)
+	if scope == nil || scope.Admin {
+		return false
+	}
+	if scope.OrgID != "" && orgID != scope.OrgID {
+		return true
+	}
+	if scope.AppName != "" && appName != scope.AppName {
+		return true
+	}
+	return false
+}
+
 func (d *Daemon) handleDeleteAlert(w http.ResponseWriter, r *http.Request) {
 	orgID := r.URL.Query().Get("org_id")
 	id := r.URL.Query().Get("id")
 	if orgID == "" || id == "" {
 		writeHTTPError(w, http.StatusBadRequest, "org_id and id required")
+		return
+	}
+	if rule := d.alerts.RuleByID(orgID, id); rule != nil && resolvedScopeDenied(r, rule.OrgID, rule.AppName) {
+		writeHTTPErrorCode(w, http.StatusForbidden, "FORBIDDEN", "token scope does not cover this resource")
 		return
 	}
 	if err := d.DeleteAlertRule(orgID, id); err != nil {
@@ -1420,6 +1456,13 @@ func (d *Daemon) handleDrill(w http.ResponseWriter, r *http.Request) {
 func (d *Daemon) handleDeleteBinding(w http.ResponseWriter, r *http.Request) {
 	repo := r.URL.Query().Get("repo")
 	orgID := strings.TrimSpace(r.URL.Query().Get("org_id"))
+	// The binding resolves by repo, not by the caller's declared app —
+	// prove the resolved binding belongs to the token's scope before
+	// deleting, or an app-scoped token could unlink another app's repo.
+	if b, ok := d.bindingFor(repo); ok && resolvedScopeDenied(r, b.OrgID, b.AppName) {
+		writeHTTPErrorCode(w, http.StatusForbidden, "FORBIDDEN", "token scope does not cover this resource")
+		return
+	}
 	var err error
 	if orgID != "" {
 		err = d.RemoveBindingForOrg(repo, orgID)

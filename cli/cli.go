@@ -741,9 +741,14 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 		}
 		d.SetEgress(eAddr, eToken)
 	}
-	// forward_auth targets the daemon's own listener for private-app gating.
-	if _, port, err := net.SplitHostPort(addr); err == nil {
-		d.GateAddr("127.0.0.1:" + port)
+	// forward_auth targets the daemon's own listener for private-app
+	// gating. Wildcard binds need loopback; a specific host must be used
+	// as-is or the gate would probe an address nothing listens on.
+	if host, port, err := net.SplitHostPort(addr); err == nil {
+		if host == "" || host == "0.0.0.0" || host == "::" || host == "[::]" {
+			host = "127.0.0.1"
+		}
+		d.GateAddr(net.JoinHostPort(host, port))
 	}
 
 	// Boot reconcile: restart containers that died while the daemon was
@@ -977,7 +982,7 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 	var d *daemon.Daemon
 	var client *DaemonClient
 	statePath := filepath.Join(stateDir, "state.json")
-	if daemonURL := strings.TrimSpace(os.Getenv("SMALLCLOUD_DAEMON_URL")); daemonURL != "" && (cmd == "deploy" || cmd == "rollback" || cmd == "status" || cmd == "budget" || cmd == "org-quota" || cmd == "meter" || cmd == "rollover" || cmd == "list" || cmd == "ps" || cmd == "destroy" || cmd == "events" || cmd == "logs" || cmd == "canary" || cmd == "canary-reconcile" || cmd == "prune" || cmd == "backup" || cmd == "restore-bundle" || cmd == "nodes" || cmd == "costs" || cmd == "bind" || cmd == "unbind" || cmd == "bindings" || cmd == "previews" || cmd == "preview-delete" || cmd == "token" || cmd == "drill" || cmd == "restore" || cmd == "cloud" || cmd == "alerts" || cmd == "alert-add" || cmd == "alert-del" || cmd == "alert-channel" || cmd == "alert-channel-set" || cmd == "alert-channel-del") {
+	if daemonURL := strings.TrimSpace(os.Getenv("SMALLCLOUD_DAEMON_URL")); daemonURL != "" && (cmd == "deploy" || cmd == "rollback" || cmd == "status" || cmd == "budget" || cmd == "org-quota" || cmd == "meter" || cmd == "rollover" || cmd == "list" || cmd == "ps" || cmd == "destroy" || cmd == "events" || cmd == "logs" || cmd == "canary" || cmd == "canary-reconcile" || cmd == "prune" || cmd == "backup" || cmd == "restore-bundle" || cmd == "nodes" || cmd == "costs" || cmd == "bind" || cmd == "unbind" || cmd == "bindings" || cmd == "previews" || cmd == "preview-delete" || cmd == "token" || cmd == "drill" || cmd == "restore" || cmd == "cloud" || cmd == "alerts" || cmd == "alert-add" || cmd == "alert-del" || cmd == "alert-channel" || cmd == "alert-channel-set" || cmd == "alert-channel-del" || cmd == "env") {
 		client = NewDaemonClient(daemonURL, os.Getenv("SMALLCLOUD_API_TOKEN"))
 	} else {
 		d = daemon.NewDaemon(filepath.Join(stateDir, "cgroups"), filepath.Join(stateDir, "replicas"))

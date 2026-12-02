@@ -214,10 +214,10 @@ func targetCandidates(r *http.Request) (orgs, apps []string) {
 		// buffering a body no handler will accept.
 		return orgs, apps
 	}
-	ct := r.Header.Get("Content-Type")
-	if !strings.Contains(ct, "json") {
-		return orgs, apps
-	}
+	// decodeJSONBody accepts any Content-Type — gating the peek on
+	// "json" would let a mutation smuggle its real target in a body the
+	// authorizer never inspected (e.g. application/octet-stream carrying
+	// JSON the handler still decodes).
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBodyBytes))
 	if err != nil || len(body) == 0 {
 		return orgs, apps

@@ -46,6 +46,10 @@ type AppMeta struct {
 	Preview       *PreviewMeta      `json:"preview,omitempty"`
 	ReplicaURL    string            `json:"replica_url,omitempty"`
 	SyncMs        int               `json:"sync_ms,omitempty"`
+	// Releases snapshots the container spec per release ID so restarting
+	// an older release (standby/rollback/recovery) uses the config it
+	// was deployed with, not whatever the newest deploy changed.
+	Releases map[string]AppMeta `json:"releases,omitempty"`
 }
 
 type AppStatus struct {
@@ -373,9 +377,14 @@ func (d *Daemon) Drill(ctx context.Context, orgID, appName string) (*DrillReceip
 
 	stoppedAt := time.Now().UTC()
 	rt := d.Runtime()
-	if route.ActiveReleaseID != "" {
-		if err := rt.Stop(ctx, orgID, appName, route.ActiveReleaseID); err != nil {
-			return nil, fmt.Errorf("stop active release: %w", err)
+	// A drill must take down every running replica — stopping only the
+	// active release understates the real RPO (standby still serves).
+	for _, rel := range []string{route.ActiveReleaseID, route.StandbyReleaseID} {
+		if rel == "" {
+			continue
+		}
+		if err := rt.Stop(ctx, orgID, appName, rel); err != nil {
+			return nil, fmt.Errorf("stop release %s: %w", rel, err)
 		}
 	}
 
@@ -537,6 +546,13 @@ func (d *Daemon) UpdateAppEnv(ctx context.Context, orgID, appName string, set ma
 		}
 	}
 	meta.Env = newEnv
+	// Env updates apply to every release snapshot too — restarts resolve
+	// spec via Releases[releaseID], so a stale snapshot would silently
+	// drop the new env on the next container restart.
+	for rid, snap := range meta.Releases {
+		snap.Env = newEnv
+		meta.Releases[rid] = snap
+	}
 	d.appMeta[key] = meta
 	d.metaMu.Unlock()
 
@@ -724,6 +740,12 @@ func (d *Daemon) ensureReleaseRunning(ctx context.Context, route RouteEntry, rel
 	}
 	d.metaMu.RLock()
 	meta := d.appMeta[tenantKey(route.OrgID, route.AppName)]
+	// Prefer the spec snapshot taken at this release's deploy — the
+	// current meta reflects the newest deploy and would silently upgrade
+	// an old standby/rollback release's resources, env, and app dir.
+	if snap, ok := meta.Releases[releaseID]; ok {
+		meta = snap
+	}
 	d.metaMu.RUnlock()
 	port := upstreamPort(upstream)
 	if port == 0 {
@@ -1318,6 +1340,36 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 	if releaseID == "" {
 		releaseID = fmt.Sprintf("rel-%d", seq)
 	}
+	// Snapshot this release's spec so ensureReleaseRunning can restart
+	// it faithfully later — standby/rollback/recovery must not inherit
+	// whatever config a newer deploy changed.
+	d.metaMu.Lock()
+	if m, ok := d.appMeta[key]; ok {
+		if m.Releases == nil {
+			m.Releases = make(map[string]AppMeta)
+		}
+		spec := m
+		spec.Releases = nil
+		m.Releases[releaseID] = spec
+		// Bound the snapshot map — route history keeps 5 releases. The
+		// just-deployed release is always retained; older snapshots are
+		// best-effort (a missing one falls back to current meta).
+		for len(m.Releases) > maxReleaseHistory+1 {
+			deleted := false
+			for k := range m.Releases {
+				if k != releaseID {
+					delete(m.Releases, k)
+					deleted = true
+					break
+				}
+			}
+			if !deleted {
+				break
+			}
+		}
+		d.appMeta[key] = m
+	}
+	d.metaMu.Unlock()
 	upstreamPort := d.allocatePort(seq)
 	portReserved := true
 	defer func() {
@@ -1375,8 +1427,19 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 			// Keep the standby release's tree too — rollback restarts
 			// rebuild from prevMeta.SourceRef. GC the *source* namespace
 			// (orgID/appName): for previews cfg.App.Name is the slug while
-			// the staged tree lives under the parent app's builds root.
-			_ = sources.GC(orgID, appName, sourceRef, prevMeta.SourceRef)
+			// the staged tree lives under the parent app's builds root —
+			// and the parent's own live tree shares that namespace, so it
+			// must be kept or a preview deploy reaps the running app's
+			// source.
+			keep := []string{sourceRef, prevMeta.SourceRef}
+			if appName != cfg.App.Name {
+				d.metaMu.RLock()
+				if parentMeta, ok := d.appMeta[tenantKey(orgID, appName)]; ok {
+					keep = append(keep, parentMeta.SourceRef)
+				}
+				d.metaMu.RUnlock()
+			}
+			_ = sources.GC(orgID, appName, keep...)
 		}
 	}
 

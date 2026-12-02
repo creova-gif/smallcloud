@@ -273,6 +273,14 @@ func RateLimitMiddlewareWithProxies(limiter *RateLimiter, trusted []net.IPNet, n
 				next.ServeHTTP(w, r)
 				return
 			}
+			// Chunked source uploads are one PUT per 512KiB — a 512MiB
+			// bundle needs ~1024 requests, far past any per-minute limit.
+			// Sessions are already bounded by maxChunkSessions and the
+			// staged-bytes ledger, so the limiter adds nothing here.
+			if r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/source/chunks/") {
+				next.ServeHTTP(w, r)
+				return
+			}
 
 			key := ClientIP(r, trusted)
 

@@ -3,12 +3,12 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"time"
 )
@@ -575,20 +575,60 @@ func (d *Daemon) executeTask(handler http.Handler, task *cpTask) (res cpResult) 
 	for k, v := range task.Headers {
 		req.Header.Set(k, v)
 	}
-	rec := httptest.NewRecorder()
+	// Relayed tasks arrive with no RemoteAddr — without a key the rate
+	// limiter buckets every org's tunnel traffic into one shared ""
+	// bucket (cross-tenant starvation, and chunked uploads 429 mid-PUT).
+	// Derive a stable per-credential synthetic IP so each token gets its
+	// own bucket; unauthenticated tasks share a single "tunnel" bucket.
+	sum := sha256.Sum256([]byte(req.Header.Get("Authorization")))
+	req.RemoteAddr = fmt.Sprintf("10.%d.%d.%d:0", sum[0], sum[1], sum[2])
+	rec := newBoundedRecorder()
 	handler.ServeHTTP(rec, req)
-	res.Status = rec.Code
-	for k := range rec.Header() {
-		res.Headers[k] = rec.Header().Get(k)
+	res.Status = rec.status
+	for k := range rec.header {
+		res.Headers[k] = rec.header.Get(k)
 	}
-	res.Body = rec.Body.Bytes()
-	if len(res.Body) > maxTaskResponseBytes {
+	res.Body = rec.buf.Bytes()
+	if rec.overflow {
 		// The CP relay cannot deliver larger bodies — fail loudly instead
 		// of shipping a truncated response the caller can't parse.
 		res.Status = http.StatusInternalServerError
 		res.Body = []byte(`{"error":"response exceeds relay size limit"}`)
 	}
 	return res
+}
+
+// boundedRecorder caps buffered response bodies at maxTaskResponseBytes —
+// httptest.ResponseRecorder would buffer the full body in memory before
+// the size check ever ran.
+type boundedRecorder struct {
+	header   http.Header
+	buf      bytes.Buffer
+	status   int
+	overflow bool
+}
+
+func newBoundedRecorder() *boundedRecorder {
+	return &boundedRecorder{header: http.Header{}, status: http.StatusOK}
+}
+
+func (b *boundedRecorder) Header() http.Header { return b.header }
+
+func (b *boundedRecorder) WriteHeader(code int) { b.status = code }
+
+func (b *boundedRecorder) Write(p []byte) (int, error) {
+	if b.buf.Len() < int(maxTaskResponseBytes) {
+		room := int(maxTaskResponseBytes) - b.buf.Len()
+		if len(p) > room {
+			b.buf.Write(p[:room])
+			b.overflow = true
+		} else {
+			b.buf.Write(p)
+		}
+	} else if len(p) > 0 {
+		b.overflow = true
+	}
+	return len(p), nil
 }
 
 func postResult(ctx context.Context, client *http.Client, link *CloudLink, res cpResult) error {

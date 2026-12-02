@@ -203,6 +203,14 @@ func (r DockerRuntime) Start(ctx context.Context, spec ContainerSpec) (string, e
 			if err := os.MkdirAll(hostDir, 0o755); err != nil {
 				return "", fmt.Errorf("prepare sqlite host dir %q: %w", hostDir, err)
 			}
+			// The container runs as its image uid, not the daemon's — a
+			// 0755 dir owned by the daemon user is unwritable inside, so
+			// every sqlite_path deploy fails at first write. The dir
+			// holds only this tenant's db files; world-writable is the
+			// standard pattern for container bind mounts.
+			if err := os.Chmod(hostDir, 0o777); err != nil {
+				return "", fmt.Errorf("chmod sqlite host dir %q: %w", hostDir, err)
+			}
 		}
 		runArgs = append(runArgs, "-v", fmt.Sprintf("%s:%s", hostDir, sqliteDir))
 		runArgs = append(runArgs, "-e", "SMALLCLOUD_SQLITE_PATH="+sqlitePath)

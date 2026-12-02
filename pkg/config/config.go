@@ -368,8 +368,14 @@ func ValidateEnvEntries(env map[string]string) error {
 		if k == "" {
 			return errors.New("env key cannot be empty")
 		}
-		if strings.ContainsRune(k, '=') || strings.IndexFunc(k, unicode.IsSpace) >= 0 {
-			return fmt.Errorf("env key %q contains invalid characters", k)
+		// POSIX env names only — keys are interpolated into console HTML
+		// attributes and shell-style tooling; quotes/spaces must never
+		// reach either surface.
+		for i, r := range k {
+			ok := r == '_' || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (i > 0 && r >= '0' && r <= '9')
+			if !ok {
+				return fmt.Errorf("env key %q contains invalid characters", k)
+			}
 		}
 		if _, unsafe := unsafeEnvKeys[strings.ToUpper(k)]; unsafe {
 			return fmt.Errorf("env key %q is forbidden for security reasons", k)

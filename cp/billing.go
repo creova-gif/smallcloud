@@ -22,6 +22,9 @@ type Subscription struct {
 	StripeCustomerID string `json:"stripe_customer_id,omitempty"`
 	StripeSubID      string `json:"stripe_sub_id,omitempty"`
 	UpdatedAt        string `json:"updated_at"`
+	// EventCreated is the Stripe event timestamp of the last applied
+	// delivery — out-of-order webhook deliveries are dropped, not applied.
+	EventCreated int64 `json:"event_created,omitempty"`
 }
 
 // MeteredSpend aggregates daemon-reported ledger deltas for the console —
@@ -229,8 +232,9 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ev struct {
-		Type string `json:"type"`
-		Data struct {
+		Type    string `json:"type"`
+		Created int64  `json:"created"`
+		Data    struct {
 			Object struct {
 				ID           string `json:"id"`
 				Customer     string `json:"customer"`
@@ -279,6 +283,14 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, map[string]string{"outcome": "no_org"})
 		return
 	}
+	// Stripe retries and out-of-order deliveries must not roll state
+	// back — drop events older than the last applied one for this org.
+	if ev.Created > 0 {
+		if cur := s.store.SubscriptionFor(orgID); cur != nil && cur.EventCreated > ev.Created {
+			writeJSON(w, http.StatusAccepted, map[string]string{"outcome": "stale_event"})
+			return
+		}
+	}
 	switch ev.Type {
 	case "customer.subscription.created", "customer.subscription.updated":
 		s.store.UpsertSubscription(orgID, Subscription{
@@ -286,6 +298,7 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 			Plan:             "app_monthly",
 			StripeCustomerID: ev.Data.Object.Customer,
 			StripeSubID:      ev.Data.Object.ID,
+			EventCreated:     ev.Created,
 		})
 	case "customer.subscription.deleted":
 		s.store.UpsertSubscription(orgID, Subscription{
@@ -293,6 +306,7 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 			Plan:             "app_monthly",
 			StripeCustomerID: ev.Data.Object.Customer,
 			StripeSubID:      ev.Data.Object.ID,
+			EventCreated:     ev.Created,
 		})
 	case "invoice.payment_failed":
 		sub := s.store.SubscriptionFor(orgID)
@@ -303,6 +317,7 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 			sub = &Subscription{OrgID: orgID, Plan: "app_monthly"}
 		}
 		sub.Status = "past_due"
+		sub.EventCreated = ev.Created
 		s.store.UpsertSubscription(orgID, *sub)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"outcome": "recorded"})

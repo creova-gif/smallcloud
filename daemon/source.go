@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -62,6 +63,9 @@ type SourceStore struct {
 	// nsMu serializes the namespace check-and-create in StageUpload so
 	// concurrent first uploads can't race past maxSourceNamespaces.
 	nsMu sync.Mutex
+	// putMu serializes chunk file write+rename — concurrent PUTs at the
+	// same index share one .tmp path and would interleave bytes.
+	putMu sync.Mutex
 }
 
 // NewSourceStore returns a store rooted at <root>; maxBytes<=0 uses the
@@ -78,8 +82,33 @@ func NewSourceStore(root string, maxBytes int64) *SourceStore {
 	if 2*maxBytes > budget {
 		budget = 2 * maxBytes
 	}
-	return &SourceStore{root: root, maxBytes: maxBytes,
+	s := &SourceStore{root: root, maxBytes: maxBytes,
 		chunkBytes: make(map[string]int64), chunkBudget: budget}
+	s.rebuildChunkLedger()
+	return s
+}
+
+// rebuildChunkLedger re-accounts staged chunk bytes after a restart —
+// the in-memory ledger starts empty while .chunks/ dirs persist on disk,
+// which would let orphaned sessions bypass the global budget until the
+// next per-app sweep.
+func (s *SourceStore) rebuildChunkLedger() {
+	base := filepath.Join(s.root, ".chunks")
+	_ = filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if !strings.HasPrefix(name, "chunk-") && !strings.HasPrefix(name, ".chunk-") {
+			return nil
+		}
+		if info, err := d.Info(); err == nil {
+			dir := filepath.Dir(path)
+			s.chunkBytes[dir] += info.Size()
+			s.chunkTotal += info.Size()
+		}
+		return nil
+	})
 }
 
 // SourceRef returns the canonical ref form for a hex digest.
@@ -487,6 +516,11 @@ func (s *SourceStore) PutChunk(orgID, appName, uploadID string, index int, r io.
 		return fmt.Errorf("create chunk dir: %w", err)
 	}
 	s.sessionsMu.Unlock()
+	// Serialize the tmp-write → rename → ledger sequence per store: two
+	// concurrent PUTs at the same index share .chunk-%08d.tmp and would
+	// interleave bytes, desyncing the ledger from disk.
+	s.putMu.Lock()
+	defer s.putMu.Unlock()
 	tmp := filepath.Join(dir, fmt.Sprintf(".chunk-%08d.tmp", index))
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {

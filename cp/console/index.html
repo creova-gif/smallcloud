@@ -313,7 +313,7 @@ async function subscribe(org){
   if(!r.ok){ alert('Checkout unavailable: '+await r.text()); return; }
   const j = await r.json(); location.href = j.checkout_url;
 }
-function esc(s){ return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function esc(s){ return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function pill(s){
   const m={active:'healthy',trialing:'warn',running:'healthy',online:'healthy',worker:'healthy',byo:'off',
     healthy:'healthy',canary:'canary',past_due:'warn',incomplete:'warn',canceled:'fail',unpaid:'fail',

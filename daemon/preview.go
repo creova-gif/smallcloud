@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -199,12 +200,16 @@ func (d *Daemon) DeployPreview(req PreviewRequest, now time.Time) (*PreviewResul
 	cfg.App.Port = 8000
 
 	releaseID := req.ReleaseID
-	if releaseID == "" {
-		releaseID = "preview-" + previewID
-	}
 	sourceRef := req.SourceRef
 	if sourceRef == "" {
 		sourceRef = parentMeta.SourceRef // preview the running code
+	}
+	if releaseID == "" {
+		// Key the release by content, not just preview ID — a
+		// `synchronize` push must deploy new code, not hit
+		// RELEASE_EXISTS on the first preview's inputs.
+		sum := sha256.Sum256([]byte(sourceRef))
+		releaseID = fmt.Sprintf("preview-%s-%x", previewID, sum[:4])
 	}
 
 	if _, err := d.deployWithSourceNS(cfg, releaseID, sourceRef, req.OrgID, req.AppName); err != nil {
