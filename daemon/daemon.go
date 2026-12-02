@@ -1544,6 +1544,19 @@ func (d *Daemon) RecordSpend(orgID, appName string, deltaUSD float64) (AppBudget
 				Detail:  fmt.Sprintf("aggregate breached parent %s/%s cap %.2f", pOrg, pApp, pState.MaxMonthlyUSD),
 			})
 		}
+	} else if st.MaxMonthlyUSD > 0 && d.aggregateSpend(orgID, appName) >= st.MaxMonthlyUSD {
+		// Parent side of the same cap: spend on the production app counts
+		// toward the aggregate too — when it pushes parent+previews over
+		// the cap, the preview children halt (never the production app).
+		for _, child := range d.previewChildrenOf(orgID, appName) {
+			d.router.HaltRoute(orgID, child)
+			d.audit.Record(AuditEvent{
+				Type:    "preview_cap_halt",
+				OrgID:   orgID,
+				AppName: child,
+				Detail:  fmt.Sprintf("aggregate breached parent %s/%s cap %.2f", orgID, appName, st.MaxMonthlyUSD),
+			})
+		}
 	}
 	d.persistNow()
 	return st, nil

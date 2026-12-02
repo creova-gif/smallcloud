@@ -114,6 +114,32 @@ func TestPreviewAggregateCapHaltsPreviewNotParent(t *testing.T) {
 	}
 }
 
+func TestParentSpendHaltsPreviewsOnAggregateBreach(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	deployParent(t, d)
+	res, err := d.DeployPreview(PreviewRequest{
+		OrgID: "org-alpha", AppName: "micro-crm", PreviewID: "abc123",
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("DeployPreview: %v", err)
+	}
+	// Preview accrues $0.40; parent then spends $4.70 → aggregate $5.10 ≥ $5 cap.
+	if _, err := d.RecordSpend("org-alpha", res.Slug, 0.40); err != nil {
+		t.Fatalf("preview spend: %v", err)
+	}
+	if _, err := d.RecordSpend("org-alpha", "micro-crm", 4.70); err != nil {
+		t.Fatalf("parent spend: %v", err)
+	}
+	proute, _ := d.router.GetRoute("org-alpha", res.Slug)
+	if !proute.Halted {
+		t.Fatal("preview should halt when parent spend pushes aggregate over cap")
+	}
+	parent, _ := d.router.GetRoute("org-alpha", "micro-crm")
+	if parent.Halted {
+		t.Fatal("parent must not halt on aggregate breach")
+	}
+}
+
 func TestPreviewStormBound(t *testing.T) {
 	d := NewDaemon(t.TempDir(), t.TempDir())
 	deployParent(t, d)

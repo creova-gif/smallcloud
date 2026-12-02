@@ -393,6 +393,19 @@ func (d *Daemon) aggregateSpend(orgID, appName string) float64 {
 	return total
 }
 
+// previewChildrenOf returns the app names of preview children of parent.
+func (d *Daemon) previewChildrenOf(orgID, parentApp string) []string {
+	d.metaMu.RLock()
+	defer d.metaMu.RUnlock()
+	var out []string
+	for _, m := range d.appMeta {
+		if m.OrgID == orgID && m.Preview != nil && m.Preview.ParentApp == parentApp {
+			out = append(out, m.AppName)
+		}
+	}
+	return out
+}
+
 // previewParentOf returns the parent key if key's meta is a preview.
 func (d *Daemon) previewParentOf(key string) (parentOrg, parentApp string, ok bool) {
 	d.metaMu.RLock()
