@@ -224,6 +224,7 @@ func extractTargetOrgApp(r *http.Request) (orgID, appName string) {
 var scopedOrgRoutes = map[string]bool{
 	"GET /v1/apps": true, "DELETE /v1/apps": true,
 	"GET /v1/status": true, "GET /v1/logs": true, "GET /v1/events": true,
+	"GET /metrics":     true,
 	"POST /v1/deploy":  true,
 	"POST /v1/preview": true, "DELETE /v1/preview": true, "GET /v1/previews": true,
 	"POST /v1/rollback": true, "POST /v1/canary": true,

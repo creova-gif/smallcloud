@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -27,9 +29,23 @@ type Server struct {
 	stripeSecret   string          // whsec_ endpoint secret for /v1/webhooks/stripe
 	stripeCheckout *StripeCheckout // subscription-creation config
 	hostedEnabled  bool            // §4.2 gate: hosted compute sells only behind compute isolation
+
+	// registerFails throttles unauthenticated daemon pairing attempts per
+	// client IP — the pairing code is the only credential on that route.
+	regMu      sync.Mutex
+	regFails   map[string]*regAttempt
+	regMaxFail int
+	regLockFor time.Duration
 }
 
-func NewServer(store *Store) *Server { return &Server{store: store} }
+type regAttempt struct {
+	fails      int
+	lockedTill time.Time
+}
+
+func NewServer(store *Store) *Server {
+	return &Server{store: store, regFails: make(map[string]*regAttempt), regMaxFail: 10, regLockFor: time.Minute}
+}
 
 // SetStripeSecret configures the Stripe webhook endpoint secret.
 func (s *Server) SetStripeSecret(secret string) { s.stripeSecret = secret }
@@ -188,6 +204,11 @@ func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRegisterDaemon(w http.ResponseWriter, r *http.Request) {
+	ip := registerClientIP(r)
+	if s.registerLocked(ip) {
+		writeErr(w, http.StatusTooManyRequests, "too many registration attempts")
+		return
+	}
 	var req struct {
 		Code  string `json:"code"`
 		Label string `json:"label"`
@@ -198,10 +219,53 @@ func (s *Server) handleRegisterDaemon(w http.ResponseWriter, r *http.Request) {
 	}
 	reg, err := s.store.RegisterDaemon(req.Code, req.Label)
 	if err != nil {
+		s.registerFail(ip)
 		writeErr(w, http.StatusUnauthorized, err.Error())
 		return
 	}
+	s.registerOK(ip)
 	writeJSON(w, http.StatusOK, reg)
+}
+
+// registerClientIP keys throttling on the direct peer only — X-Forwarded-For
+// is client-controlled and would let an attacker rotate identities.
+func registerClientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func (s *Server) registerLocked(ip string) bool {
+	s.regMu.Lock()
+	defer s.regMu.Unlock()
+	a := s.regFails[ip]
+	return a != nil && time.Now().Before(a.lockedTill)
+}
+
+func (s *Server) registerFail(ip string) {
+	s.regMu.Lock()
+	defer s.regMu.Unlock()
+	if len(s.regFails) > 4096 {
+		s.regFails = make(map[string]*regAttempt)
+	}
+	a := s.regFails[ip]
+	if a == nil {
+		a = &regAttempt{}
+		s.regFails[ip] = a
+	}
+	a.fails++
+	if a.fails >= s.regMaxFail {
+		a.lockedTill = time.Now().Add(s.regLockFor)
+		a.fails = 0
+	}
+}
+
+func (s *Server) registerOK(ip string) {
+	s.regMu.Lock()
+	defer s.regMu.Unlock()
+	delete(s.regFails, ip)
 }
 
 func (s *Server) handleListDaemons(w http.ResponseWriter, r *http.Request) {
@@ -1368,7 +1432,10 @@ func (s *Server) handleTunnelEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	switch ev.Kind {
 	case "binding":
-		s.store.TrackBinding(d.ID, ev.Repo, ev.Action)
+		if err := s.store.TrackBinding(d.ID, ev.Repo, ev.Action); err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
 	case "bindings_snapshot":
 		s.store.ReplaceBindingsFor(d.ID, ev.Repos)
 	case "metering":

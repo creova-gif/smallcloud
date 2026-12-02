@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -2007,5 +2008,123 @@ func TestSubscriptionBlocksFailsClosed(t *testing.T) {
 		if store.SubscriptionBlocks("org-x") {
 			t.Fatalf("status %q should allow", st)
 		}
+	}
+}
+
+func TestPairingCodeIs128Bit(t *testing.T) {
+	store := NewStore(t.TempDir() + "/state.json")
+	acct, _ := store.CreateAccount("pair@x.io")
+	org, err := store.CreateOrg(acct.ID, "pair-org", "linked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := store.CreateLink(org.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 16 random bytes → 32 lowercase hex chars. Registration is
+	// unauthenticated, so anything shorter is brute-forceable in the TTL.
+	if len(link.Code) != 32 {
+		t.Fatalf("pairing code is %d chars, want 32 (128-bit)", len(link.Code))
+	}
+	if _, err := hex.DecodeString(link.Code); err != nil {
+		t.Fatalf("pairing code not hex: %v", err)
+	}
+}
+
+func secondLinkedDaemon(t *testing.T, store *Store, email, orgName string) Registration {
+	t.Helper()
+	acct, _ := store.CreateAccount(email)
+	org, err := store.CreateOrg(acct.ID, orgName, "linked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := store.CreateLink(org.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := store.RegisterDaemon(link.Code, "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reg
+}
+
+func TestRepoBindingsAreOrgScoped(t *testing.T) {
+	store, _, _, _, _, regA := linkedFixture(t)
+	regB := secondLinkedDaemon(t, store, "b@x.io", "org-b")
+
+	if err := store.TrackBinding(regA.Daemon.ID, "acme/repo", "add"); err != nil {
+		t.Fatal(err)
+	}
+	// A daemon in another org can neither steal nor delete the binding.
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/repo", "add"); err == nil {
+		t.Fatal("cross-org binding steal allowed")
+	}
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/repo", "remove"); err == nil {
+		t.Fatal("cross-org binding remove allowed")
+	}
+	if d := store.DaemonForRepo("acme/repo"); d == nil || d.ID != regA.Daemon.ID {
+		t.Fatal("binding was hijacked")
+	}
+	// Unbound repos remain claimable; foreign-owned entries survive a
+	// bindings snapshot that tries to overwrite them.
+	if err := store.TrackBinding(regB.Daemon.ID, "b/repo", "add"); err != nil {
+		t.Fatal(err)
+	}
+	store.ReplaceBindingsFor(regB.Daemon.ID, []string{"acme/repo", "b/repo", "b/new"})
+	if d := store.DaemonForRepo("acme/repo"); d == nil || d.ID != regA.Daemon.ID {
+		t.Fatal("snapshot stole foreign-org binding")
+	}
+	if d := store.DaemonForRepo("b/new"); d == nil || d.ID != regB.Daemon.ID {
+		t.Fatal("own-org binding missing after snapshot")
+	}
+	// Unknown daemons cannot bind at all.
+	if err := store.TrackBinding("daemon_ghost", "x/y", "add"); err == nil {
+		t.Fatal("unknown daemon bound a repo")
+	}
+}
+
+func TestResolveRejectsForeignDaemon(t *testing.T) {
+	store, _, _, _, _, regA := linkedFixture(t)
+	regB := secondLinkedDaemon(t, store, "b2@x.io", "org-c")
+
+	if _, err := store.Enqueue(regA.Daemon.ID, TunnelTask{ID: "t1", Method: http.MethodGet, Path: "/v1/status"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Resolve(regB.Daemon.ID, TunnelResult{ID: "t1", Status: http.StatusOK}); err == nil {
+		t.Fatal("foreign daemon resolved another daemon's task")
+	}
+	if err := store.Resolve(regA.Daemon.ID, TunnelResult{ID: "t1", Status: http.StatusOK, Body: []byte("ok")}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCorruptStateFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	bad := dir + "/state.json"
+	if err := os.WriteFile(bad, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SMALLCLOUD_CP_STORE", "json")
+	if _, err := NewStoreFromEnv(bad); err == nil {
+		t.Fatal("corrupt state file must fail startup, not boot empty")
+	}
+	if _, err := NewStoreFromEnv(dir + "/absent.json"); err != nil {
+		t.Fatalf("absent state file should boot fresh: %v", err)
+	}
+}
+
+func TestRegisterDaemonRateLimited(t *testing.T) {
+	_, h, _, _, _, _ := linkedFixture(t)
+	for i := 0; i < 10; i++ {
+		rec := post(t, h, "/v1/daemons/register", map[string]string{"code": "deadbeef"})
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: got %d, want 401", i, rec.Code)
+		}
+	}
+	rec := post(t, h, "/v1/daemons/register", map[string]string{"code": "deadbeef"})
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("11th attempt: got %d, want 429", rec.Code)
 	}
 }

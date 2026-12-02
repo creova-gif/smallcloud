@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -127,6 +128,11 @@ type Store struct {
 	// placements records where each org/app was last deployed —
 	// the CP-3 "App.placement" equivalent until CP grows app records.
 	placements map[string]Placement
+
+	// loadErr records a backend Load failure. Durable state that cannot
+	// be read must never be silently replaced by an empty snapshot —
+	// callers check LoadErr and refuse to serve.
+	loadErr error
 }
 
 // persisted is the durable snapshot — everything except the
@@ -157,7 +163,11 @@ func NewStore(path string) *Store {
 func NewStoreFromEnv(statePath string) (*Store, error) {
 	spec := strings.TrimSpace(os.Getenv("SMALLCLOUD_CP_STORE"))
 	if spec == "" || spec == "json" {
-		return NewStore(statePath), nil
+		s := newStoreWithBackend(jsonFileBackend{path: statePath})
+		if err := s.LoadErr(); err != nil {
+			return nil, err
+		}
+		return s, nil
 	}
 	if spec == "sqlite" {
 		spec = "sqlite:" + strings.TrimSuffix(statePath, ".json") + ".db"
@@ -173,7 +183,11 @@ func NewStoreFromEnv(statePath string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newStoreWithBackend(b), nil
+	s := newStoreWithBackend(b)
+	if err := s.LoadErr(); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 func newStoreWithBackend(b stateBackend) *Store {
@@ -196,10 +210,23 @@ func newStoreWithBackend(b stateBackend) *Store {
 	return s
 }
 
+// LoadErr reports a durable-state read failure. A corrupt or unreadable
+// state file must stop startup — booting empty and persisting would wipe
+// every account, daemon credential, and subscription record.
+func (s *Store) LoadErr() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadErr
+}
+
 // load restores durable state from the backend (fresh state on absence).
 func (s *Store) load() {
 	p, err := s.backend.Load()
-	if err != nil || p == nil {
+	if err != nil {
+		s.loadErr = err
+		return
+	}
+	if p == nil {
 		return
 	}
 	if p.Accounts != nil {
@@ -257,11 +284,14 @@ func (b jsonFileBackend) Load() (*persisted, error) {
 	}
 	raw, err := os.ReadFile(b.path)
 	if err != nil {
-		return nil, nil // fresh state (or unreadable — start clean)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil // fresh state
+		}
+		return nil, fmt.Errorf("read state file: %w", err)
 	}
 	var p persisted
-	if json.Unmarshal(raw, &p) != nil {
-		return nil, nil // corrupt state file — start clean rather than refuse
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, fmt.Errorf("decode state file %s: %w", b.path, err)
 	}
 	return &p, nil
 }
@@ -515,19 +545,42 @@ func (s *Store) NoteSeen(daemonID string) {
 }
 
 // TrackBinding records repo→daemon routing learned from daemon events.
-func (s *Store) TrackBinding(daemonID, repo, action string) {
+// Bindings are org-scoped: a daemon may claim or release a repo only when
+// it is unbound or already bound to a daemon in the same org — otherwise
+// any tenant's daemon could hijack another org's webhook deliveries.
+func (s *Store) TrackBinding(daemonID, repo, action string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.bindingWritableLocked(daemonID, repo) {
+		return fmt.Errorf("repo %s is bound to another org", repo)
+	}
 	if action == "remove" {
 		delete(s.repoIndex, repo)
 	} else {
 		s.repoIndex[repo] = daemonID
 	}
 	s.persistLocked()
+	return nil
+}
+
+// bindingWritableLocked reports whether daemonID may mutate repo's binding:
+// the daemon must exist, and an existing binding must belong to the same org.
+func (s *Store) bindingWritableLocked(daemonID, repo string) bool {
+	d, ok := s.Daemons[daemonID]
+	if !ok {
+		return false
+	}
+	ownerID, bound := s.repoIndex[repo]
+	if !bound {
+		return true
+	}
+	owner, ok := s.Daemons[ownerID]
+	return ok && owner.OrgID == d.OrgID
 }
 
 // ReplaceBindingsFor swaps a daemon's repo-index entries for the reported
 // set — heals both missed adds and missed removes after a CP outage.
+// Repos bound to other orgs' daemons are preserved, never stolen.
 func (s *Store) ReplaceBindingsFor(daemonID string, repos []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -537,6 +590,9 @@ func (s *Store) ReplaceBindingsFor(daemonID string, repos []string) {
 		}
 	}
 	for _, repo := range repos {
+		if !s.bindingWritableLocked(daemonID, repo) {
+			continue
+		}
 		s.repoIndex[repo] = daemonID
 	}
 	s.persistLocked()
@@ -621,7 +677,9 @@ func (s *Store) CreateLink(orgID string) (Link, error) {
 	if _, ok := s.Orgs[orgID]; !ok {
 		return Link{}, fmt.Errorf("org %s not found", orgID)
 	}
-	code := make([]byte, 4)
+	// 128-bit pairing code — registration is unauthenticated, so the code
+	// is the only secret; 32 bits is brute-forceable inside the TTL.
+	code := make([]byte, 16)
 	_, _ = rand.Read(code)
 	l := Link{Code: hex.EncodeToString(code), OrgID: orgID,
 		ExpiresAt: time.Now().UTC().Add(10 * time.Minute).Format(time.RFC3339)}
@@ -800,10 +858,15 @@ func (s *Store) PollCtx(ctx context.Context, daemonID string, wait time.Duration
 	return nil
 }
 
-// Resolve delivers a daemon's response to the waiting relay.
+// Resolve delivers a daemon's response to the waiting relay. The task
+// must belong to the responding daemon — otherwise any linked daemon that
+// learns a task ID could inject a forged result into another org's relay.
 func (s *Store) Resolve(daemonID string, res TunnelResult) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.taskDaemon[res.ID] != daemonID {
+		return ErrNoTunnelTask
+	}
 	ch, ok := s.tasks[res.ID]
 	if !ok {
 		return ErrNoTunnelTask

@@ -2,6 +2,8 @@ package cp
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -59,7 +61,7 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "org not found for account")
 		return
 	}
-	checkoutURL, err := s.createCheckoutSession(r.Context(), acct, org)
+	checkoutURL, err := s.createCheckoutSession(r.Context(), acct, org, r.Header.Get("Idempotency-Key"))
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "stripe checkout: "+err.Error())
 		return
@@ -67,7 +69,7 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"checkout_url": checkoutURL})
 }
 
-func (s *Server) createCheckoutSession(ctx context.Context, acct *Account, org *Org) (string, error) {
+func (s *Server) createCheckoutSession(ctx context.Context, acct *Account, org *Org, idemKey string) (string, error) {
 	cfg := s.stripeCheckout
 	pub := strings.TrimSuffix(cfg.PublicURL, "/")
 	form := url.Values{
@@ -89,9 +91,23 @@ func (s *Server) createCheckoutSession(ctx context.Context, acct *Account, org *
 	}
 	req.Header.Set("Authorization", "Bearer "+cfg.SecretKey)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	// Idempotency on checkout creation — a retried POST must not mint a
-	// second session for the same org.
-	req.Header.Set("Idempotency-Key", "checkout-"+org.ID)
+	// Idempotency on checkout creation — a client retry carrying the same
+	// Idempotency-Key must not mint a second session. Stripe expires keys
+	// after 24h, so keying on org.ID alone would replay a stale session
+	// forever; each distinct purchase intent gets a fresh key instead.
+	if len(idemKey) > 255 {
+		idemKey = idemKey[:255]
+	}
+	if idemKey == "" {
+		var b [16]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return "", err
+		}
+		idemKey = "checkout-" + org.ID + "-" + hex.EncodeToString(b[:])
+	} else {
+		idemKey = "checkout-" + org.ID + "-" + idemKey
+	}
+	req.Header.Set("Idempotency-Key", idemKey)
 	resp, err := cfg.HTTPClient.Do(req)
 	if err != nil {
 		return "", err

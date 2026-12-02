@@ -83,7 +83,16 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "warning: non-loopback bind without TLS — account and tunnel credentials travel cleartext; set SMALLCLOUD_TLS_CERT/SMALLCLOUD_TLS_KEY or terminate TLS upstream")
 	}
 
-	httpSrv := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	// Tunnel polls hold a request open for the poll window (~25s) and
+	// relayed calls return quickly, so a generous write deadline is safe;
+	// read/header deadlines stop slowloris-style connection exhaustion.
+	httpSrv := &http.Server{
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      2 * time.Minute,
+		IdleTimeout:       2 * time.Minute,
+	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "smallcloud-cp: %v\n", err)
