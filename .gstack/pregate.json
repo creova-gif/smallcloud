@@ -18,8 +18,8 @@
    "cp/cp_test.go"
   ],
   "daemon/*.go": [
-   "alertchannels_test.go",
-   "alerts_test.go",
+   "daemon/alertchannels_test.go",
+   "daemon/alerts_test.go",
    "daemon/audit_test.go",
    "daemon/backup_test.go",
    "daemon/bench_test.go",
@@ -50,10 +50,10 @@
    "daemon/storage_test.go",
    "daemon/ui_test.go",
    "daemon/webhook_test.go",
-   "egress_test.go",
-   "env_test.go",
-   "gate_test.go",
-   "seal_test.go"
+   "daemon/egress_test.go",
+   "daemon/env_test.go",
+   "daemon/gate_test.go",
+   "daemon/seal_test.go"
   ],
   "docs/openapi.yaml": [
    "daemon/openapi_test.go"
@@ -76,8 +76,8 @@
   "templates/**": [],
   "go.mod": [
    "agent/agent_test.go",
-   "alertchannels_test.go",
-   "alerts_test.go",
+   "daemon/alertchannels_test.go",
+   "daemon/alerts_test.go",
    "cli/cli_test.go",
    "cli/client_test.go",
    "cli/doctor_test.go",
@@ -115,15 +115,15 @@
    "daemon/storage_test.go",
    "daemon/ui_test.go",
    "daemon/webhook_test.go",
-   "egress_test.go",
-   "env_test.go",
-   "gate_test.go",
+   "daemon/egress_test.go",
+   "daemon/env_test.go",
+   "daemon/gate_test.go",
    "pkg/config/config_test.go",
    "pkg/config/fuzz_test.go",
    "pkg/core/attestation_test.go",
    "pkg/core/health_test.go",
    "pkg/detect/detect_test.go",
-   "seal_test.go",
+   "daemon/seal_test.go",
    "templates/go-sqlite/main_test.go"
   ],
   "go.sum": [
@@ -170,7 +170,13 @@
    "pkg/core/attestation_test.go",
    "pkg/core/health_test.go",
    "pkg/detect/detect_test.go",
-   "templates/go-sqlite/main_test.go"
+   "templates/go-sqlite/main_test.go",
+   "daemon/alertchannels_test.go",
+   "daemon/alerts_test.go",
+   "daemon/egress_test.go",
+   "daemon/env_test.go",
+   "daemon/gate_test.go",
+   "daemon/seal_test.go"
   ],
   ".gstack/**": [],
   "brand/**": [],
