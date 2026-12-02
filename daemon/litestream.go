@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
 	"sync"
 	"time"
 )
@@ -115,15 +116,22 @@ func renderLitestreamYML(spec ReplicaSpec) string {
 		syncMs = 1000
 	}
 	yml := fmt.Sprintf("dbs:\n  - path: %s\n    replicas:\n      - url: %s\n        sync-interval: %dms\n",
-		spec.DBPath, spec.ReplicaURL, syncMs)
+		yamlScalar(spec.DBPath), yamlScalar(spec.ReplicaURL), syncMs)
 	if spec.AccessKey != "" {
 		yml += fmt.Sprintf("        access-key-id: %s\n        secret-access-key: %s\n",
-			spec.AccessKey, spec.SecretKey)
+			yamlScalar(spec.AccessKey), yamlScalar(spec.SecretKey))
 	}
 	if strings.HasPrefix(spec.ReplicaURL, "s3://") {
 		yml += "        lease:\n          type: s3\n"
 	}
 	return yml
+}
+
+// yamlScalar renders s as a single-quoted YAML scalar — tenant-controlled
+// paths/URLs may contain spaces, '#', or quotes that would otherwise
+// truncate or corrupt the generated config.
+func yamlScalar(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
 // Start (re)launches replication for an app. Missing binary or empty

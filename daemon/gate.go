@@ -85,9 +85,10 @@ func (d *Daemon) handleGate(w http.ResponseWriter, r *http.Request) {
 		target := r.Header.Get("X-Forwarded-Uri")
 		// Same-origin only: the redirect target is client-influenced via
 		// forward headers, so anything that isn't a local path — absolute
-		// URLs and protocol-relative "//host" — falls back to the
-		// request URI.
-		if target == "" || !strings.HasPrefix(target, "/") || strings.HasPrefix(target, "//") {
+		// URLs, protocol-relative "//host", and backslash variants like
+		// "/\evil.com" that browsers normalize to "//evil.com" — falls
+		// back to the request URI.
+		if target == "" || !strings.HasPrefix(target, "/") || strings.HasPrefix(target, "//") || strings.ContainsAny(target, "\\\x00\r\n") {
 			target = r.URL.RequestURI()
 		}
 		if i := strings.IndexByte(target, '?'); i >= 0 {

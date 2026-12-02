@@ -101,10 +101,11 @@ func canonicalRuleKey(r *AlertRule) string {
 	return alertRuleKey(r.OrgID, r.AppName, r.Metric)
 }
 
-// fireKey scopes firing state per app — org-wide rules (AppName "")
-// still fire independently per app.
-func fireKey(ruleID, appName string) string {
-	return ruleID + "|" + appName
+// fireKey scopes firing state per org+rule+app — callers may choose
+// rule IDs, so two orgs can share an ID; without orgID their transitions
+// would suppress or resolve each other's alerts.
+func fireKey(orgID, ruleID, appName string) string {
+	return orgID + "|" + ruleID + "|" + appName
 }
 
 func mintAlertID() string {
@@ -174,8 +175,9 @@ func (e *AlertEngine) Delete(orgID, id string) bool {
 	for k, r := range e.rules {
 		if r.ID == id && r.OrgID == orgID {
 			delete(e.rules, k)
+			prefix := orgID + "|" + id + "|"
 			for fk := range e.firing {
-				if len(fk) > len(id) && fk[:len(id)] == id && fk[len(id)] == '|' {
+				if len(fk) > len(prefix) && fk[:len(prefix)] == prefix {
 					delete(e.firing, fk)
 				}
 			}
@@ -202,7 +204,7 @@ func (e *AlertEngine) List(orgID string, stateFor func(appName string) (AppBudge
 		}
 		if r.AppName == "" {
 			// Org-wide rule: firing if any app in the org is firing.
-			prefix := r.ID + "|"
+			prefix := r.OrgID + "|" + r.ID + "|"
 			for fk, since := range e.firing {
 				if len(fk) > len(prefix) && fk[:len(prefix)] == prefix {
 					st.Firing = true
@@ -214,7 +216,7 @@ func (e *AlertEngine) List(orgID string, stateFor func(appName string) (AppBudge
 		} else if budget, ok := stateFor(r.AppName); ok {
 			st.Value = alertValue(r.Metric, budget)
 			st.Firing = compareAlert(r.Op, st.Value, r.Threshold)
-			if since, ok := e.firing[fireKey(r.ID, r.AppName)]; ok && st.Firing {
+			if since, ok := e.firing[fireKey(r.OrgID, r.ID, r.AppName)]; ok && st.Firing {
 				s := since.UTC().Format(time.RFC3339)
 				st.FiringSince = &s
 			}
@@ -291,7 +293,7 @@ func (e *AlertEngine) Evaluate(orgID, appName string, st AppBudgetState) []Audit
 		}
 		val := alertValue(r.Metric, st)
 		firing := compareAlert(r.Op, val, r.Threshold)
-		fk := fireKey(r.ID, appName)
+		fk := fireKey(orgID, r.ID, appName)
 		_, wasFiring := e.firing[fk]
 		switch {
 		case firing && !wasFiring:

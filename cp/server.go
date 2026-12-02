@@ -60,6 +60,12 @@ type Server struct {
 	regFails   map[string]*regAttempt
 	regMaxFail int
 	regLockFor time.Duration
+
+	// webhookHits throttles the unauthenticated GitHub webhook ingress
+	// per client IP — each admitted delivery occupies a tunnel task.
+	whMu   sync.Mutex
+	whHits map[string]int
+	whWin  time.Time
 }
 
 type regAttempt struct {
@@ -275,6 +281,27 @@ func (s *Server) registerLocked(ip string) bool {
 	defer s.regMu.Unlock()
 	a := s.regFails[ip]
 	return a != nil && time.Now().Before(a.lockedTill)
+}
+
+// webhookLimited reports whether ip exceeded the per-minute webhook
+// ingress budget (120/min — generous for GitHub's delivery bursts,
+// tight enough that a flood can't fill tunnel queues).
+func (s *Server) webhookLimited(ip string) bool {
+	s.whMu.Lock()
+	defer s.whMu.Unlock()
+	if s.whHits == nil {
+		s.whHits = make(map[string]int)
+	}
+	now := time.Now()
+	if now.Sub(s.whWin) >= time.Minute {
+		s.whWin = now
+		s.whHits = make(map[string]int)
+	}
+	if len(s.whHits) > 65536 { // bound memory under IP churn
+		s.whHits = make(map[string]int)
+	}
+	s.whHits[ip]++
+	return s.whHits[ip] > 120
 }
 
 func (s *Server) registerFail(ip string) {
@@ -1434,10 +1461,18 @@ func (s *Server) handlePlacement(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleGitHubWebhook relays a raw GitHub delivery to the daemon that
-// owns the repo binding — verbatim body + signature headers so the
-// daemon's own HMAC check stays end-to-end.
+// handleGitHubWebhook relays a raw GitHub delivery to a daemon that
+// claims the repo — verbatim body + signature headers so the daemon's
+// own HMAC check stays end-to-end. Repo names are self-asserted, so
+// every claimant is tried in claim order until one accepts the
+// signature (non-401/403); squatter claims can delay but not steal a
+// repo's webhooks. Per-IP throttled: the route is unauthenticated and
+// each admitted delivery occupies a tunnel task slot.
 func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
+	if s.webhookLimited(registerClientIP(r)) {
+		writeErr(w, http.StatusTooManyRequests, "too many requests")
+		return
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -1449,43 +1484,66 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		} `json:"repository"`
 	}
 	_ = json.Unmarshal(body, &peek)
-	daemon := s.store.DaemonForRepo(peek.Repository.FullName)
-	if daemon == nil {
+	candidates := s.store.DaemonCandidatesForRepo(peek.Repository.FullName)
+	if len(candidates) == 0 {
 		writeJSON(w, http.StatusAccepted, map[string]string{"outcome": "unbound_repo"})
 		return
 	}
-	// A push triggers deployFromPush on the daemon with no subscription
-	// check of its own — gate here and ack (non-2xx would make GitHub
-	// retry a delivery that can never succeed until billing recovers).
-	if s.store.SubscriptionBlocks(daemon.OrgID) {
-		writeJSON(w, http.StatusAccepted, map[string]string{"outcome": "subscription_inactive"})
-		return
+	var lastRes *TunnelResult
+	for _, daemon := range candidates {
+		// A push triggers deployFromPush on the daemon with no
+		// subscription check of its own — gate here and ack (non-2xx
+		// would make GitHub retry a delivery that can never succeed
+		// until billing recovers). Same hosted-compute gate as
+		// relayOrgRequest/handleRelay (THREAT_MODEL §4.2).
+		if org := s.store.OrgByID(daemon.OrgID); org != nil {
+			if org.Compute == "hosted" && !s.hostedEnabled {
+				continue
+			}
+			if s.store.SubscriptionBlocks(daemon.OrgID) {
+				writeJSON(w, http.StatusAccepted, map[string]string{"outcome": "subscription_inactive"})
+				return
+			}
+		}
+		task := TunnelTask{ID: newID("task"), Method: "POST", Path: "/webhooks/github",
+			Headers: map[string]string{
+				"Content-Type":        r.Header.Get("Content-Type"),
+				"X-Hub-Signature-256": r.Header.Get("X-Hub-Signature-256"),
+				"X-GitHub-Event":      r.Header.Get("X-GitHub-Event"),
+				"X-GitHub-Delivery":   r.Header.Get("X-GitHub-Delivery"),
+			}, Body: body}
+		ch, err := s.store.Enqueue(daemon.ID, task)
+		if err != nil {
+			continue // queue full for this daemon — try the next claimant
+		}
+		select {
+		case res := <-ch:
+			lastRes = &res
+			if res.Status == http.StatusUnauthorized || res.Status == http.StatusForbidden {
+				continue // signature rejected — this claimant doesn't own the repo
+			}
+			for k, v := range res.Headers {
+				w.Header().Set(k, v)
+			}
+			w.WriteHeader(res.Status)
+			_, _ = w.Write(res.Body)
+			return
+		case <-time.After(relayTimeoutFor("POST", "/webhooks/github")):
+			s.store.CancelTask(task.ID)
+		case <-r.Context().Done():
+			s.store.CancelTask(task.ID)
+			return
+		}
 	}
-	task := TunnelTask{ID: newID("task"), Method: "POST", Path: "/webhooks/github",
-		Headers: map[string]string{
-			"Content-Type":        r.Header.Get("Content-Type"),
-			"X-Hub-Signature-256": r.Header.Get("X-Hub-Signature-256"),
-			"X-GitHub-Event":      r.Header.Get("X-GitHub-Event"),
-			"X-GitHub-Delivery":   r.Header.Get("X-GitHub-Delivery"),
-		}, Body: body}
-	ch, err := s.store.Enqueue(daemon.ID, task)
-	if err != nil {
-		writeErr(w, http.StatusServiceUnavailable, err.Error())
-		return
-	}
-	select {
-	case res := <-ch:
-		for k, v := range res.Headers {
+	if lastRes != nil {
+		for k, v := range lastRes.Headers {
 			w.Header().Set(k, v)
 		}
-		w.WriteHeader(res.Status)
-		_, _ = w.Write(res.Body)
-	case <-time.After(relayTimeoutFor("POST", "/webhooks/github")):
-		s.store.CancelTask(task.ID)
-		writeErr(w, http.StatusGatewayTimeout, ErrTaskTimeout.Error())
-	case <-r.Context().Done():
-		s.store.CancelTask(task.ID)
+		w.WriteHeader(lastRes.Status)
+		_, _ = w.Write(lastRes.Body)
+		return
 	}
+	writeErr(w, http.StatusServiceUnavailable, "no claimant daemon available")
 }
 
 // handleTunnelEvents ingests daemon→CP events (binding reports drive the

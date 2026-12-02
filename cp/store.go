@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -119,9 +120,15 @@ type Store struct {
 	taskDaemon map[string]string       // taskID → daemonID (for teardown)
 	queues     map[string][]TunnelTask // daemonID → pending tasks
 	results    map[string]TunnelResult
-	// repoIndex maps repo full_name → daemonID — populated by daemon
-	// binding events so the webhook relay can route deliveries.
+	// repoIndex maps repo full_name → primary daemonID — populated by
+	// daemon binding events so the webhook relay can route deliveries.
 	repoIndex map[string]string
+	// repoClaims maps repo → daemonID → claim time. Repo names are
+	// self-asserted (any linked daemon can report any owner/repo), so
+	// every claimant is kept and the webhook relay tries them in claim
+	// order until one accepts the delivery's signature — first-come
+	// squatting can delay but not permanently steal a repo's webhooks.
+	repoClaims map[string]map[string]int64
 	// lastPersistErr records the most recent backend.Save failure for
 	// callers that can't propagate it (void/bool signatures).
 	lastPersistErr error
@@ -141,15 +148,16 @@ type Store struct {
 // persisted is the durable snapshot — everything except the
 // in-memory tunnel machinery (tasks/queues/results).
 type persisted struct {
-	Accounts   map[string]Account       `json:"accounts"`
-	Orgs       map[string]Org           `json:"orgs"`
-	Links      map[string]Link          `json:"links"`
-	Daemons    map[string]LinkedDaemon  `json:"daemons"`
-	RepoIndex  map[string]string        `json:"repo_index"`
-	Subs       map[string]Subscription  `json:"subs"`
-	Metering   []MeteredSpend           `json:"metering"`
-	Buckets    map[string]ManagedBucket `json:"buckets"`
-	Placements map[string]Placement     `json:"placements"`
+	Accounts   map[string]Account          `json:"accounts"`
+	Orgs       map[string]Org              `json:"orgs"`
+	Links      map[string]Link             `json:"links"`
+	Daemons    map[string]LinkedDaemon     `json:"daemons"`
+	RepoIndex  map[string]string           `json:"repo_index"`
+	RepoClaims map[string]map[string]int64 `json:"repo_claims,omitempty"`
+	Subs       map[string]Subscription     `json:"subs"`
+	Metering   []MeteredSpend              `json:"metering"`
+	Buckets    map[string]ManagedBucket    `json:"buckets"`
+	Placements map[string]Placement        `json:"placements"`
 }
 
 func NewStore(path string) *Store {
@@ -205,6 +213,7 @@ func newStoreWithBackend(b stateBackend) *Store {
 		queues:     make(map[string][]TunnelTask),
 		results:    make(map[string]TunnelResult),
 		repoIndex:  make(map[string]string),
+		repoClaims: make(map[string]map[string]int64),
 		subs:       make(map[string]Subscription),
 		buckets:    make(map[string]ManagedBucket),
 		placements: make(map[string]Placement),
@@ -247,6 +256,15 @@ func (s *Store) load() {
 	if p.RepoIndex != nil {
 		s.repoIndex = p.RepoIndex
 	}
+	if p.RepoClaims != nil {
+		s.repoClaims = p.RepoClaims
+	} else {
+		// Migrate pre-claims state: every indexed repo had exactly one
+		// claimant — record it at time 0 (oldest, tried first).
+		for repo, id := range s.repoIndex {
+			s.repoClaims[repo] = map[string]int64{id: 0}
+		}
+	}
 	if p.Subs != nil {
 		s.subs = p.Subs
 	}
@@ -268,7 +286,7 @@ func (s *Store) load() {
 func (s *Store) persistLocked() error {
 	err := s.backend.Save(&persisted{
 		Accounts: s.Accounts, Orgs: s.Orgs, Links: s.Links,
-		Daemons: s.Daemons, RepoIndex: s.repoIndex, Subs: s.subs,
+		Daemons: s.Daemons, RepoIndex: s.repoIndex, RepoClaims: s.repoClaims, Subs: s.subs,
 		Metering: s.metering, Buckets: s.buckets, Placements: s.placements,
 	})
 	if err != nil {
@@ -407,6 +425,7 @@ var sqliteKeys = []struct {
 	{"links", func(p *persisted) any { return p.Links }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.Links) }},
 	{"daemons", func(p *persisted) any { return p.Daemons }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.Daemons) }},
 	{"repo_index", func(p *persisted) any { return p.RepoIndex }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.RepoIndex) }},
+	{"repo_claims", func(p *persisted) any { return p.RepoClaims }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.RepoClaims) }},
 	{"subs", func(p *persisted) any { return p.Subs }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.Subs) }},
 	{"metering", func(p *persisted) any { return p.Metering }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.Metering) }},
 	{"buckets", func(p *persisted) any { return p.Buckets }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.Buckets) }},
@@ -496,7 +515,7 @@ func (s *Store) AuthenticateAccount(token string) *Account {
 	defer s.mu.Unlock()
 	h := hashSecret(token)
 	for _, a := range s.Accounts {
-		if a.TokenSHA256 == h {
+		if subtle.ConstantTimeCompare([]byte(a.TokenSHA256), []byte(h)) == 1 {
 			acct := a
 			return &acct
 		}
@@ -569,55 +588,86 @@ func (s *Store) NoteSeen(daemonID string) {
 	}
 }
 
-// TrackBinding records repo→daemon routing learned from daemon events.
-// Bindings are org-scoped: a daemon may claim or release a repo only when
-// it is unbound or already bound to a daemon in the same org — otherwise
-// any tenant's daemon could hijack another org's webhook deliveries.
+// TrackBinding records a daemon's claim on a repo for webhook routing.
+// Repo names are self-asserted, so claims are additive: any live daemon
+// may claim any repo, and every claimant is retained — the webhook
+// relay tries claimants in order until one accepts the delivery's
+// signature. A daemon may only withdraw its OWN claim.
 func (s *Store) TrackBinding(daemonID, repo, action string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.bindingWritableLocked(daemonID, repo) {
-		return fmt.Errorf("repo %s is bound to another org", repo)
+	if _, ok := s.Daemons[daemonID]; !ok {
+		return fmt.Errorf("unknown daemon %s", daemonID)
+	}
+	claims := s.repoClaims[repo]
+	if claims == nil {
+		claims = make(map[string]int64)
+		s.repoClaims[repo] = claims
 	}
 	if action == "remove" {
-		delete(s.repoIndex, repo)
+		if _, mine := claims[daemonID]; !mine {
+			return fmt.Errorf("repo %s is not claimed by this daemon", repo)
+		}
+		delete(claims, daemonID)
 	} else {
-		s.repoIndex[repo] = daemonID
+		claims[daemonID] = time.Now().Unix()
 	}
+	s.recomputeRepoPrimaryLocked(repo)
 	return s.persistLocked()
 }
 
-// bindingWritableLocked reports whether daemonID may mutate repo's binding:
-// the daemon must exist, and an existing binding must belong to the same org.
-func (s *Store) bindingWritableLocked(daemonID, repo string) bool {
-	d, ok := s.Daemons[daemonID]
-	if !ok {
-		return false
+// recomputeRepoPrimaryLocked sets repoIndex[repo] to the earliest live
+// claimant (ties by daemon ID for determinism) and drops empty claims.
+// Caller holds s.mu.
+func (s *Store) recomputeRepoPrimaryLocked(repo string) {
+	claims := s.repoClaims[repo]
+	bestID := ""
+	var bestT int64 = 1<<63 - 1
+	for id, t := range claims {
+		if _, ok := s.Daemons[id]; !ok {
+			delete(claims, id)
+			continue
+		}
+		if t < bestT || (t == bestT && id < bestID) {
+			bestT, bestID = t, id
+		}
 	}
-	ownerID, bound := s.repoIndex[repo]
-	if !bound {
-		return true
+	if len(claims) == 0 {
+		delete(s.repoClaims, repo)
+		delete(s.repoIndex, repo)
+		return
 	}
-	owner, ok := s.Daemons[ownerID]
-	return ok && owner.OrgID == d.OrgID
+	s.repoIndex[repo] = bestID
 }
 
-// ReplaceBindingsFor swaps a daemon's repo-index entries for the reported
-// set — heals both missed adds and missed removes after a CP outage.
-// Repos bound to other orgs' daemons are preserved, never stolen.
+// ReplaceBindingsFor reconciles a daemon's repo claims with the set it
+// reports — adds newly bound repos, withdraws claims for repos it no
+// longer binds. Other daemons' claims are never touched.
 func (s *Store) ReplaceBindingsFor(daemonID string, repos []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for repo, id := range s.repoIndex {
-		if id == daemonID {
-			delete(s.repoIndex, repo)
+	if _, ok := s.Daemons[daemonID]; !ok {
+		return
+	}
+	want := make(map[string]bool, len(repos))
+	for _, repo := range repos {
+		want[repo] = true
+	}
+	for repo, claims := range s.repoClaims {
+		if _, mine := claims[daemonID]; mine && !want[repo] {
+			delete(claims, daemonID)
+			s.recomputeRepoPrimaryLocked(repo)
 		}
 	}
-	for _, repo := range repos {
-		if !s.bindingWritableLocked(daemonID, repo) {
-			continue
+	now := time.Now().Unix()
+	for repo := range want {
+		claims := s.repoClaims[repo]
+		if claims == nil {
+			claims = make(map[string]int64)
+			s.repoClaims[repo] = claims
 		}
-		s.repoIndex[repo] = daemonID
+		claims[daemonID] = now
+		s.recomputeRepoPrimaryLocked(repo)
 	}
 	s.persistLocked()
 }
@@ -650,9 +700,10 @@ func (s *Store) DaemonByID(daemonID string) *LinkedDaemon {
 // repo bindings, queued tunnel tasks, waiters. Caller holds s.mu.
 func (s *Store) removeDaemonLocked(daemonID string) {
 	delete(s.Daemons, daemonID)
-	for repo, id := range s.repoIndex {
-		if id == daemonID {
-			delete(s.repoIndex, repo)
+	for repo, claims := range s.repoClaims {
+		if _, mine := claims[daemonID]; mine {
+			delete(claims, daemonID)
+			s.recomputeRepoPrimaryLocked(repo)
 		}
 	}
 	delete(s.queues, daemonID)
@@ -678,7 +729,7 @@ func (s *Store) RemoveDaemon(daemonID string) bool {
 	return true
 }
 
-// DaemonForRepo resolves a repo full_name to its linked daemon.
+// DaemonForRepo resolves a repo full_name to its primary claimant daemon.
 func (s *Store) DaemonForRepo(repo string) *LinkedDaemon {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -692,6 +743,41 @@ func (s *Store) DaemonForRepo(repo string) *LinkedDaemon {
 	}
 	daemon := d
 	return &daemon
+}
+
+// DaemonCandidatesForRepo returns every live daemon claiming repo,
+// ordered by claim time (earliest first) — the webhook relay tries each
+// until one accepts the delivery signature.
+func (s *Store) DaemonCandidatesForRepo(repo string) []*LinkedDaemon {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	claims := s.repoClaims[repo]
+	if len(claims) == 0 {
+		return nil
+	}
+	type cand struct {
+		id string
+		t  int64
+	}
+	cs := make([]cand, 0, len(claims))
+	for id, t := range claims {
+		if _, ok := s.Daemons[id]; ok {
+			cs = append(cs, cand{id, t})
+		}
+	}
+	sort.Slice(cs, func(i, j int) bool {
+		if cs[i].t != cs[j].t {
+			return cs[i].t < cs[j].t
+		}
+		return cs[i].id < cs[j].id
+	})
+	out := make([]*LinkedDaemon, 0, len(cs))
+	for _, c := range cs {
+		d := s.Daemons[c.id]
+		cp := d
+		out = append(out, &cp)
+	}
+	return out
 }
 
 func (s *Store) CreateOrg(accountID, name, compute string) (Org, error) {
@@ -734,6 +820,14 @@ func (s *Store) CreateLink(orgID string) (Link, error) {
 	defer s.mu.Unlock()
 	if _, ok := s.Orgs[orgID]; !ok {
 		return Link{}, fmt.Errorf("org %s not found", orgID)
+	}
+	// Sweep expired links — unused codes otherwise persist forever and
+	// grow state without bound via repeated POST /v1/links.
+	now := time.Now()
+	for code, l := range s.Links {
+		if exp, err := time.Parse(time.RFC3339, l.ExpiresAt); err == nil && now.After(exp) {
+			delete(s.Links, code)
+		}
 	}
 	// 128-bit pairing code — registration is unauthenticated, so the code
 	// is the only secret; 32 bits is brute-forceable inside the TTL.
@@ -842,7 +936,7 @@ func (s *Store) Authenticate(daemonID, secret string) (*LinkedDaemon, error) {
 	if !ok {
 		return nil, ErrDaemonMissing
 	}
-	if d.SecretSHA256 != hashSecret(secret) {
+	if subtle.ConstantTimeCompare([]byte(d.SecretSHA256), []byte(hashSecret(secret))) != 1 {
 		return nil, ErrDaemonMissing
 	}
 	d.LastSeenAt = time.Now().UTC().Format(time.RFC3339)

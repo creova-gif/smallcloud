@@ -2050,31 +2050,45 @@ func secondLinkedDaemon(t *testing.T, store *Store, email, orgName string) Regis
 	return reg
 }
 
-func TestRepoBindingsAreOrgScoped(t *testing.T) {
+func TestRepoBindingsAreMultiClaimant(t *testing.T) {
 	store, _, _, _, _, regA := linkedFixture(t)
 	regB := secondLinkedDaemon(t, store, "b@x.io", "org-b")
 
 	if err := store.TrackBinding(regA.Daemon.ID, "acme/repo", "add"); err != nil {
 		t.Fatal(err)
 	}
-	// A daemon in another org can neither steal nor delete the binding.
-	if err := store.TrackBinding(regB.Daemon.ID, "acme/repo", "add"); err == nil {
-		t.Fatal("cross-org binding steal allowed")
-	}
-	if err := store.TrackBinding(regB.Daemon.ID, "acme/repo", "remove"); err == nil {
-		t.Fatal("cross-org binding remove allowed")
-	}
-	if d := store.DaemonForRepo("acme/repo"); d == nil || d.ID != regA.Daemon.ID {
-		t.Fatal("binding was hijacked")
-	}
-	// Unbound repos remain claimable; foreign-owned entries survive a
-	// bindings snapshot that tries to overwrite them.
-	if err := store.TrackBinding(regB.Daemon.ID, "b/repo", "add"); err != nil {
+	// Claims are additive across orgs — repo names are self-asserted, so
+	// squatting cannot steal deliveries: the webhook relay tries every
+	// claimant until one accepts the HMAC signature.
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/repo", "add"); err != nil {
 		t.Fatal(err)
 	}
-	store.ReplaceBindingsFor(regB.Daemon.ID, []string{"acme/repo", "b/repo", "b/new"})
+	cands := store.DaemonCandidatesForRepo("acme/repo")
+	if len(cands) != 2 {
+		t.Fatalf("expected 2 claimants, got %d", len(cands))
+	}
+	// A daemon may only withdraw its OWN claim.
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/foreign", "remove"); err == nil {
+		t.Fatal("foreign claim remove allowed")
+	}
+	if err := store.TrackBinding(regA.Daemon.ID, "acme/foreign", "add"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/foreign", "remove"); err == nil {
+		t.Fatal("remove of another daemon's claim allowed")
+	}
+	// Withdrawing leaves the other claimant routing.
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/repo", "remove"); err != nil {
+		t.Fatal(err)
+	}
 	if d := store.DaemonForRepo("acme/repo"); d == nil || d.ID != regA.Daemon.ID {
-		t.Fatal("snapshot stole foreign-org binding")
+		t.Fatal("primary claimant lost after co-claimant withdrew")
+	}
+	// Snapshots reconcile only the reporting daemon's claims.
+	store.ReplaceBindingsFor(regB.Daemon.ID, []string{"acme/repo", "b/repo", "b/new"})
+	cands = store.DaemonCandidatesForRepo("acme/repo")
+	if len(cands) != 2 {
+		t.Fatalf("snapshot dropped foreign claim: %d claimants", len(cands))
 	}
 	if d := store.DaemonForRepo("b/new"); d == nil || d.ID != regB.Daemon.ID {
 		t.Fatal("own-org binding missing after snapshot")
