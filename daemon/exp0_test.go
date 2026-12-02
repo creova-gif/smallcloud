@@ -510,3 +510,25 @@ func TestReleaseExistsConflictOnDifferentInputs(t *testing.T) {
 		t.Fatalf("expected ErrReleaseExists for reused id with different inputs, got %v", err)
 	}
 }
+
+func TestSourceStoreFailedUploadLeavesNoNamespace(t *testing.T) {
+	store := NewSourceStore(t.TempDir(), 1<<20)
+	bad := tarBytes(t, map[string]string{"../escape.txt": "x"})
+	for i := 0; i < 3; i++ {
+		app := fmt.Sprintf("bad-%d", i)
+		if _, _, err := store.StageUpload("acme", app, "", bytes.NewReader(bad)); !errors.Is(err, ErrSourceInvalid) {
+			t.Fatalf("expected ErrSourceInvalid, got %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(store.root, "acme", app)); !os.IsNotExist(err) {
+			t.Fatalf("failed upload left namespace %s behind", app)
+		}
+	}
+	if n := store.namespaceCount(); n != 0 {
+		t.Fatalf("failed uploads counted as namespaces: %d", n)
+	}
+	// A good upload to the same app name still works afterwards.
+	bundle := tarBytes(t, map[string]string{"app/main.go": "package main\n"})
+	if _, _, err := store.StageUpload("acme", "bad-0", "", bytes.NewReader(bundle)); err != nil {
+		t.Fatalf("re-upload after failure: %v", err)
+	}
+}

@@ -193,3 +193,30 @@ func TestPreviewInheritsParentSourceRef(t *testing.T) {
 		t.Fatal("expected source resolution error for bogus inherited ref")
 	}
 }
+
+func TestPreviewSlugCollisionRejected(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	deployParent(t, d)
+	// A real (non-preview) app already owns the slug this preview would
+	// derive — a scoped token for the parent must not be able to
+	// overwrite and later reap it.
+	slug := PreviewSlug("micro-crm", "abc123")
+	d.metaMu.Lock()
+	d.appMeta[tenantKey("org-alpha", slug)] = AppMeta{
+		OrgID: "org-alpha", AppName: slug, Domain: slug + ".smallcloud.dev",
+	}
+	d.metaMu.Unlock()
+
+	_, err := d.DeployPreview(PreviewRequest{
+		OrgID: "org-alpha", AppName: "micro-crm", PreviewID: "abc123",
+	}, time.Now().UTC())
+	if !errors.Is(err, ErrPreviewConflict) {
+		t.Fatalf("expected ErrPreviewConflict, got %v", err)
+	}
+	d.metaMu.RLock()
+	m := d.appMeta[tenantKey("org-alpha", slug)]
+	d.metaMu.RUnlock()
+	if m.Preview != nil {
+		t.Fatal("victim app was marked as a preview")
+	}
+}

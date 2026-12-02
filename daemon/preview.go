@@ -26,9 +26,10 @@ type PreviewMeta struct {
 }
 
 var (
-	ErrPreviewLimit  = errors.New("preview limit reached for app")
-	ErrNoPreview     = errors.New("preview not found")
-	ErrNestedPreview = errors.New("previews cannot have previews")
+	ErrPreviewLimit    = errors.New("preview limit reached for app")
+	ErrNoPreview       = errors.New("preview not found")
+	ErrNestedPreview   = errors.New("previews cannot have previews")
+	ErrPreviewConflict = errors.New("preview slug is already in use")
 )
 
 const (
@@ -120,6 +121,19 @@ func (d *Daemon) DeployPreview(req PreviewRequest, now time.Time) (*PreviewResul
 	pv, _ := d.previewLocks.LoadOrStore(previewKey, &sync.Mutex{})
 	pv.(*sync.Mutex).Lock()
 	defer pv.(*sync.Mutex).Unlock()
+
+	// The derived slug escapes the authorized target set — authorize() only
+	// saw the parent app_name. Refuse to deploy onto a slug already owned
+	// by a real app or a different preview, or a scoped token could
+	// overwrite and later reap an app it was never scoped to.
+	slugKey := tenantKey(req.OrgID, slug)
+	d.metaMu.RLock()
+	occupied, slugTaken := d.appMeta[slugKey]
+	d.metaMu.RUnlock()
+	if slugTaken && (occupied.Preview == nil ||
+		occupied.Preview.ParentApp != req.AppName || occupied.Preview.PreviewID != previewID) {
+		return nil, fmt.Errorf("%w: %s", ErrPreviewConflict, slug)
+	}
 
 	// Storm bound: count the parent's live previews.
 	d.metaMu.RLock()

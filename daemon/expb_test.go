@@ -412,3 +412,37 @@ func TestCloudUnlinkRevokesRelayToken(t *testing.T) {
 		t.Fatal("relay token still resolves after unlink")
 	}
 }
+
+func TestOpenModeEnforcesPresentedScopedToken(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	d.SetStateDir(t.TempDir(), 1<<20)
+	// Cloud-linked daemon: only a CP relay token exists (Relay=true), no
+	// env token, no user tokens → open local mode.
+	d.installScopedToken(TokenRecord{
+		ID: "tok_relay", OrgScope: "org-alpha", Relay: true,
+		SecretSHA256: hashSecret("sc_cp_relay"),
+	})
+	h := d.HandlerWithAuth("")
+	body := `{"org_id":"org-beta","app_name":"x"}`
+
+	// Credential-less requests stay open.
+	req := httptest.NewRequest("POST", "/v1/rollback", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden {
+		t.Fatalf("open mode locked out credential-less request: %d", rec.Code)
+	}
+
+	// Presenting the relay token enforces its scope: org-beta is outside
+	// org-alpha → 403. Previously the open-mode shortcut skipped the
+	// lookup entirely and the relayed task ran as admin.
+	req2 := httptest.NewRequest("POST", "/v1/rollback", strings.NewReader(body))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("Authorization", "Bearer sc_cp_relay")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusForbidden {
+		t.Fatalf("relay token bypassed scope in open mode: %d", rec2.Code)
+	}
+}

@@ -159,6 +159,20 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 		// already keeps such daemons on loopback.
 		presented := presentedCredential(r)
 		if token == "" && !d.hasUserTokens() {
+			// Open local mode — credential-less requests stay open, but a
+			// presented credential that resolves to a live token (e.g. a
+			// CP relay token arriving over the tunnel) is still enforced.
+			// Skipping the lookup would run every relayed task as admin.
+			if presented != "" {
+				if scope, err := d.LookupToken(presented); err == nil && scope != nil {
+					if r.URL.Path != "/mcp" && !authorize(r, scope) {
+						writeHTTPErrorCode(w, http.StatusForbidden, "FORBIDDEN", "token scope does not cover this resource")
+						return
+					}
+					mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), scopeContextKey{}, scope)))
+					return
+				}
+			}
 			mux.ServeHTTP(w, r)
 			return
 		}
@@ -481,6 +495,8 @@ func (d *Daemon) handlePreviewDeploy(w http.ResponseWriter, r *http.Request) {
 			writeHTTPErrorCode(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 		case errors.Is(err, ErrNestedPreview):
 			writeHTTPErrorCode(w, http.StatusBadRequest, "NESTED_PREVIEW", err.Error())
+		case errors.Is(err, ErrPreviewConflict):
+			writeHTTPErrorCode(w, http.StatusConflict, "PREVIEW_CONFLICT", err.Error())
 		case errors.Is(err, ErrBudgetExceeded):
 			writeHTTPErrorCode(w, http.StatusPaymentRequired, "BUDGET_EXCEEDED", err.Error())
 		case errors.Is(err, ErrDomainConflict):

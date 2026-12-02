@@ -59,6 +59,9 @@ type SourceStore struct {
 	chunkBytes   map[string]int64
 	chunkTotal   int64
 	chunkBudget  int64
+	// nsMu serializes the namespace check-and-create in StageUpload so
+	// concurrent first uploads can't race past maxSourceNamespaces.
+	nsMu sync.Mutex
 }
 
 // NewSourceStore returns a store rooted at <root>; maxBytes<=0 uses the
@@ -109,16 +112,30 @@ func (s *SourceStore) StageUpload(orgID, appName, expectSHA string, r io.Reader)
 		return "", "", err
 	}
 	appRoot := filepath.Join(s.root, orgID, appName)
+	s.nsMu.Lock()
 	if _, err := os.Stat(appRoot); err != nil {
 		// New namespace — enforce the store-wide app cap before creating
 		// it. Existing apps always pass (updates/deploys to known apps).
 		if n := s.namespaceCount(); n >= maxSourceNamespaces {
+			s.nsMu.Unlock()
 			return "", "", ErrSourceNamespaceLimit
 		}
 	}
-	if err := os.MkdirAll(appRoot, 0o755); err != nil {
+	err = os.MkdirAll(appRoot, 0o755)
+	s.nsMu.Unlock()
+	if err != nil {
 		return "", "", fmt.Errorf("create app build root: %w", err)
 	}
+	// A failed upload must not leave an empty appRoot behind —
+	// namespaceCount would charge it against the cap forever. os.Remove
+	// only succeeds on an empty dir, so pre-existing trees are safe.
+	// Registered before the stageDir defer so it runs after staging is
+	// cleaned up (defers run LIFO).
+	defer func() {
+		if err != nil {
+			_ = os.Remove(appRoot)
+		}
+	}()
 	stageDir, err := os.MkdirTemp(appRoot, ".staging-*")
 	if err != nil {
 		return "", "", fmt.Errorf("create staging dir: %w", err)
