@@ -1281,12 +1281,26 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 				d.metaMu.RLock()
 				meta, hasMeta := d.appMeta[tenantKey(cfg.App.OrgID, cfg.App.Name)]
 				d.metaMu.RUnlock()
-				if hasMeta && (meta.Domain != cfg.App.Domain ||
-					meta.Healthcheck != cfg.App.Healthcheck ||
-					meta.CPUMillicores != cfg.Resources.CPUMillicores ||
-					meta.MemoryMB != cfg.Resources.MemoryMB ||
-					meta.SourceRef != sourceRef) {
-					return nil, fmt.Errorf("%w: %q was deployed with different inputs", ErrReleaseExists, releaseID)
+				if hasMeta {
+					// The fingerprint must cover every deploy input that
+					// changes runtime behavior — env, storage paths and
+					// replica/sync settings included — or a redeploy with
+					// rotated secrets silently no-ops as "idempotent".
+					wantReplica := cfg.Storage.ReplicaURL
+					if wantReplica == "" {
+						wantReplica = d.managedReplicaURL(cfg.App.OrgID, cfg.App.Name)
+					}
+					if meta.Domain != cfg.App.Domain ||
+						meta.Healthcheck != cfg.App.Healthcheck ||
+						meta.CPUMillicores != cfg.Resources.CPUMillicores ||
+						meta.MemoryMB != cfg.Resources.MemoryMB ||
+						meta.SourceRef != sourceRef ||
+						meta.SQLitePath != cfg.Storage.SQLitePath ||
+						meta.ReplicaURL != wantReplica ||
+						meta.SyncMs != cfg.Storage.SyncMs ||
+						!envMapEqual(meta.Env, cfg.Env) {
+						return nil, fmt.Errorf("%w: %q was deployed with different inputs", ErrReleaseExists, releaseID)
+					}
 				}
 				res := &DeploymentResult{
 					OrgID:       cfg.App.OrgID,
@@ -1976,6 +1990,33 @@ func (d *Daemon) LoadState(path string) error {
 		}
 	}
 
+	// Alert-channel webhook secrets get the same at-rest treatment as
+	// app env: sealed when SMALLCLOUD_STATE_KEY is set, plaintext
+	// tolerated (and sealed on next save) when it is not.
+	if d.stateKey != nil {
+		for k, c := range st.AlertChannels {
+			if c.Secret == "" ||
+				!(len(c.Secret) >= len(sealPrefix) && c.Secret[:len(sealPrefix)] == sealPrefix) {
+				continue // empty or legacy plaintext — sealed on next save
+			}
+			plain, err := unsealSecret(d.stateKey, c.Secret)
+			if err != nil {
+				if errors.Is(err, errNotSealedBlob) {
+					continue // plaintext that happens to carry the prefix
+				}
+				return fmt.Errorf("unseal alert channel secret for %s: %w", c.OrgID, err)
+			}
+			c.Secret = plain
+			st.AlertChannels[k] = c
+		}
+	} else {
+		for _, c := range st.AlertChannels {
+			if len(c.Secret) >= len(sealPrefix) && c.Secret[:len(sealPrefix)] == sealPrefix {
+				return fmt.Errorf("state %q contains sealed alert channel secrets but SMALLCLOUD_STATE_KEY is unset", path)
+			}
+		}
+	}
+
 	d.seq = st.Seq
 	d.budget.RestoreStates(st.Budgets)
 	d.alerts.Restore(st.Alerts)
@@ -2112,6 +2153,34 @@ func (d *Daemon) SaveState(path string) error {
 		}
 	}
 
+	alertChannelsCopy := d.alertChannels.snapshot()
+	if d.stateKey != nil {
+		for k, c := range alertChannelsCopy {
+			if c.Secret == "" {
+				continue
+			}
+			secret := c.Secret
+			if len(secret) >= len(sealPrefix) && secret[:len(sealPrefix)] == sealPrefix {
+				// Already sealed (e.g. restored then re-saved without an
+				// unseal path) — re-seal with a fresh nonce like env.
+				pv, err := unsealSecret(d.stateKey, secret)
+				if err != nil {
+					if !errors.Is(err, errNotSealedBlob) {
+						return fmt.Errorf("seal alert channel secret for %s: %w", c.OrgID, err)
+					}
+				} else {
+					secret = pv
+				}
+			}
+			sealed, err := sealSecret(d.stateKey, []byte(secret))
+			if err != nil {
+				return fmt.Errorf("seal alert channel secret for %s: %w", c.OrgID, err)
+			}
+			c.Secret = sealed
+			alertChannelsCopy[k] = c
+		}
+	}
+
 	st := DaemonState{
 		Seq:           d.seq,
 		Budgets:       d.budget.SnapshotStates(),
@@ -2126,7 +2195,7 @@ func (d *Daemon) SaveState(path string) error {
 		Tokens:        tokensCopy,
 		CloudLink:     d.cloudLinkSnapshot(),
 		Alerts:        d.alerts.Snapshot(),
-		AlertChannels: d.alertChannels.snapshot(),
+		AlertChannels: alertChannelsCopy,
 	}
 
 	data, err := json.MarshalIndent(st, "", "  ")

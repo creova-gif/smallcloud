@@ -532,3 +532,34 @@ func TestSourceStoreFailedUploadLeavesNoNamespace(t *testing.T) {
 		t.Fatalf("re-upload after failure: %v", err)
 	}
 }
+
+func TestIdempotentDeployDetectsEnvAndStorageChanges(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	d.SetRuntime(&stubContainerRuntime{upstream: "127.0.0.1:18001"})
+
+	if _, err := d.Deploy(sampleConfig(), "v1"); err != nil {
+		t.Fatalf("first deploy: %v", err)
+	}
+	// Identical redeploy stays idempotent.
+	if _, err := d.Deploy(sampleConfig(), "v1"); err != nil {
+		t.Fatalf("identical redeploy: %v", err)
+	}
+	// Rotated env must not silently no-op as idempotent.
+	rotated := sampleConfig()
+	rotated.Env = map[string]string{"API_KEY": "new-secret"}
+	if _, err := d.Deploy(rotated, "v1"); !errors.Is(err, ErrReleaseExists) {
+		t.Fatalf("env change: got %v, want ErrReleaseExists", err)
+	}
+	// Changed storage replica path likewise.
+	moved := sampleConfig()
+	moved.Storage.ReplicaURL = "s3://other-bucket/path"
+	if _, err := d.Deploy(moved, "v1"); !errors.Is(err, ErrReleaseExists) {
+		t.Fatalf("replica change: got %v, want ErrReleaseExists", err)
+	}
+	// Changed sqlite path likewise.
+	relocated := sampleConfig()
+	relocated.Storage.SQLitePath = "/data/other.db"
+	if _, err := d.Deploy(relocated, "v1"); !errors.Is(err, ErrReleaseExists) {
+		t.Fatalf("sqlite path change: got %v, want ErrReleaseExists", err)
+	}
+}

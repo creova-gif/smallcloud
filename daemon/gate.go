@@ -101,9 +101,13 @@ func (d *Daemon) handleGate(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		// Secure only over TLS — browsers refuse Secure cookies on plain
+		// HTTP, which would strand the share token after the ?key=
+		// redirect strips it from the URL.
 		http.SetCookie(w, &http.Cookie{
 			Name: "sc_key", Value: token, Path: "/",
-			HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
+			HttpOnly: true, Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
+			SameSite: http.SameSiteLaxMode,
 		})
 		http.Redirect(w, r, target, http.StatusFound)
 		return

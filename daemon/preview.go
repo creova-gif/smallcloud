@@ -198,6 +198,12 @@ func (d *Daemon) DeployPreview(req PreviewRequest, now time.Time) (*PreviewResul
 		cfg.Budget.MaxMonthlyUSD = 0.50 // floor when the parent has no cap
 	}
 	cfg.App.Port = 8000
+	// The parent's replica destination must never be inherited: the
+	// preview slug would run a second litestream writer against the
+	// parent's replica path, interleaving generations from ephemeral
+	// PR code with production data. Empty lets deployWithSourceNS
+	// substitute this slug's own managed replica (or none for BYO).
+	cfg.Storage.ReplicaURL = ""
 
 	releaseID := req.ReleaseID
 	sourceRef := req.SourceRef
@@ -224,6 +230,10 @@ func (d *Daemon) DeployPreview(req PreviewRequest, now time.Time) (*PreviewResul
 			ExpiresAt: now.Add(ttl).UTC(),
 			MaxUSD:    maxUSD,
 		}
+		// A private parent's preview must stay behind the same gate —
+		// the slug is new so deployWithSourceNS had no prevMeta to
+		// inherit visibility from, and an empty value renders public.
+		m.Visibility = parentMeta.Visibility
 		d.appMeta[tenantKey(req.OrgID, slug)] = m
 	}
 	d.metaMu.Unlock()

@@ -1211,7 +1211,7 @@ func testManagedStorage() *ManagedStorage {
 }
 
 func TestDaemonBucketProvisioning(t *testing.T) {
-	store, h, _, _, _, reg := linkedFixture(t)
+	store, h, _, _, org, reg := linkedFixture(t)
 	auth := "Bearer " + reg.Daemon.ID + ":" + reg.Secret
 
 	// No storage backend configured → honest 404, no placeholder creds.
@@ -1223,10 +1223,22 @@ func TestDaemonBucketProvisioning(t *testing.T) {
 		t.Fatalf("unconfigured bucket: %d %s", rec.Code, rec.Body)
 	}
 
-	// Configured backend → real bucket record with connection params.
+	// Configured backend but linked (customer-controlled) daemon and no
+	// shared-creds opt-in → 404: bucket-wide S3 creds must not leak to
+	// a tenant that can read every org's replica prefix.
 	srv2 := NewServer(store)
 	srv2.SetManagedStorage(testManagedStorage())
 	h2 := srv2.Handler()
+	req = httptest.NewRequest(http.MethodGet, "/v1/daemons/bucket", nil)
+	req.Header.Set("Authorization", auth)
+	rec = httptest.NewRecorder()
+	h2.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("linked bucket without opt-in: %d %s", rec.Code, rec.Body)
+	}
+
+	// Explicit operator opt-in → linked daemon may pull the shared creds.
+	srv2.SetSharedBucketCreds(true)
 	req = httptest.NewRequest(http.MethodGet, "/v1/daemons/bucket", nil)
 	req.Header.Set("Authorization", auth)
 	rec = httptest.NewRecorder()
@@ -1261,6 +1273,25 @@ func TestDaemonBucketProvisioning(t *testing.T) {
 	_ = json.NewDecoder(rec.Body).Decode(&out2)
 	if out2.Bucket.AccessKey != out.Bucket.AccessKey {
 		t.Fatal("bucket re-minted instead of reused")
+	}
+
+	// Hosted-compute orgs are operator-run — they may pull the shared
+	// creds even without the linked-daemon opt-in.
+	srv3 := NewServer(store)
+	srv3.SetManagedStorage(testManagedStorage())
+	h3 := srv3.Handler()
+	hostedOrg, _ := store.CreateOrg(org.AccountID, "hosted-acme", "hosted")
+	hostedLink, _ := store.CreateLink(hostedOrg.ID)
+	hostedReg, err := store.RegisterDaemon(hostedLink.Code, "hosted-node")
+	if err != nil {
+		t.Fatalf("hosted register: %v", err)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/v1/daemons/bucket", nil)
+	req.Header.Set("Authorization", "Bearer "+hostedReg.Daemon.ID+":"+hostedReg.Secret)
+	rec = httptest.NewRecorder()
+	h3.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("hosted bucket: %d %s", rec.Code, rec.Body)
 	}
 }
 
@@ -2345,5 +2376,135 @@ func TestMeteringRejectsOversizedKeys(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 for %+v, got %d", extra, rec.Code)
 		}
+	}
+}
+
+func TestWebhookRelaySkipsFailingClaimant(t *testing.T) {
+	store, h, _, _, _, regA := linkedFixture(t)
+	// Second claimant must be a different org — BYO orgs evict prior
+	// daemon credentials on re-register, so one org can't hold two.
+	acct2, _ := store.CreateAccount("other@x.io")
+	org2, err := store.CreateOrg(acct2.ID, "other", "linked")
+	if err != nil {
+		t.Fatalf("org2: %v", err)
+	}
+	link2, err := store.CreateLink(org2.ID)
+	if err != nil {
+		t.Fatalf("link2: %v", err)
+	}
+	regB, err := store.RegisterDaemon(link2.Code, "second")
+	if err != nil {
+		t.Fatalf("register2: %v", err)
+	}
+	// Both daemons claim the repo; regA answers 503 (e.g. no webhook
+	// secret configured) — the relay must still reach regB's 202.
+	if err := store.TrackBinding(regA.Daemon.ID, "acme/app-repo", "add"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/app-repo", "add"); err != nil {
+		t.Fatal(err)
+	}
+	answer := func(d *LinkedDaemon, status int, body string) {
+		for i := 0; i < 400; i++ {
+			if task := store.Poll(d.ID, 50*time.Millisecond); task != nil {
+				if task.Path != "/webhooks/github" {
+					return
+				}
+				_ = store.Resolve(d.ID, TunnelResult{
+					ID: task.ID, Status: status,
+					Headers: map[string]string{"Content-Type": "application/json"},
+					Body:    []byte(body),
+				})
+				return
+			}
+		}
+	}
+	go answer(&regA.Daemon, 503, `{"error":"no webhook secret"}`)
+	go answer(&regB.Daemon, 202, `{"outcome":"deploy"}`)
+
+	payload := `{"repository":{"full_name":"acme/app-repo"},"ref":"refs/heads/main"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/github", bytes.NewReader([]byte(payload)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("relay must reach the accepting claimant: %d %s", rec.Code, rec.Body)
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte(`"outcome":"deploy"`)) {
+		t.Fatalf("webhook body: %s", rec.Body)
+	}
+}
+
+func TestRepoClaimsValidatedAndBounded(t *testing.T) {
+	store, _, _, _, _, reg := linkedFixture(t)
+
+	// Malformed repo names are rejected outright.
+	for _, bad := range []string{
+		"", "noslash", "a/b/c", "a b/c", "a/../b", "a//b",
+		strings.Repeat("x", maxRepoClaimLen+1) + "/y",
+		"owner/" + strings.Repeat("x", maxRepoClaimLen),
+	} {
+		if err := store.TrackBinding(reg.Daemon.ID, bad, "add"); err == nil {
+			t.Fatalf("invalid repo claim accepted: %q", bad)
+		}
+	}
+
+	// Snapshot path drops invalid repos instead of persisting them.
+	store.ReplaceBindingsFor(reg.Daemon.ID, []string{"ok/repo", "bad repo!", "x", "ok/repo"})
+	if d := store.DaemonForRepo("ok/repo"); d == nil || d.ID != reg.Daemon.ID {
+		t.Fatal("valid repo missing after snapshot")
+	}
+	if store.DaemonForRepo("bad repo!") != nil || store.DaemonForRepo("x") != nil {
+		t.Fatal("invalid repo persisted via snapshot")
+	}
+
+	// Per-daemon claim cap bounds self-asserted state growth.
+	for i := 0; i < maxRepoClaimsPerDaemon+10; i++ {
+		_ = store.TrackBinding(reg.Daemon.ID, fmt.Sprintf("org%d/repo%d", i, i), "add")
+	}
+	mine := 0
+	for _, claims := range store.repoClaims {
+		if _, ok := claims[reg.Daemon.ID]; ok {
+			mine++
+		}
+	}
+	if mine != maxRepoClaimsPerDaemon {
+		t.Fatalf("expected %d claims capped, got %d", maxRepoClaimsPerDaemon, mine)
+	}
+}
+
+func TestStripeWebhookUnresolvedOrgRetries(t *testing.T) {
+	store := NewStore(t.TempDir() + "/state.json")
+	srv := NewServer(store)
+	srv.SetStripeSecret("whsec_test")
+	h := srv.Handler()
+
+	// A subscription lifecycle event for an org Stripe metadata cannot
+	// resolve must 500 so Stripe retries — a 202 would silently drop the
+	// subscription record and leave billing fail-open.
+	for _, typ := range []string{
+		"customer.subscription.created",
+		"customer.subscription.updated",
+		"customer.subscription.deleted",
+		"invoice.payment_failed",
+	} {
+		payload := `{"type":"` + typ + `","data":{"object":{"id":"sub_x","customer":"cus_x","metadata":{}}}}`
+		req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/stripe", bytes.NewReader([]byte(payload)))
+		req.Header.Set("Stripe-Signature", stripeSig([]byte(payload), "whsec_test", time.Now().Unix()))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("%s unresolved org: got %d, want 500", typ, rec.Code)
+		}
+	}
+
+	// Unrelated event types still 202-ack when the org is unresolved.
+	payload := `{"type":"customer.created","data":{"object":{"id":"cus_x","metadata":{}}}}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/stripe", bytes.NewReader([]byte(payload)))
+	req.Header.Set("Stripe-Signature", stripeSig([]byte(payload), "whsec_test", time.Now().Unix()))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK && rec.Code != http.StatusAccepted {
+		t.Fatalf("unrelated event unresolved org: got %d", rec.Code)
 	}
 }

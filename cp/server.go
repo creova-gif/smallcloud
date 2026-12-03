@@ -54,6 +54,12 @@ type Server struct {
 	stripeCheckout *StripeCheckout // subscription-creation config
 	hostedEnabled  bool            // §4.2 gate: hosted compute sells only behind compute isolation
 	managed        *ManagedStorage // real object-storage backend for managed replica buckets
+	// sharedBucketCreds lets linked (customer-controlled) daemons pull the
+	// bucket-wide managed-storage credentials. Off by default: those creds
+	// are scoped to the whole bucket, not the org prefix, so only
+	// operator-run hosted daemons may receive them unless the operator
+	// explicitly accepts the cross-tenant exposure.
+	sharedBucketCreds bool
 
 	// registerFails throttles unauthenticated daemon pairing attempts per
 	// client IP — the pairing code is the only credential on that route.
@@ -90,6 +96,11 @@ func (s *Server) SetHostedEnabled(on bool) { s.hostedEnabled = on }
 // managed replica buckets. Without it, /v1/daemons/bucket reports
 // not-configured and daemons keep BYO replica URLs.
 func (s *Server) SetManagedStorage(ms *ManagedStorage) { s.managed = ms }
+
+// SetSharedBucketCreds acknowledges that managed-bucket credentials are
+// bucket-wide and may be handed to linked (customer-controlled) daemons.
+// Without it, /v1/daemons/bucket only serves hosted-compute orgs.
+func (s *Server) SetSharedBucketCreds(on bool) { s.sharedBucketCreds = on }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -1531,15 +1542,21 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		select {
 		case res := <-ch:
 			lastRes = &res
-			if res.Status == http.StatusUnauthorized || res.Status == http.StatusForbidden {
-				continue // signature rejected — this claimant doesn't own the repo
+			if res.Status >= 200 && res.Status < 300 {
+				for k, v := range res.Headers {
+					w.Header().Set(k, v)
+				}
+				w.WriteHeader(res.Status)
+				_, _ = w.Write(res.Body)
+				return
 			}
-			for k, v := range res.Headers {
-				w.Header().Set(k, v)
-			}
-			w.WriteHeader(res.Status)
-			_, _ = w.Write(res.Body)
-			return
+			// Any non-2xx — signature rejected (401/403), daemon error
+			// (5xx, e.g. no webhook secret configured), or unexpected —
+			// means this claimant did not accept the delivery. Keep
+			// trying claimants: repo claims are self-asserted, so a
+			// squatter must not be able to end the relay for the real
+			// owner by erroring.
+			continue
 		case <-time.After(relayTimeoutFor("POST", "/webhooks/github")):
 			s.store.CancelTask(task.ID)
 		case <-r.Context().Done():

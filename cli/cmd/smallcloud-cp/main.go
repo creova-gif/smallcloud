@@ -85,6 +85,12 @@ func run() int {
 	if ms.Configured() {
 		srv.SetManagedStorage(ms)
 		fmt.Fprintf(os.Stderr, "smallcloud-cp: managed replica storage enabled (bucket %s)\n", ms.Bucket)
+		if os.Getenv("SMALLCLOUD_S3_SHARED_CREDS") == "1" {
+			srv.SetSharedBucketCreds(true)
+			fmt.Fprintln(os.Stderr, "smallcloud-cp: WARNING — SMALLCLOUD_S3_SHARED_CREDS=1 hands bucket-wide S3 credentials to linked daemons; any tenant can read every org's replica prefix")
+		} else {
+			fmt.Fprintln(os.Stderr, "smallcloud-cp: managed bucket credentials restricted to hosted-compute daemons (set SMALLCLOUD_S3_SHARED_CREDS=1 to share with linked daemons)")
+		}
 	} else {
 		fmt.Fprintln(os.Stderr, "smallcloud-cp: managed replica storage disabled (set SMALLCLOUD_S3_BUCKET/ACCESS_KEY/SECRET_KEY to enable)")
 	}

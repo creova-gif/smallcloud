@@ -273,10 +273,15 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 		orgID = s.store.OrgForStripeRef(subID, ev.Data.Object.Customer)
 	}
 	if orgID == "" {
-		if ev.Type == "invoice.payment_failed" {
-			// payment_failed may arrive before subscription.created is
-			// processed — a 2xx would permanently lose the past_due
-			// transition; 500 makes Stripe retry the delivery.
+		switch ev.Type {
+		case "invoice.payment_failed",
+			"customer.subscription.created",
+			"customer.subscription.updated",
+			"customer.subscription.deleted":
+			// Lifecycle events may arrive before checkout metadata is
+			// resolvable — a 2xx would permanently drop them (Stripe
+			// does not retry), leaving the org without a subscription
+			// record and billing-gating fail-open. 500 retries.
 			writeErr(w, http.StatusInternalServerError, "org unresolved")
 			return
 		}

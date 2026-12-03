@@ -22,6 +22,9 @@ func newCPFixture(t *testing.T) (*httptest.Server, *cp.Store, string, string) {
 	cpSrv.SetManagedStorage(&cp.ManagedStorage{
 		Bucket: "sc-managed", AccessKey: "AKIATEST", SecretKey: "s3cr3t",
 	})
+	// Fixture orgs are "linked"; tests exercise the managed-bucket pull,
+	// which the CP gates behind the shared-creds opt-in for linked daemons.
+	cpSrv.SetSharedBucketCreds(true)
 	srv := httptest.NewServer(cpSrv.Handler())
 	t.Cleanup(srv.Close)
 

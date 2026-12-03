@@ -298,3 +298,36 @@ func TestDeleteAppRollsUpPreviewSpend(t *testing.T) {
 		t.Fatal("preview budget state should be deleted after rollup")
 	}
 }
+
+func TestDeployPreviewDoesNotInheritReplicaOrVisibility(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	deployParent(t, d)
+
+	// Parent has a BYO replica destination and is private — the preview
+	// must get neither: a second litestream writer on the parent's
+	// replica path would interleave ephemeral PR data with production,
+	// and a public preview would bypass the parent's gate.
+	d.metaMu.Lock()
+	key := tenantKey("org-alpha", "micro-crm")
+	m := d.appMeta[key]
+	m.Visibility = "private"
+	m.ReplicaURL = "s3://byo-bucket/prod"
+	d.appMeta[key] = m
+	d.metaMu.Unlock()
+
+	res, err := d.DeployPreview(PreviewRequest{
+		OrgID: "org-alpha", AppName: "micro-crm", PreviewID: "abc123",
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("DeployPreview: %v", err)
+	}
+	d.metaMu.RLock()
+	pm := d.appMeta[tenantKey("org-alpha", res.Slug)]
+	d.metaMu.RUnlock()
+	if pm.ReplicaURL == "s3://byo-bucket/prod" {
+		t.Fatal("preview inherited parent's BYO replica destination")
+	}
+	if pm.Visibility != "private" {
+		t.Fatalf("preview visibility = %q, want private", pm.Visibility)
+	}
+}

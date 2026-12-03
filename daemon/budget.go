@@ -103,6 +103,20 @@ func tenantKey(orgID, appName string) string {
 	return orgID + "/" + appName
 }
 
+// envMapEqual compares env maps by content — nil and empty are equal,
+// unlike reflect.DeepEqual.
+func envMapEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
 // maxMonthlyBudgetUSD mirrors config.Validate's safety cap — the API
 // paths that bypass config validation (POST /v1/meter, /v1/org-quota, the
 // CP budget relay) must not accept a larger ceiling either.

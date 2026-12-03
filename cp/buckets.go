@@ -116,6 +116,16 @@ func (s *Server) handleDaemonBucket(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
+	// The managed bucket credential pair is bucket-wide: it can read and
+	// write every org's <org>/<app> replica prefix, not just this daemon's.
+	// Hand it only to operator-run hosted daemons, or to linked daemons
+	// when the operator explicitly opted into shared credentials —
+	// a customer-controlled daemon must never receive them silently.
+	if org := s.store.OrgByID(d.OrgID); org == nil ||
+		(org.Compute != "hosted" && !s.sharedBucketCreds) {
+		writeErr(w, http.StatusNotFound, "managed replica storage not configured")
+		return
+	}
 	b := s.store.ProvisionBucket(d.OrgID, s.managed)
 	if b == nil {
 		writeErr(w, http.StatusNotFound, "managed replica storage not configured")

@@ -588,6 +588,61 @@ func (s *Store) NoteSeen(daemonID string) {
 	}
 }
 
+// maxRepoClaimLen bounds a repo full_name ("owner/name") accepted into
+// repoClaims — daemon-reported strings are self-asserted and otherwise
+// grow persisted CP state without limit.
+const maxRepoClaimLen = 200
+
+// maxRepoClaimsPerDaemon and maxRepoClaimsTotal bound repoClaims the same
+// way maxMeteringRows bounds the spend ledger: a registered daemon can
+// self-serve a credential and then grow state.json without limit.
+const (
+	maxRepoClaimsPerDaemon = 256
+	maxRepoClaimsTotal     = 8192
+)
+
+// validRepoClaim reports whether repo is a plausible "owner/name" pair —
+// two dot/dash/underscore/alnum segments, nothing else.
+func validRepoClaim(repo string) bool {
+	if repo == "" || len(repo) > maxRepoClaimLen {
+		return false
+	}
+	parts := strings.Split(repo, "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return false
+	}
+	for _, p := range parts {
+		for _, c := range p {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+				c == '-' || c == '_' || c == '.') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// repoClaimRoomLocked reports whether daemonID may claim repo under the
+// per-daemon and global caps. Caller holds s.mu.
+func (s *Store) repoClaimRoomLocked(daemonID, repo string) bool {
+	if !validRepoClaim(repo) {
+		return false
+	}
+	if _, claimed := s.repoClaims[repo][daemonID]; claimed {
+		return true // refresh of an existing claim is always allowed
+	}
+	if _, exists := s.repoClaims[repo]; !exists && len(s.repoClaims) >= maxRepoClaimsTotal {
+		return false
+	}
+	mine := 0
+	for _, claims := range s.repoClaims {
+		if _, ok := claims[daemonID]; ok {
+			mine++
+		}
+	}
+	return mine < maxRepoClaimsPerDaemon
+}
+
 // TrackBinding records a daemon's claim on a repo for webhook routing.
 // Repo names are self-asserted, so claims are additive: any live daemon
 // may claim any repo, and every claimant is retained — the webhook
@@ -598,6 +653,9 @@ func (s *Store) TrackBinding(daemonID, repo, action string) error {
 	defer s.mu.Unlock()
 	if _, ok := s.Daemons[daemonID]; !ok {
 		return fmt.Errorf("unknown daemon %s", daemonID)
+	}
+	if action != "remove" && !s.repoClaimRoomLocked(daemonID, repo) {
+		return fmt.Errorf("repo claim rejected: invalid name or claim limit reached")
 	}
 	claims := s.repoClaims[repo]
 	if claims == nil {
@@ -651,7 +709,9 @@ func (s *Store) ReplaceBindingsFor(daemonID string, repos []string) {
 	}
 	want := make(map[string]bool, len(repos))
 	for _, repo := range repos {
-		want[repo] = true
+		if validRepoClaim(repo) {
+			want[repo] = true
+		}
 	}
 	for repo, claims := range s.repoClaims {
 		if _, mine := claims[daemonID]; mine && !want[repo] {
@@ -660,7 +720,14 @@ func (s *Store) ReplaceBindingsFor(daemonID string, repos []string) {
 		}
 	}
 	now := time.Now().Unix()
-	for repo := range want {
+	for _, repo := range repos {
+		if !want[repo] {
+			continue
+		}
+		want[repo] = false // each repo claims once even if reported twice
+		if !s.repoClaimRoomLocked(daemonID, repo) {
+			continue // invalid name or claim cap — skip, don't grow state
+		}
 		claims := s.repoClaims[repo]
 		if claims == nil {
 			claims = make(map[string]int64)

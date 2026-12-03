@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -212,5 +213,38 @@ func TestAlertChannelBlocksPrivateTargets(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("opt-out put: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestAlertChannelSecretSealedAtRest(t *testing.T) {
+	d := newTestServerDaemon(t)
+	d.SetStateKey("test-passphrase")
+	if err := d.alertChannels.set("acme", "https://hooks.example.com/x", "whsec"); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := d.SaveState(path); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read state: %v", err)
+	}
+	if strings.Contains(string(raw), "whsec") {
+		t.Fatal("alert channel secret stored in plaintext")
+	}
+	d2 := newTestServerDaemon(t)
+	d2.SetStateKey("test-passphrase")
+	if err := d2.LoadState(path); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	ch, ok := d2.alertChannels.get("acme")
+	if !ok || ch.Secret != "whsec" {
+		t.Fatalf("secret not unsealed on load: %+v", ch)
+	}
+	// Sealed state without the key must fail loudly, not silently drop.
+	d3 := newTestServerDaemon(t)
+	if err := d3.LoadState(path); err == nil {
+		t.Fatal("expected error loading sealed state without key")
 	}
 }
