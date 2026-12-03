@@ -263,6 +263,19 @@ func RateLimitMiddleware(limiter *RateLimiter, nowFn func() time.Time) func(http
 	return RateLimitMiddlewareWithProxies(limiter, nil, nowFn)
 }
 
+// isChunkUploadPath reports whether path is exactly
+// PUT /v1/apps/{org}/{app}/source/chunks/{upload} — the only route the
+// chunk-upload rate-limit exemption covers.
+func isChunkUploadPath(method, path string) bool {
+	if method != http.MethodPut {
+		return false
+	}
+	parts := strings.Split(path, "/")
+	return len(parts) == 8 && parts[1] == "v1" && parts[2] == "apps" &&
+		parts[3] != "" && parts[4] != "" &&
+		parts[5] == "source" && parts[6] == "chunks" && parts[7] != ""
+}
+
 func RateLimitMiddlewareWithProxies(limiter *RateLimiter, trusted []net.IPNet, nowFn func() time.Time) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		if limiter == nil {
@@ -277,7 +290,9 @@ func RateLimitMiddlewareWithProxies(limiter *RateLimiter, trusted []net.IPNet, n
 			// bundle needs ~1024 requests, far past any per-minute limit.
 			// Sessions are already bounded by maxChunkSessions and the
 			// staged-bytes ledger, so the limiter adds nothing here.
-			if r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/source/chunks/") {
+			// Anchored to the exact route shape — a substring match would
+			// exempt any path that merely contains "/source/chunks/".
+			if isChunkUploadPath(r.Method, r.URL.Path) {
 				next.ServeHTTP(w, r)
 				return
 			}

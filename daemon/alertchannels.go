@@ -309,8 +309,20 @@ func (d *Daemon) SetAlertChannel(orgID, rawURL, secret string) error {
 	}
 	d.persistNow()
 	d.audit.Record(AuditEvent{Type: "alert_channel_set", OrgID: orgID,
-		Detail: "url=" + strings.TrimSpace(rawURL)})
+		Detail: "url=" + auditSafeURL(rawURL)})
 	return nil
+}
+
+// auditSafeURL reduces a webhook URL to scheme://host for audit logs.
+// Webhook credentials live in the path (Slack/Discord hooks embed the
+// token there), so the raw URL must never persist in state.json audit
+// events.
+func auditSafeURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return "(redacted)"
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 // DeleteAlertChannel removes the org's channel.

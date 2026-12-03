@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"math"
 	"os"
 	"strconv"
@@ -182,9 +183,11 @@ func (d *Daemon) meterTick(cfg MeteringConfig, now time.Time) {
 			}
 			d.meterMu.Unlock()
 			if due && pending > 0 {
-				// ErrBudgetExceeded is expected — the breaker callback owns the
-				// halt; the spend still counted.
-				if _, err := d.RecordSpend(delta.OrgID, delta.AppName, pending); err == nil {
+				// Budget errors still applied the spend — the breaker
+				// callback owns the halt. Any other error means the ledger
+				// write failed, so restore pending and let a later tick
+				// retry rather than silently dropping accrued spend.
+				if _, err := d.RecordSpend(delta.OrgID, delta.AppName, pending); err == nil || errors.Is(err, ErrBudgetExceeded) {
 					d.audit.Record(AuditEvent{
 						Type:    "meter_tick",
 						OrgID:   delta.OrgID,
@@ -194,6 +197,12 @@ func (d *Daemon) meterTick(cfg MeteringConfig, now time.Time) {
 							" bytes=" + strconv.FormatInt(bytes, 10) +
 							" errs=" + strconv.FormatInt(errs, 10),
 					})
+				} else {
+					d.meterMu.Lock()
+					if l := d.meterLedger[key]; l != nil {
+						l.pending += pending
+					}
+					d.meterMu.Unlock()
 				}
 			}
 		}
