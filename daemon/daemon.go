@@ -441,6 +441,11 @@ func (d *Daemon) Drill(ctx context.Context, orgID, appName string) (*DrillReceip
 		receipt.Detail += " restart failed: " + err.Error()
 	} else {
 		receipt.RestoredRunning = true
+		// The drill stopped the standby too — leaving it down silently
+		// halves redundancy while the route still points at it.
+		if route.StandbyReleaseID != "" {
+			_, _ = d.ensureReleaseRunning(ctx, route, route.StandbyReleaseID, route.StandbyUpstream)
+		}
 	}
 
 	d.audit.Record(AuditEvent{
@@ -1375,6 +1380,11 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 		SourceRef:     sourceRef,
 		Visibility:    prevMeta.Visibility,
 		ShareHashes:   prevMeta.ShareHashes,
+		// Carry release spec snapshots forward — rebuilding the map
+		// each deploy would orphan every older release's spec, and a
+		// standby/rollback restart would silently inherit the newest
+		// deploy's config.
+		Releases: prevMeta.Releases,
 	}
 	d.metaMu.Unlock()
 	restoreMeta := func() {
@@ -1978,13 +1988,31 @@ func (d *Daemon) LoadState(path string) error {
 				return fmt.Errorf("unseal env for %s/%s: %w", v.OrgID, v.AppName, err)
 			}
 			v.Env = env
+			// Per-release spec snapshots carry their own Env copy —
+			// unseal it too or ensureReleaseRunning would restart a
+			// release with sealed blobs as literal env values.
+			for rid, spec := range v.Releases {
+				senv, err := unsealEnvMap(d.stateKey, spec.Env)
+				if err != nil {
+					return fmt.Errorf("unseal release %s env for %s/%s: %w", rid, v.OrgID, v.AppName, err)
+				}
+				spec.Env = senv
+				v.Releases[rid] = spec
+			}
 			st.AppMeta[k] = v
 		}
 	} else {
 		for _, v := range st.AppMeta {
-			for _, e := range v.Env {
-				if len(e) >= len(sealPrefix) && e[:len(sealPrefix)] == sealPrefix {
-					return fmt.Errorf("state %q contains sealed env but SMALLCLOUD_STATE_KEY is unset", path)
+			envs := make([]map[string]string, 0, len(v.Releases)+1)
+			envs = append(envs, v.Env)
+			for _, spec := range v.Releases {
+				envs = append(envs, spec.Env)
+			}
+			for _, env := range envs {
+				for _, e := range env {
+					if len(e) >= len(sealPrefix) && e[:len(sealPrefix)] == sealPrefix {
+						return fmt.Errorf("state %q contains sealed env but SMALLCLOUD_STATE_KEY is unset", path)
+					}
 				}
 			}
 		}
@@ -2138,6 +2166,16 @@ func (d *Daemon) SaveState(path string) error {
 				return fmt.Errorf("seal env for %s/%s: %w", v.OrgID, v.AppName, err)
 			}
 			v.Env = sealed
+			// Release spec snapshots duplicate Env — seal each one or
+			// every env secret persists a second time in cleartext.
+			for rid, spec := range v.Releases {
+				ssealed, err := sealEnvMap(d.stateKey, spec.Env)
+				if err != nil {
+					return fmt.Errorf("seal release %s env for %s/%s: %w", rid, v.OrgID, v.AppName, err)
+				}
+				spec.Env = ssealed
+				v.Releases[rid] = spec
+			}
 			metaCopy[k] = v
 		}
 	}

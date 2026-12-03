@@ -446,3 +446,40 @@ func TestOpenModeEnforcesPresentedScopedToken(t *testing.T) {
 		t.Fatalf("relay token bypassed scope in open mode: %d", rec2.Code)
 	}
 }
+
+func TestAppScopedTokenCannotRevealEnvOrMutateGate(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	d.SetStateDir(t.TempDir(), 1<<20)
+	h := d.HandlerWithAuth("admin-token")
+
+	_, secret, err := d.MintToken("deployer", "org-alpha", "micro-crm")
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	call := func(method, path string) int {
+		req := httptest.NewRequest(method, path, strings.NewReader(`{}`))
+		req.Header.Set("Authorization", "Bearer "+secret)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	base := "/v1/apps/org-alpha/micro-crm"
+	// Secret-read and gate/data mutations need org scope, not app scope.
+	for _, tc := range []struct{ method, path string }{
+		{"POST", base + "/env/reveal"},
+		{"PUT", base + "/visibility"},
+		{"POST", base + "/restore"},
+		{"POST", base + "/shares"},
+		{"DELETE", base + "/shares"},
+	} {
+		if got := call(tc.method, tc.path); got != http.StatusForbidden {
+			t.Fatalf("%s %s: app-scoped token got %d, want 403", tc.method, tc.path, got)
+		}
+	}
+	// Deploy-legit routes stay reachable: env key names (no values) and
+	// the source upload path.
+	if got := call("GET", base+"/env"); got == http.StatusForbidden {
+		t.Fatal("app-scoped token denied env key listing")
+	}
+}

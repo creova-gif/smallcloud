@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -174,5 +176,51 @@ func TestAppEnvRejectsUnsafeKeys(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("NUL value accepted: %d", rec.Code)
+	}
+}
+
+func TestSaveStateSealsReleaseSnapshotEnv(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	d.SetRuntime(&stubContainerRuntime{upstream: "127.0.0.1:18001"})
+	d.SetStateKey("test-passphrase")
+
+	cfg := sampleConfig()
+	cfg.Env = map[string]string{"API_KEY": "s3cr3t-release-env"}
+	if _, err := d.Deploy(cfg, "v1"); err != nil {
+		t.Fatalf("deploy v1: %v", err)
+	}
+	// Second deploy snapshots v1's spec — including its Env — into
+	// meta.Releases. That copy must be sealed at rest too.
+	if _, err := d.Deploy(cfg, "v2"); err != nil {
+		t.Fatalf("deploy v2: %v", err)
+	}
+
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := d.SaveState(path); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read state: %v", err)
+	}
+	if strings.Contains(string(raw), "s3cr3t-release-env") {
+		t.Fatal("release snapshot env persisted in plaintext")
+	}
+
+	// Reload: live meta env and the release snapshot env both unseal.
+	d2 := NewDaemon(t.TempDir(), t.TempDir())
+	d2.SetStateKey("test-passphrase")
+	if err := d2.LoadState(path); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	d2.metaMu.RLock()
+	m := d2.appMeta[tenantKey("org-alpha", "micro-crm")]
+	spec, hasSpec := m.Releases["v1"]
+	d2.metaMu.RUnlock()
+	if m.Env["API_KEY"] != "s3cr3t-release-env" {
+		t.Fatalf("live env not restored: %+v", m.Env)
+	}
+	if !hasSpec || spec.Env["API_KEY"] != "s3cr3t-release-env" {
+		t.Fatalf("release snapshot env not restored: %+v", spec.Env)
 	}
 }

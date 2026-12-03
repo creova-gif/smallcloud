@@ -312,8 +312,19 @@ func authorize(r *http.Request, scope *TokenScope) bool {
 			}
 		}
 	}
-	// Path-scoped app routes already proved org+app above.
+	// Path-scoped app routes already proved org+app above — but an
+	// app-scoped deploy credential must not read secrets or mutate the
+	// access gate: env/reveal returns every env value in plaintext,
+	// shares mint gate-bypass tokens, visibility flips the gate, and
+	// restore overwrites data. Those need org scope.
 	if strings.HasPrefix(r.URL.Path, "/v1/apps/") {
+		if scope.AppName != "" {
+			for _, suffix := range []string{"/env/reveal", "/visibility", "/restore", "/shares"} {
+				if strings.HasSuffix(r.URL.Path, suffix) {
+					return false
+				}
+			}
+		}
 		return true
 	}
 	return scopedOrgRoutes[r.Method+" "+r.URL.Path]
