@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -93,6 +94,7 @@ func RunDoctor(appDir, stateDir string) (*DoctorReport, error) {
 	}
 
 	checks = append(checks, checkCgroupsV2(stateDir))
+	checks = append(checks, checkDockerIsolation())
 
 	passed := true
 	for _, c := range checks {
@@ -106,6 +108,23 @@ func RunDoctor(appDir, stateDir string) (*DoctorReport, error) {
 		Passed: passed,
 		Checks: checks,
 	}, nil
+}
+
+// checkDockerIsolation reports whether builds run against a rootless or
+// rootful Docker — the socket is root-equivalent, so rootful is a warn, not
+// a pass (EXP-B compute-isolation surface; THREAT_MODEL §4.2).
+func checkDockerIsolation() DoctorCheck {
+	out, err := exec.Command("docker", "info", "--format", "{{.SecurityOptions}}").CombinedOutput()
+	if err != nil {
+		return DoctorCheck{Name: "docker isolation", Status: DoctorStatusWarn,
+			Detail: "docker unavailable — cannot determine rootless/rootful"}
+	}
+	if strings.Contains(string(out), "rootless") {
+		return DoctorCheck{Name: "docker isolation", Status: DoctorStatusPass,
+			Detail: "rootless docker — builds are not root-equivalent"}
+	}
+	return DoctorCheck{Name: "docker isolation", Status: DoctorStatusWarn,
+		Detail: "rootful docker — the socket is root-equivalent; prefer a rootless or podman socket via DOCKER_HOST"}
 }
 
 func RunDoctorLive(dir, stateDir, caddyAdminURL, daemonURL string) (*DoctorReport, error) {

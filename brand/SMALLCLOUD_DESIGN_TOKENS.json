@@ -1,0 +1,53 @@
+{
+  "$schema": "smallcloud.design-tokens/v1",
+  "meta": {
+    "name": "SmallCloud Design Tokens",
+    "version": "1.0.0",
+    "source": "Paper workspace: SmallCloud — Brand Identity & Product Design (01M8HPGJS1WXFXV2BH9X1C4AHA)",
+    "convention": "Tailwind-style namespaces; components consume semantic aliases only"
+  },
+  "color": {
+    "raw": {
+      "white": "#FFFFFF", "cloud": "#EEF4EA", "mist": "#D7E2D3", "sage": "#81978C",
+      "ink": "#1A2420", "ink-secondary": "#5A6B60",
+      "forest": "#12251F", "pine": "#1B332A",
+      "mint": "#B7F3AC", "mint-deep": "#3E7C4F", "evergreen": "#26543B",
+      "azure": "#8AD8F0", "azure-deep": "#11698A",
+      "amber": "#FFB454", "amber-deep": "#8A5410",
+      "red": "#FF6B6B", "red-deep": "#B3261E"
+    },
+    "semantic": {
+      "bg-canvas": "cloud", "bg-surface": "white", "bg-dark": "forest",
+      "text-primary": "ink", "text-secondary": "ink-secondary", "text-muted": "sage",
+      "text-on-dark": "#E9F3E4",
+      "accent": "mint", "accent-deep": "mint-deep", "action": "evergreen",
+      "border": "mist",
+      "healthy": "mint-deep", "deploying": "azure-deep", "warning": "amber-deep",
+      "failed": "red-deep", "offline": "sage"
+    },
+    "statusTint": {
+      "healthy": "#E4F2DC", "deploying": "#E0F2F8", "warning": "#FFF3E0",
+      "failed": "#FBEAEA", "offline": "#EEF4EA"
+    }
+  },
+  "font": {
+    "display": "Space Grotesk", "ui": "Inter",
+    "mono": "JetBrains Mono", "editorial": "Instrument Serif"
+  },
+  "text": {
+    "2xs": "10px", "xs": "11px", "sm": "12px", "md": "13px", "lg": "14px",
+    "xl": "16px", "2xl": "19px", "3xl": "24px", "4xl": "32px",
+    "5xl": "48px", "6xl": "64px"
+  },
+  "weight": { "regular": 400, "medium": 500, "semibold": 600, "bold": 700 },
+  "tracking": { "tight": "-0.02em", "normal": "0em", "wide": "0.06em", "wider": "0.09em" },
+  "leading": { "tight": 1.15, "normal": 1.45, "relaxed": 1.65 },
+  "spacing": {
+    "1": "4px", "2": "8px", "3": "12px", "4": "16px", "5": "20px",
+    "6": "24px", "8": "32px", "10": "40px", "12": "48px", "16": "64px", "20": "80px"
+  },
+  "radius": { "sm": "6px", "md": "10px", "lg": "14px", "pill": "9999px" },
+  "breakpoint": { "mobile": "390px", "tablet": "768px", "desktop": "1440px" },
+  "container": { "rail": "240px", "content": "1180px" },
+  "opacity": { "muted": 0.6, "disabled": 0.4 }
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -15,21 +16,31 @@ import (
 )
 
 type ContainerSpec struct {
-	OrgID         string            `json:"org_id"`
-	AppName       string            `json:"app_name"`
-	ReleaseID     string            `json:"release_id"`
-	AppDir        string            `json:"app_dir"`
-	Port          int               `json:"port"`
-	CPUMillicores int               `json:"cpu_millicores"`
-	MemoryMB      int               `json:"memory_mb"`
-	SQLitePath    string            `json:"sqlite_path"`
-	Healthcheck   string            `json:"healthcheck"`
-	Env           map[string]string `json:"env,omitempty"`
+	OrgID         string `json:"org_id"`
+	AppName       string `json:"app_name"`
+	ReleaseID     string `json:"release_id"`
+	AppDir        string `json:"app_dir"`
+	Port          int    `json:"port"`
+	CPUMillicores int    `json:"cpu_millicores"`
+	MemoryMB      int    `json:"memory_mb"`
+	SQLitePath    string `json:"sqlite_path"`
+	// SQLiteHostPath is the host-side counterpart of SQLitePath (the
+	// container path). When set, its parent dir is bind-mounted at the
+	// container's SQLitePath parent — the app keeps its configured path
+	// while bytes land somewhere the host can share (e.g. /data is not a
+	// real host path on Docker Desktop).
+	SQLiteHostPath string            `json:"sqlite_host_path,omitempty"`
+	Healthcheck    string            `json:"healthcheck"`
+	Env            map[string]string `json:"env,omitempty"`
 }
 
 type ContainerRuntime interface {
 	Start(ctx context.Context, spec ContainerSpec) (upstream string, err error)
 	Stop(ctx context.Context, orgID, appName, releaseID string) error
+	// Running reports whether the release's container is alive; used by boot
+	// reconcile and unhalt restart (containers are --rm with no restart
+	// policy, so daemon/host restarts leave dead routes otherwise).
+	Running(ctx context.Context, orgID, appName, releaseID string) (bool, error)
 	Logs(ctx context.Context, orgID, appName, releaseID string, tail int) (string, error)
 }
 
@@ -60,6 +71,18 @@ func (NoopRuntime) Stop(ctx context.Context, orgID, appName, releaseID string) e
 		return err
 	}
 	return nil
+}
+
+func (NoopRuntime) Running(ctx context.Context, orgID, appName, releaseID string) (bool, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+	}
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (NoopRuntime) Logs(ctx context.Context, orgID, appName, releaseID string, tail int) (string, error) {
@@ -174,8 +197,29 @@ func (r DockerRuntime) Start(ctx context.Context, spec ContainerSpec) (string, e
 
 	if sqlitePath := strings.TrimSpace(spec.SQLitePath); sqlitePath != "" {
 		sqliteDir := filepath.Dir(sqlitePath)
-		runArgs = append(runArgs, "-v", fmt.Sprintf("%s:%s", sqliteDir, sqliteDir))
+		hostDir := sqliteDir
+		if hostPath := strings.TrimSpace(spec.SQLiteHostPath); hostPath != "" {
+			hostDir = filepath.Dir(hostPath)
+			if err := os.MkdirAll(hostDir, 0o755); err != nil {
+				return "", fmt.Errorf("prepare sqlite host dir %q: %w", hostDir, err)
+			}
+			// The container runs as its image uid, not the daemon's — a
+			// 0755 dir owned by the daemon user is unwritable inside, so
+			// every sqlite_path deploy fails at first write. The dir
+			// holds only this tenant's db files; world-writable is the
+			// standard pattern for container bind mounts.
+			if err := os.Chmod(hostDir, 0o777); err != nil {
+				return "", fmt.Errorf("chmod sqlite host dir %q: %w", hostDir, err)
+			}
+		}
+		runArgs = append(runArgs, "-v", fmt.Sprintf("%s:%s", hostDir, sqliteDir))
 		runArgs = append(runArgs, "-e", "SMALLCLOUD_SQLITE_PATH="+sqlitePath)
+	}
+
+	// PORT is authoritative (spec's host:container mapping) — injected
+	// unless the user's env claims it explicitly.
+	if _, ok := spec.Env["PORT"]; !ok {
+		runArgs = append(runArgs, "-e", fmt.Sprintf("PORT=%d", spec.Port))
 	}
 
 	if len(spec.Env) > 0 {
@@ -209,6 +253,31 @@ func (r DockerRuntime) Start(ctx context.Context, spec ContainerSpec) (string, e
 	}
 
 	return upstream, nil
+}
+
+// Running reports whether the release container exists and is running.
+// A missing container reports false, not an error — callers restart it.
+func (r DockerRuntime) Running(ctx context.Context, orgID, appName, releaseID string) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		return false, err
+	}
+	if err := validateReleaseID(releaseID); err != nil {
+		return false, err
+	}
+	name := containerName(orgID, appName, releaseID)
+	out, err := r.runCmd(ctx, "inspect", "-f", "{{.State.Running}}", name)
+	if err != nil {
+		// inspect fails when the container doesn't exist; that's "not
+		// running", not a reconcile failure.
+		return false, nil
+	}
+	return strings.TrimSpace(string(out)) == "true", nil
 }
 
 func (r DockerRuntime) Stop(ctx context.Context, orgID, appName, releaseID string) error {

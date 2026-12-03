@@ -68,6 +68,7 @@ type BudgetTracker struct {
 	onHalt    func(orgID, appName string)
 	onUnhalt  func(orgID, appName string)
 	onAlert   func(orgID, appName string, state AppBudgetState)
+	onState   func(orgID, appName string, state AppBudgetState)
 }
 
 func NewBudgetTracker(onHalt func(orgID, appName string)) *BudgetTracker {
@@ -89,8 +90,40 @@ func (b *BudgetTracker) SetAlertCallback(fn func(orgID, appName string, state Ap
 	b.onAlert = fn
 }
 
+// SetStateCallback fires after every budget-state mutation with a cloned
+// snapshot — alert rules evaluate here (post-unlock, so callbacks may
+// take other locks safely).
+func (b *BudgetTracker) SetStateCallback(fn func(orgID, appName string, state AppBudgetState)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.onState = fn
+}
+
 func tenantKey(orgID, appName string) string {
 	return orgID + "/" + appName
+}
+
+// envMapEqual compares env maps by content — nil and empty are equal,
+// unlike reflect.DeepEqual.
+func envMapEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// maxMonthlyBudgetUSD mirrors config.Validate's safety cap — the API
+// paths that bypass config validation (POST /v1/meter, /v1/org-quota, the
+// CP budget relay) must not accept a larger ceiling either.
+const maxMonthlyBudgetUSD = 10000
+
+func validBudgetCap(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 && v <= maxMonthlyBudgetUSD
 }
 
 func validateTenantSlugs(orgID, appName string) error {
@@ -104,8 +137,8 @@ func (b *BudgetTracker) RegisterApp(orgID, appName string, maxMonthlyUSD, alertA
 	if err := validateTenantSlugs(orgID, appName); err != nil {
 		return err
 	}
-	if math.IsNaN(maxMonthlyUSD) || math.IsInf(maxMonthlyUSD, 0) || maxMonthlyUSD <= 0 {
-		return errors.New("max_monthly_usd must be a finite positive number")
+	if !validBudgetCap(maxMonthlyUSD) {
+		return errors.New("max_monthly_usd must be a finite positive number no greater than 10000")
 	}
 	if math.IsNaN(alertAtPct) || math.IsInf(alertAtPct, 0) || alertAtPct <= 0 || alertAtPct >= 100 {
 		alertAtPct = 80.0
@@ -148,6 +181,7 @@ func (b *BudgetTracker) RegisterApp(orgID, appName string, maxMonthlyUSD, alertA
 	if shouldAlert {
 		alertSnapshot = cloneBudgetState(existing)
 	}
+	stateSnapshot := cloneBudgetState(existing)
 	b.mu.Unlock()
 
 	if shouldUnhalt {
@@ -156,6 +190,9 @@ func (b *BudgetTracker) RegisterApp(orgID, appName string, maxMonthlyUSD, alertA
 	if shouldAlert {
 		b.onAlert(orgID, appName, alertSnapshot)
 	}
+	if b.onState != nil {
+		b.onState(orgID, appName, stateSnapshot)
+	}
 	return nil
 }
 
@@ -163,8 +200,8 @@ func (b *BudgetTracker) SetMaxBudget(orgID, appName string, maxMonthlyUSD float6
 	if err := validateTenantSlugs(orgID, appName); err != nil {
 		return AppBudgetState{}, err
 	}
-	if math.IsNaN(maxMonthlyUSD) || math.IsInf(maxMonthlyUSD, 0) || maxMonthlyUSD <= 0 {
-		return AppBudgetState{}, errors.New("max_monthly_usd must be a finite positive number")
+	if !validBudgetCap(maxMonthlyUSD) {
+		return AppBudgetState{}, errors.New("max_monthly_usd must be a finite positive number no greater than 10000")
 	}
 
 	b.mu.Lock()
@@ -190,6 +227,9 @@ func (b *BudgetTracker) SetMaxBudget(orgID, appName string, maxMonthlyUSD float6
 	}
 	if shouldAlert {
 		b.onAlert(orgID, appName, snapshot)
+	}
+	if b.onState != nil {
+		b.onState(orgID, appName, snapshot)
 	}
 	return snapshot, nil
 }
@@ -230,6 +270,9 @@ func (b *BudgetTracker) RecordSpend(orgID, appName string, deltaUSD float64) (Ap
 	}
 	if shouldAlert {
 		b.onAlert(orgID, appName, snapshot)
+	}
+	if b.onState != nil {
+		b.onState(orgID, appName, snapshot)
 	}
 
 	if snapshot.Halted {
@@ -274,6 +317,9 @@ func (b *BudgetTracker) RolloverIfNewMonth(orgID, appName string, now time.Time)
 	if shouldUnhalt {
 		b.onUnhalt(orgID, appName)
 	}
+	if b.onState != nil {
+		b.onState(orgID, appName, snapshot)
+	}
 	return snapshot, true, nil
 }
 
@@ -284,6 +330,10 @@ func (b *BudgetTracker) RolloverAll(now time.Time) int {
 	b.mu.Lock()
 	rolledOver := 0
 	var toUnhalt []unhaltTarget
+	var rolled []struct {
+		orgID, appName string
+		snapshot       AppBudgetState
+	}
 	for _, st := range b.states {
 		if st.BillingMonth == targetMonth {
 			continue
@@ -292,11 +342,20 @@ func (b *BudgetTracker) RolloverAll(now time.Time) int {
 		if b.rolloverLocked(st, targetMonth, nowUTC) {
 			toUnhalt = append(toUnhalt, unhaltTarget{orgID: st.OrgID, appName: st.AppName})
 		}
+		rolled = append(rolled, struct {
+			orgID, appName string
+			snapshot       AppBudgetState
+		}{st.OrgID, st.AppName, cloneBudgetState(st)})
 	}
 	b.mu.Unlock()
 
 	for _, target := range toUnhalt {
 		b.onUnhalt(target.orgID, target.appName)
+	}
+	if b.onState != nil {
+		for _, r := range rolled {
+			b.onState(r.orgID, r.appName, r.snapshot)
+		}
 	}
 	return rolledOver
 }
@@ -314,6 +373,14 @@ func (b *BudgetTracker) rolloverLocked(st *AppBudgetState, targetMonth string, a
 	st.BillingMonth = targetMonth
 	b.recomputeLocked(st, wasHalted)
 	return wasHalted && !st.Halted && b.onUnhalt != nil
+}
+
+// DeleteAppState removes a tenant's ledger row — used by preview
+// teardown so expired previews don't inflate OrgSummary (EXP-D).
+func (b *BudgetTracker) DeleteAppState(orgID, appName string) {
+	b.mu.Lock()
+	delete(b.states, tenantKey(orgID, appName))
+	b.mu.Unlock()
 }
 
 func (b *BudgetTracker) CheckAllowed(orgID, appName string) error {
@@ -342,8 +409,8 @@ func (b *BudgetTracker) SetOrgQuota(orgID string, maxMonthlyUSD float64) error {
 	if orgID == "" {
 		return errors.New("org_id must be non-empty")
 	}
-	if math.IsNaN(maxMonthlyUSD) || math.IsInf(maxMonthlyUSD, 0) || maxMonthlyUSD <= 0 {
-		return errors.New("max_monthly_usd must be a finite positive number")
+	if !validBudgetCap(maxMonthlyUSD) {
+		return errors.New("max_monthly_usd must be a finite positive number no greater than 10000")
 	}
 
 	b.mu.Lock()

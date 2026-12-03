@@ -6,7 +6,7 @@ Thank you for contributing to SmallCloud! Please follow the setup, coding standa
 
 Ensure the following toolchains are installed locally:
 
-- **Go**: 1.23+
+- **Go**: 1.26+ (matches `go.mod` and CI)
 - **Python**: 3.12+ (for `templates/fastapi-sqlite/`)
 - **Node.js**: 22+ (for `templates/node-sqlite/`)
 

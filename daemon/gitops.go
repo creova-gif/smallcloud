@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -68,6 +69,11 @@ func ParseGitHubPushEvent(body []byte) (GitPushEvent, error) {
 	}
 	if payload.After == zeroCommitSHA {
 		return GitPushEvent{}, errors.New("deleted or zero-sha commit not deployable")
+	}
+	// deployFromPush slices CommitSHA[:7] — anything shorter panics the
+	// daemon inside the webhook goroutine.
+	if !gitSHA40RE.MatchString(payload.After) {
+		return GitPushEvent{}, fmt.Errorf("invalid commit sha %q", payload.After)
 	}
 	branch := ""
 	const headsPrefix = "refs/heads/"

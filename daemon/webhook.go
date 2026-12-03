@@ -18,6 +18,12 @@ type WebhookPayload struct {
 	OrgID         string    `json:"org_id"`
 	AppName       string    `json:"app_name"`
 	SpendUSD      float64   `json:"spend_usd"`
+	RuleID        string    `json:"rule_id,omitempty"`
+	Metric        string    `json:"metric,omitempty"`
+	Op            string    `json:"op,omitempty"`
+	Threshold     float64   `json:"threshold,omitempty"`
+	Value         float64   `json:"value,omitempty"`
+	Severity      string    `json:"severity,omitempty"`
 	MaxMonthlyUSD float64   `json:"max_monthly_usd"`
 	AlertAtPct    float64   `json:"alert_at_pct"`
 	Halted        bool      `json:"halted"`

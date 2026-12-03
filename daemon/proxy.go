@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,7 +37,7 @@ type HTTPAdminApplier struct {
 func (a HTTPAdminApplier) ApplyConfig(_ string, caddyfile string) error {
 	client := a.Client
 	if client == nil {
-		client = &http.Client{Timeout: 2 * time.Second}
+		client = &http.Client{Timeout: 5 * time.Second}
 	}
 	endpoint := strings.TrimRight(a.AdminURL, "/") + "/load"
 	req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(caddyfile))
@@ -81,6 +82,7 @@ type RouteEntry struct {
 	StandbyUpstream  string          `json:"standby_upstream"`
 	CanaryWeight     int             `json:"canary_weight,omitempty"`
 	Halted           bool            `json:"halted"`
+	Private          bool            `json:"private,omitempty"`
 	UpdatedAt        time.Time       `json:"updated_at"`
 	History          []ReleaseRecord `json:"history,omitempty"`
 }
@@ -107,9 +109,15 @@ func cloneRouteEntry(entry RouteEntry) RouteEntry {
 }
 
 type CaddyRouter struct {
-	mu      sync.RWMutex
-	routes  map[string]*RouteEntry
-	applier ProxyApplier
+	mu           sync.RWMutex
+	routes       map[string]*RouteEntry
+	applier      ProxyApplier
+	healthPathFn func(orgID, appName string) string
+	privateFn    func(orgID, appName string) bool
+	gateAddr     string
+	lastGoodFn   func(caddyfile string)
+	applyErrFn   func(err error)
+	accessLogDir string
 }
 
 func NewCaddyRouter() *CaddyRouter {
@@ -134,6 +142,99 @@ func (r *CaddyRouter) SetApplier(applier ProxyApplier) {
 		applier = NoopApplier{}
 	}
 	r.applier = applier
+}
+
+// SetHealthPathProvider lets the daemon supply per-app healthcheck paths
+// (from appMeta) for the full-table render.
+func (r *CaddyRouter) SetHealthPathProvider(fn func(orgID, appName string) string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.healthPathFn = fn
+}
+
+// SetLastGoodWriter registers a callback invoked with the rendered table
+// after every successful apply; the daemon persists it as the last-good
+// snapshot for post-crash recovery.
+// SetPrivateProvider lets the daemon mark apps whose routes must be gated
+// behind share-token auth (EXP-H managed app authentication).
+func (r *CaddyRouter) SetPrivateProvider(fn func(orgID, appName string) bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.privateFn = fn
+}
+
+// SetGateAddr sets the host:port the emitted forward_auth directive targets —
+// the daemon's own listener, where /v1/gate/{org}/{app} validates share
+// tokens. Only loopback/reachable addrs make sense; Caddy runs on this host.
+func (r *CaddyRouter) SetGateAddr(addr string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.gateAddr = addr
+}
+
+func (r *CaddyRouter) SetLastGoodWriter(fn func(caddyfile string)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lastGoodFn = fn
+}
+
+// SetApplyErrorHandler reports /load failures on paths that cannot return
+// an error to their caller (HaltRoute, DeleteRoute) — without it a failed
+// apply leaves the previous Caddy config live with no signal.
+func (r *CaddyRouter) SetApplyErrorHandler(fn func(err error)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.applyErrFn = fn
+}
+
+func (r *CaddyRouter) reportApplyErr(err error) {
+	if err != nil && r.applyErrFn != nil {
+		r.applyErrFn(err)
+	}
+}
+
+// SetAccessLogDir enables per-site JSON access logs in rendered blocks
+// (EXP-G2). Takes effect on the next apply; pair with Reapply for immediate.
+func (r *CaddyRouter) SetAccessLogDir(dir string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.accessLogDir = dir
+}
+
+// Reapply re-renders and applies the current route table — used after
+// config-affecting changes (access-log dir) so they take effect without
+// waiting for the next route mutation.
+func (r *CaddyRouter) Reapply() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.applyTableLocked()
+}
+
+// applyTableLocked renders the complete route table and applies it atomically.
+// /load replaces Caddy's whole config, so applying a single entry would wipe
+// every other app's routes. Caller holds r.mu; applies serialize under it.
+func (r *CaddyRouter) applyTableLocked() error {
+	entries := make([]RouteEntry, 0, len(r.routes))
+	healthPaths := make(map[string]string, len(r.routes))
+	for _, e := range r.routes {
+		entries = append(entries, *e)
+		if r.healthPathFn != nil {
+			if hp := r.healthPathFn(e.OrgID, e.AppName); hp != "" {
+				healthPaths[tenantKey(e.OrgID, e.AppName)] = hp
+			}
+		}
+		if r.privateFn != nil && r.privateFn(e.OrgID, e.AppName) {
+			entries[len(entries)-1].Private = true
+		}
+	}
+	table := renderRouteTable(entries, healthPaths, r.accessLogDir, r.gateAddr)
+	if err := r.applier.ApplyConfig("", table); err != nil {
+		return err
+	}
+	if r.lastGoodFn != nil {
+		r.lastGoodFn(table)
+	}
+	return nil
 }
 
 func (r *CaddyRouter) SwapRoute(orgID, appName, domain, releaseID, upstream string) (RouteEntry, error) {
@@ -199,15 +300,17 @@ func (r *CaddyRouter) SwapRoute(orgID, appName, domain, releaseID, upstream stri
 		}
 	}
 
-	if err := r.applier.ApplyConfig(next.Domain, RenderCaddyfile(next, "")); err != nil {
+	r.routes[key] = &next
+	if err := r.applyTableLocked(); err != nil {
 		if exists {
 			restored := prevCopy
 			r.routes[key] = &restored
+		} else {
+			delete(r.routes, key)
 		}
 		return RouteEntry{}, err
 	}
 
-	r.routes[key] = &next
 	return cloneRouteEntry(next), nil
 }
 
@@ -251,12 +354,12 @@ func (r *CaddyRouter) Rollback(orgID, appName string) (RouteEntry, error) {
 		DeployedAt: now,
 	})
 
-	if err := r.applier.ApplyConfig(next.Domain, RenderCaddyfile(next, "")); err != nil {
+	r.routes[key] = &next
+	if err := r.applyTableLocked(); err != nil {
 		r.routes[key] = &prevCopy
 		return RouteEntry{}, err
 	}
 
-	r.routes[key] = &next
 	return cloneRouteEntry(next), nil
 }
 
@@ -284,7 +387,7 @@ func (r *CaddyRouter) SetCanaryWeight(orgID, appName string, standbyPct int) (Ro
 	curr.CanaryWeight = standbyPct
 	curr.UpdatedAt = time.Now().UTC()
 
-	if err := r.applier.ApplyConfig(curr.Domain, RenderCaddyfile(*curr, "")); err != nil {
+	if err := r.applyTableLocked(); err != nil {
 		*curr = prevCopy
 		return RouteEntry{}, err
 	}
@@ -299,7 +402,7 @@ func (r *CaddyRouter) HaltRoute(orgID, appName string) {
 	if curr, exists := r.routes[tenantKey(orgID, appName)]; exists {
 		curr.Halted = true
 		curr.UpdatedAt = time.Now().UTC()
-		_ = r.applier.ApplyConfig(curr.Domain, RenderCaddyfile(*curr, ""))
+		r.reportApplyErr(r.applyTableLocked())
 	}
 }
 
@@ -314,7 +417,7 @@ func (r *CaddyRouter) ResumeRoute(orgID, appName string) error {
 	prev := *curr
 	curr.Halted = false
 	curr.UpdatedAt = time.Now().UTC()
-	if err := r.applier.ApplyConfig(curr.Domain, RenderCaddyfile(*curr, "")); err != nil {
+	if err := r.applyTableLocked(); err != nil {
 		*curr = prev
 		return err
 	}
@@ -341,6 +444,9 @@ func (r *CaddyRouter) DeleteRoute(orgID, appName string) bool {
 		return false
 	}
 	delete(r.routes, key)
+	// Re-render the table without this entry; otherwise the deleted app's
+	// route stays live in Caddy until the next /load.
+	r.reportApplyErr(r.applyTableLocked())
 	return true
 }
 
@@ -370,19 +476,95 @@ func (r *CaddyRouter) RestoreRoutes(routes map[string]*RouteEntry) {
 	}
 }
 
+// RenderRouteTable renders the complete managed route table as one Caddyfile —
+// every /load replaces Caddy's whole config, so a per-entry POST wipes all
+// other apps. Entries are sorted by domain for deterministic output.
+func RenderRouteTable(entries []RouteEntry, healthPaths map[string]string) string {
+	return renderRouteTable(entries, healthPaths, "", "")
+}
+
+func renderRouteTable(entries []RouteEntry, healthPaths map[string]string, accessLogDir, gateAddr string) string {
+	sorted := make([]RouteEntry, len(entries))
+	copy(sorted, entries)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Domain < sorted[j].Domain })
+	var b strings.Builder
+	for _, e := range sorted {
+		b.WriteString(renderCaddyfile(e, healthPaths[tenantKey(e.OrgID, e.AppName)], accessLogDir, gateAddr))
+	}
+	return b.String()
+}
+
 func RenderCaddyfile(entry RouteEntry, healthPath string) string {
+	return renderCaddyfile(entry, healthPath, "", "")
+}
+
+// writeAccessLog emits the per-site `log` directive sending JSON access
+// records to <dir>/<domain>.access.log (EXP-G2). Per-site files keep Caddy
+// writers from interleaving lines.
+func writeAccessLog(b *strings.Builder, domain, dir string) {
+	if dir == "" {
+		return
+	}
+	b.WriteString("\tlog {\n\t\toutput file ")
+	b.WriteString(dir)
+	b.WriteByte('/')
+	b.WriteString(domain)
+	b.WriteString(".access.log\n\t\tformat json\n\t}\n")
+}
+
+// writeShareKeyLogSkip keeps ?key= share tokens out of access logs: the
+// first gated request carries the raw token in the query string before the
+// gate's 302 + cookie strips it. log_skip drops the whole record for
+// key-bearing requests rather than writing the token to disk.
+func writeShareKeyLogSkip(b *strings.Builder, private bool) {
+	if !private {
+		return
+	}
+	b.WriteString("\t@sharekey query key=*\n\tlog_skip @sharekey\n")
+}
+
+func renderCaddyfile(entry RouteEntry, healthPath, accessLogDir, gateAddr string) string {
 	var b strings.Builder
 	b.Grow(512)
 	if entry.Halted {
 		b.WriteString(entry.Domain)
-		b.WriteString(" {\n\theader Retry-After 3600\n\trespond \"402 Payment Required: SmallCloud monthly spend cap reached\" 402\n}\n")
+		b.WriteString(" {\n")
+		writeAccessLog(&b, entry.Domain, accessLogDir)
+		writeShareKeyLogSkip(&b, entry.Private)
+		b.WriteString("\theader Retry-After 3600\n\trespond \"402 Payment Required: SmallCloud monthly spend cap reached\" 402\n}\n")
 		return b.String()
 	}
 	if healthPath == "" {
 		healthPath = "/healthz"
 	}
 	b.WriteString(entry.Domain)
-	b.WriteString(" {\n\tencode zstd gzip\n\treverse_proxy ")
+	b.WriteString(" {\n")
+	writeAccessLog(&b, entry.Domain, accessLogDir)
+	writeShareKeyLogSkip(&b, entry.Private)
+	if entry.Private && gateAddr == "" {
+		// No gate address means forward_auth can't be rendered — fail
+		// closed rather than expose a private app publicly.
+		b.WriteString("\trespond \"503 Service Unavailable: private app gate not configured\" 503\n}\n")
+		return b.String()
+	}
+	if entry.Private {
+		// End-user gate: Caddy forwards each request to the daemon's share-token
+		// check first; 2xx falls through to reverse_proxy, 401 is served to the
+		// client. A valid ?key= gets a 302 + cookie so share URLs stay clean.
+		b.WriteString("\tforward_auth ")
+		b.WriteString(gateAddr)
+		b.WriteString(" {\n\t\turi /v1/gate/")
+		b.WriteString(entry.OrgID)
+		b.WriteByte('/')
+		b.WriteString(entry.AppName)
+		if strings.HasPrefix(gateAddr, "https://") {
+			// Daemon serves TLS (SMALLCLOUD_TLS_CERT) — its cert is
+			// self-signed, so the auth subrequest must skip verification.
+			b.WriteString("\n\t\ttls_insecure_skip_verify")
+		}
+		b.WriteString("\n\t}\n")
+	}
+	b.WriteString("\tencode zstd gzip\n\treverse_proxy ")
 	b.WriteString(entry.ActiveUpstream)
 	if entry.CanaryWeight > 0 && entry.StandbyUpstream != "" {
 		activeWeight := 100 - entry.CanaryWeight

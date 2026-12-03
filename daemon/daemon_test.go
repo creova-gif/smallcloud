@@ -362,17 +362,22 @@ func TestConcurrentSpendAndStatusRaceSafety(t *testing.T) {
 }
 
 type stubContainerRuntime struct {
-	mu       sync.Mutex
-	started  []ContainerSpec
-	stopped  []string
-	upstream string
-	startErr error
+	mu         sync.Mutex
+	started    []ContainerSpec
+	stopped    []string
+	stoppedSet map[string]bool
+	upstream   string
+	startErr   error
+	dead       bool
 }
 
 func (s *stubContainerRuntime) Start(_ context.Context, spec ContainerSpec) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.started = append(s.started, spec)
+	if s.stoppedSet != nil {
+		delete(s.stoppedSet, spec.OrgID+"/"+spec.AppName+"/"+spec.ReleaseID)
+	}
 	if s.startErr != nil {
 		return "", s.startErr
 	}
@@ -385,8 +390,22 @@ func (s *stubContainerRuntime) Start(_ context.Context, spec ContainerSpec) (str
 func (s *stubContainerRuntime) Stop(_ context.Context, orgID, appName, releaseID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.stopped = append(s.stopped, orgID+"/"+appName+"/"+releaseID)
+	key := orgID + "/" + appName + "/" + releaseID
+	s.stopped = append(s.stopped, key)
+	if s.stoppedSet == nil {
+		s.stoppedSet = map[string]bool{}
+	}
+	s.stoppedSet[key] = true
 	return nil
+}
+
+func (s *stubContainerRuntime) Running(_ context.Context, orgID, appName, releaseID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stoppedSet[orgID+"/"+appName+"/"+releaseID] {
+		return false, nil
+	}
+	return !s.dead, nil
 }
 
 func (s *stubContainerRuntime) Logs(_ context.Context, _, _, _ string, _ int) (string, error) {
@@ -653,6 +672,10 @@ func (r *blockingTenantRuntime) Stop(_ context.Context, _, _, _ string) error {
 	return nil
 }
 
+func (r *blockingTenantRuntime) Running(_ context.Context, _, _, _ string) (bool, error) {
+	return true, nil
+}
+
 func (r *blockingTenantRuntime) Logs(_ context.Context, _, _, _ string, _ int) (string, error) {
 	return "", nil
 }
@@ -828,5 +851,95 @@ func TestDaemonSyncAllWAL(t *testing.T) {
 	}
 	if statusB.LastSnapshot == nil || statusB.LastSnapshot.SizeBytes != int64(len(payloadB)) {
 		t.Fatalf("unexpected statusB snapshot: %+v", statusB.LastSnapshot)
+	}
+}
+
+func TestSaveStateDetectsExternalWriter(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	d1 := NewDaemon(t.TempDir(), t.TempDir())
+	if err := d1.SaveState(path); err != nil {
+		t.Fatalf("initial save: %v", err)
+	}
+	if err := d1.LoadState(path); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+
+	// Another process writes the file — later mtime than our load.
+	external := `{"seq":999}`
+	if err := os.WriteFile(path, []byte(external), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(path, future, future); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := d1.SaveState(path); err != nil {
+		t.Fatalf("save after external write: %v", err)
+	}
+	found := false
+	for _, ev := range d1.audit.Snapshot() {
+		if ev.Type == "state_external_write" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("expected state_external_write audit event")
+	}
+
+	// Clean subsequent save must not re-warn (mtime now ours).
+	if err := d1.SaveState(path); err != nil {
+		t.Fatalf("second save: %v", err)
+	}
+	count := 0
+	for _, ev := range d1.audit.Snapshot() {
+		if ev.Type == "state_external_write" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("expected exactly one external-write event, got %d", count)
+	}
+}
+
+func TestSecureReplicaURLConfinesFileScheme(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	inside := "file://" + filepath.Join(d.Storage().ReplicaDir(), "org", "app", "litestream")
+	if got, err := d.secureReplicaURL("org", "app", inside); err != nil || got != inside {
+		t.Fatalf("inside path rejected: %v %q", err, got)
+	}
+	for _, bad := range []string{
+		"file:///etc/cron.d/evil",
+		"file://" + filepath.Join(d.Storage().ReplicaDir(), "org", "other-app", "x"),
+		"file://evil-host/etc/x",
+		"file://" + filepath.Join(d.Storage().ReplicaDir(), "org", "app", "..", "..", "escape"),
+	} {
+		if _, err := d.secureReplicaURL("org", "app", bad); err == nil {
+			t.Fatalf("escaped replica path accepted: %s", bad)
+		}
+	}
+	// Remote schemes carry no local path — pass through.
+	for _, ok := range []string{"s3://bucket/prefix", "gs://bucket/prefix", ""} {
+		if got, err := d.secureReplicaURL("org", "app", ok); err != nil || got != ok {
+			t.Fatalf("remote replica url rejected: %v %q", err, got)
+		}
+	}
+}
+
+func TestRepoClaimProof(t *testing.T) {
+	t.Setenv("SMALLCLOUD_GITHUB_WEBHOOK_SECRET", "")
+	if p := repoClaimProof("acme/app"); p != "" {
+		t.Fatal("proof without secret")
+	}
+	t.Setenv("SMALLCLOUD_GITHUB_WEBHOOK_SECRET", "s3cr3t")
+	p1 := repoClaimProof("Acme/App")
+	p2 := repoClaimProof("acme/app")
+	if p1 == "" || p1 != p2 {
+		t.Fatalf("proof not normalized/stable: %q vs %q", p1, p2)
+	}
+	t.Setenv("SMALLCLOUD_GITHUB_WEBHOOK_SECRET", "other")
+	if repoClaimProof("acme/app") == p1 {
+		t.Fatal("proof does not depend on secret")
 	}
 }

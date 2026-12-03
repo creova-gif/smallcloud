@@ -106,7 +106,7 @@ func Parse(r io.Reader) (*Config, error) {
 		App: AppConfig{
 			Port:        8000,
 			Healthcheck: "/healthz",
-			Runtime:     "dockerfile",
+			Runtime:     "auto",
 		},
 		Resources: ResourcesConfig{
 			CPUMillicores: 500,
@@ -295,6 +295,11 @@ func (c *Config) Validate() error {
 	if c.App.Port < 1 || c.App.Port > 65535 {
 		return fmt.Errorf("app.port must be between 1 and 65535, got %d", c.App.Port)
 	}
+	switch strings.ToLower(strings.TrimSpace(c.App.Runtime)) {
+	case "auto", "dockerfile", "go", "node", "python":
+	default:
+		return fmt.Errorf("app.runtime must be one of auto|dockerfile|go|node|python, got %q", c.App.Runtime)
+	}
 	if !strings.HasPrefix(c.App.Healthcheck, "/") || hasUnsafeCaddyToken(c.App.Healthcheck) {
 		return errors.New("app.healthcheck must start with '/' and contain no whitespace or Caddyfile tokens")
 	}
@@ -317,8 +322,11 @@ func (c *Config) Validate() error {
 		return errors.New("budget.hard_stop cannot be disabled: SmallCloud requires 100% hard-stop enforcement at max_monthly_usd")
 	}
 	sqlPath := strings.TrimSpace(c.Storage.SQLitePath)
-	if sqlPath == "" || !strings.HasPrefix(sqlPath, "/") || strings.Contains(sqlPath, "..") || filepath.Clean(sqlPath) != sqlPath {
-		return errors.New("storage.sqlite_path must be a clean absolute path without '..'")
+	// Control characters (newline, tab, …) would inject extra keys into
+	// the generated litestream.yml — the path is interpolated unquoted.
+	if sqlPath == "" || !strings.HasPrefix(sqlPath, "/") || strings.Contains(sqlPath, "..") ||
+		filepath.Clean(sqlPath) != sqlPath || strings.IndexFunc(sqlPath, unicode.IsControl) >= 0 {
+		return errors.New("storage.sqlite_path must be a clean absolute path without '..' or control characters")
 	}
 	replicaURL := strings.TrimSpace(c.Storage.ReplicaURL)
 	if replicaURL != "" {
@@ -331,25 +339,52 @@ func (c *Config) Validate() error {
 	if c.Storage.SyncMs < 50 || c.Storage.SyncMs > 60000 {
 		return fmt.Errorf("storage.sync_ms must be between 50 and 60000, got %d", c.Storage.SyncMs)
 	}
-	if len(c.Env) > 0 {
-		keys := make([]string, 0, len(c.Env))
-		for k := range c.Env {
-			keys = append(keys, k)
+	if err := ValidateEnvEntries(c.Env); err != nil {
+		return err
+	}
+	return nil
+}
+
+// StateSealPrefix marks env values encrypted at rest in state.json by the
+// daemon's SMALLCLOUD_STATE_KEY sealing (daemon/seal.go). Env values are
+// tenant-controlled, so ValidateEnvEntries rejects plaintext carrying this
+// prefix — it would collide with sealed blobs and break SaveState/LoadState.
+const StateSealPrefix = "enc:v1:"
+
+// ValidateEnvEntries enforces the env-key rules shared by smallcloud.toml
+// parsing and the daemon's env-write API: non-empty keys, no '=' or
+// whitespace, no loader-injection keys, no NUL in values, and no values
+// colliding with the state-seal prefix.
+func ValidateEnvEntries(env map[string]string) error {
+	if len(env) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if k == "" {
+			return errors.New("env key cannot be empty")
 		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			if k == "" {
-				return errors.New("env key cannot be empty")
-			}
-			if strings.ContainsRune(k, '=') || strings.IndexFunc(k, unicode.IsSpace) >= 0 {
+		// POSIX env names only — keys are interpolated into console HTML
+		// attributes and shell-style tooling; quotes/spaces must never
+		// reach either surface.
+		for i, r := range k {
+			ok := r == '_' || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (i > 0 && r >= '0' && r <= '9')
+			if !ok {
 				return fmt.Errorf("env key %q contains invalid characters", k)
 			}
-			if _, unsafe := unsafeEnvKeys[strings.ToUpper(k)]; unsafe {
-				return fmt.Errorf("env key %q is forbidden for security reasons", k)
-			}
-			if strings.ContainsRune(c.Env[k], '\x00') {
-				return fmt.Errorf("env value for %q contains NUL byte", k)
-			}
+		}
+		if _, unsafe := unsafeEnvKeys[strings.ToUpper(k)]; unsafe {
+			return fmt.Errorf("env key %q is forbidden for security reasons", k)
+		}
+		if strings.ContainsRune(env[k], '\x00') {
+			return fmt.Errorf("env value for %q contains NUL byte", k)
+		}
+		if strings.HasPrefix(env[k], StateSealPrefix) {
+			return fmt.Errorf("env value for %q uses the reserved state-seal prefix %q", k, StateSealPrefix)
 		}
 	}
 	return nil

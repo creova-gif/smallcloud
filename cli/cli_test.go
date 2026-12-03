@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/creova-gif/smallcloud/agent"
 	"github.com/creova-gif/smallcloud/daemon"
 	"github.com/creova-gif/smallcloud/pkg/config"
 )
@@ -51,6 +52,55 @@ func TestCLIInitAndErrors(t *testing.T) {
 	}
 	if err := Run([]string{"init", appDir, "--force"}, t.TempDir(), &out); err != nil {
 		t.Fatalf("init with --force failed: %v", err)
+	}
+}
+
+func TestCLIInitScaffoldsTemplate(t *testing.T) {
+	appDir := filepath.Join(t.TempDir(), "go-app")
+	var out bytes.Buffer
+	if err := Run([]string{"init", appDir, "--template", "go"}, t.TempDir(), &out); err != nil {
+		t.Fatalf("init --template go failed: %v", err)
+	}
+	for _, f := range []string{"main.go", "Dockerfile", "smallcloud.toml"} {
+		if _, err := os.Stat(filepath.Join(appDir, f)); err != nil {
+			t.Fatalf("expected scaffolded %s: %v", f, err)
+		}
+	}
+	// The template's own smallcloud.toml must not clobber the generated one.
+	toml, err := os.ReadFile(filepath.Join(appDir, "smallcloud.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(toml), `name = "go-app"`) {
+		t.Fatalf("generated toml not personalized: %s", toml)
+	}
+
+	// Full directory names resolve too, and unknown templates are rejected.
+	nodeDir := filepath.Join(t.TempDir(), "node-app")
+	if err := Run([]string{"init", nodeDir, "--template", "node-sqlite"}, t.TempDir(), &out); err != nil {
+		t.Fatalf("init --template node-sqlite failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(nodeDir, "server.mjs")); err != nil {
+		t.Fatalf("expected server.mjs: %v", err)
+	}
+	if err := Run([]string{"init", filepath.Join(t.TempDir(), "x"), "--template", "cobol"}, t.TempDir(), &out); err == nil {
+		t.Fatal("expected unknown template to fail")
+	}
+
+	// Without --force, pre-existing files are not clobbered.
+	keepDir := filepath.Join(t.TempDir(), "keep")
+	if err := os.MkdirAll(keepDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keepDir, "main.go"), []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run([]string{"init", keepDir, "--template", "go"}, t.TempDir(), &out); err != nil {
+		t.Fatalf("init into non-empty dir failed: %v", err)
+	}
+	got, _ := os.ReadFile(filepath.Join(keepDir, "main.go"))
+	if string(got) != "mine" {
+		t.Fatal("existing main.go was clobbered without --force")
 	}
 }
 
@@ -291,6 +341,7 @@ func TestCLIDestroyAndEventsLocalAndRemote(t *testing.T) {
 
 	daemonDir := t.TempDir()
 	d := daemon.NewDaemon(filepath.Join(daemonDir, "cgroups"), filepath.Join(daemonDir, "replicas"))
+	d.SetStateDir(daemonDir, 0)
 	const token = "cli-remote-destroy-secret"
 	srv := httptest.NewServer(d.HandlerWithAuth(token))
 	defer srv.Close()
@@ -371,6 +422,7 @@ func TestCLIServeHealthProbeTimeoutValidation(t *testing.T) {
 func TestCLIRemoteDaemonEnvRouting(t *testing.T) {
 	daemonDir := t.TempDir()
 	d := daemon.NewDaemon(filepath.Join(daemonDir, "cgroups"), filepath.Join(daemonDir, "replicas"))
+	d.SetStateDir(daemonDir, 0)
 	const token = "cli-remote-secret"
 	srv := httptest.NewServer(d.HandlerWithAuth(token))
 	defer srv.Close()
@@ -463,7 +515,7 @@ func TestCLIRemoteDaemonEnvRouting(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := Run([]string{"rollover", "2099-02-01T00:00:00Z"}, localStateDir, &out); err != nil {
+	if err := Run([]string{"rollover", "--force", "2099-02-01T00:00:00Z"}, localStateDir, &out); err != nil {
 		t.Fatalf("remote cli rollover failed: %v", err)
 	}
 	var rollOut struct {
@@ -1143,6 +1195,7 @@ func TestCLIRemoteBackup(t *testing.T) {
 	templateDir := filepath.Join("..", "templates", "fastapi-sqlite")
 	daemonDir := t.TempDir()
 	d := daemon.NewDaemon(filepath.Join(daemonDir, "cgroups"), filepath.Join(daemonDir, "replicas"))
+	d.SetStateDir(daemonDir, 0)
 
 	cfg, err := PackageApp(templateDir)
 	if err != nil {
@@ -1492,5 +1545,298 @@ func TestCLICanaryReconcileAndEdgeErrors(t *testing.T) {
 	}
 	if err := Run([]string{"restore-bundle", filepath.Join(t.TempDir(), "missing.tar.gz")}, errStateDir, &bytes.Buffer{}); err == nil {
 		t.Fatal("expected restore-bundle with missing file to fail")
+	}
+}
+
+// The MCP binary boundary (EXP-B): the agent surface must be servable over
+// HTTP alone — *DaemonClient satisfies agent.Backend, so no daemon
+// internals cross the MCP wire. A failed assertion here means the agent
+// gained a dependency on in-process state.
+var _ agent.Backend = (*DaemonClient)(nil)
+
+func TestCLIAlertsAndChannelsLocal(t *testing.T) {
+	templateDir := filepath.Join("..", "templates", "fastapi-sqlite")
+	stateDir := t.TempDir()
+
+	if err := Run([]string{"deploy", templateDir, "v1.0.0"}, stateDir, &bytes.Buffer{}); err != nil {
+		t.Fatalf("local deploy failed: %v", err)
+	}
+
+	// alert-add → alerts list shows the rule.
+	var addOut bytes.Buffer
+	if err := Run([]string{"alert-add", templateDir, "budget_spend_usd", "gte", "10", "fastapi-starter", "critical"}, stateDir, &addOut); err != nil {
+		t.Fatalf("alert-add failed: %v", err)
+	}
+	var rule daemon.AlertRule
+	if err := json.Unmarshal(addOut.Bytes(), &rule); err != nil {
+		t.Fatalf("unmarshal alert-add: %v", err)
+	}
+	if rule.ID == "" || rule.OrgID != "org-indie-default" || rule.Severity != "critical" {
+		t.Fatalf("unexpected rule: %+v", rule)
+	}
+
+	var listOut bytes.Buffer
+	if err := Run([]string{"alerts", templateDir}, stateDir, &listOut); err != nil {
+		t.Fatalf("alerts list failed: %v", err)
+	}
+	var listed struct {
+		Alerts []daemon.AlertStatus `json:"alerts"`
+	}
+	if err := json.Unmarshal(listOut.Bytes(), &listed); err != nil {
+		t.Fatalf("unmarshal alerts: %v", err)
+	}
+	if len(listed.Alerts) != 1 || listed.Alerts[0].ID != rule.ID {
+		t.Fatalf("unexpected alerts: %+v", listed.Alerts)
+	}
+
+	// Channel set → get (secret never echoed) → delete.
+	var chOut bytes.Buffer
+	if err := Run([]string{"alert-channel-set", templateDir, "https://hooks.example.com/x", "whsec"}, stateDir, &chOut); err != nil {
+		t.Fatalf("alert-channel-set failed: %v", err)
+	}
+	if strings.Contains(chOut.String(), "whsec") {
+		t.Fatal("secret leaked in alert-channel-set output")
+	}
+	var getOut bytes.Buffer
+	if err := Run([]string{"alert-channel", templateDir}, stateDir, &getOut); err != nil {
+		t.Fatalf("alert-channel get failed: %v", err)
+	}
+	if !strings.Contains(getOut.String(), "hooks.example.com") {
+		t.Fatalf("channel get missing url: %s", getOut.String())
+	}
+	if strings.Contains(getOut.String(), "whsec") {
+		t.Fatal("secret leaked in alert-channel output")
+	}
+
+	// Rule delete.
+	var delOut bytes.Buffer
+	if err := Run([]string{"alert-del", templateDir, rule.ID}, stateDir, &delOut); err != nil {
+		t.Fatalf("alert-del failed: %v", err)
+	}
+	var relistOut bytes.Buffer
+	if err := Run([]string{"alerts", templateDir}, stateDir, &relistOut); err != nil {
+		t.Fatalf("alerts relist failed: %v", err)
+	}
+	listed.Alerts = nil
+	if err := json.Unmarshal(relistOut.Bytes(), &listed); err != nil {
+		t.Fatalf("unmarshal relist: %v", err)
+	}
+	if len(listed.Alerts) != 0 {
+		t.Fatalf("rule still present after delete: %+v", listed.Alerts)
+	}
+
+	// Channel delete.
+	if err := Run([]string{"alert-channel-del", templateDir}, stateDir, &bytes.Buffer{}); err != nil {
+		t.Fatalf("alert-channel-del failed: %v", err)
+	}
+}
+
+func TestCLIEnvAndReleasesLocal(t *testing.T) {
+	templateDir := filepath.Join("..", "templates", "fastapi-sqlite")
+	stateDir := t.TempDir()
+
+	if err := Run([]string{"deploy", templateDir, "v1.0.0"}, stateDir, &bytes.Buffer{}); err != nil {
+		t.Fatalf("local deploy failed: %v", err)
+	}
+
+	// env set merges keys and returns names only — never values.
+	var setOut bytes.Buffer
+	if err := Run([]string{"env", "set", templateDir, "API_KEY=s3cret", "EXISTING=1"}, stateDir, &setOut); err != nil {
+		t.Fatalf("env set failed: %v", err)
+	}
+	if strings.Contains(setOut.String(), "s3cret") {
+		t.Fatal("env set output leaked a value")
+	}
+
+	// env list shows names only.
+	var listOut bytes.Buffer
+	if err := Run([]string{"env", templateDir}, stateDir, &listOut); err != nil {
+		t.Fatalf("env list failed: %v", err)
+	}
+	if !strings.Contains(listOut.String(), "API_KEY") || strings.Contains(listOut.String(), "s3cret") {
+		t.Fatalf("env list wrong: %s", listOut.String())
+	}
+
+	// env reveal returns values through the audited path.
+	var revOut bytes.Buffer
+	if err := Run([]string{"env", "reveal", templateDir, "API_KEY"}, stateDir, &revOut); err != nil {
+		t.Fatalf("env reveal failed: %v", err)
+	}
+	if !strings.Contains(revOut.String(), "s3cret") {
+		t.Fatalf("env reveal missing value: %s", revOut.String())
+	}
+	if strings.Contains(revOut.String(), "EXISTING") {
+		t.Fatal("env reveal ignored key filter")
+	}
+
+	// env unset removes the key.
+	var unsetOut bytes.Buffer
+	if err := Run([]string{"env", "unset", templateDir, "API_KEY"}, stateDir, &unsetOut); err != nil {
+		t.Fatalf("env unset failed: %v", err)
+	}
+	if strings.Contains(unsetOut.String(), "API_KEY") {
+		t.Fatalf("env unset kept the key: %s", unsetOut.String())
+	}
+
+	// releases reports the traffic split + history.
+	var relOut bytes.Buffer
+	if err := Run([]string{"releases", templateDir}, stateDir, &relOut); err != nil {
+		t.Fatalf("releases failed: %v", err)
+	}
+	var rel struct {
+		Active    map[string]any `json:"active"`
+		CanaryPct int            `json:"canary_pct"`
+		History   []any          `json:"history"`
+	}
+	if err := json.Unmarshal(relOut.Bytes(), &rel); err != nil {
+		t.Fatalf("unmarshal releases: %v", err)
+	}
+	if rel.Active["release_id"] == nil {
+		t.Fatalf("releases missing active release: %s", relOut.String())
+	}
+}
+
+// Value: protects=CLI dispatch for the EXP-A/B agent surface (token,
+// cloud, bind/unbind/bindings, previews, manifest, mcp guard);
+// fails_when=a new subcommand case is mis-wired — wrong arg indexing,
+// missing SaveState, or a JSON shape agents can't parse;
+// why_new=these dispatch branches shipped with daemon-level tests only;
+// seam=none; no_claim=remote-client variants and the CP-side link flow.
+func TestCLIAgentSurfaceLocal(t *testing.T) {
+	stateDir := t.TempDir()
+	templateDir := filepath.Join("..", "templates", "fastapi-sqlite")
+
+	// manifest prints the capability registry the MCP/CLI surfaces share.
+	var out bytes.Buffer
+	if err := Run([]string{"manifest"}, stateDir, &out); err != nil {
+		t.Fatalf("manifest failed: %v", err)
+	}
+	if !strings.Contains(out.String(), `"capabilities"`) || !strings.Contains(out.String(), `"deploy"`) {
+		t.Fatalf("manifest missing capabilities: %s", out.String())
+	}
+
+	// mcp without SMALLCLOUD_DAEMON_URL refuses before touching stdio.
+	t.Setenv("SMALLCLOUD_DAEMON_URL", "")
+	if err := Run([]string{"mcp"}, stateDir, &bytes.Buffer{}); err == nil ||
+		!strings.Contains(err.Error(), "SMALLCLOUD_DAEMON_URL") {
+		t.Fatalf("expected mcp to require SMALLCLOUD_DAEMON_URL, got %v", err)
+	}
+
+	// token create → list → revoke round-trip on the local daemon.
+	out.Reset()
+	if err := Run([]string{"token", "create", "ci-bot", "acme"}, stateDir, &out); err != nil {
+		t.Fatalf("token create failed: %v", err)
+	}
+	var minted struct {
+		Token  string `json:"token"`
+		Record struct {
+			ID           string `json:"id"`
+			OrgScope     string `json:"org_scope"`
+			SecretSHA256 string `json:"secret_sha256"`
+		} `json:"record"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &minted); err != nil {
+		t.Fatalf("unmarshal token create: %v", err)
+	}
+	if !strings.HasPrefix(minted.Token, "sc_") || minted.Record.ID == "" || minted.Record.SecretSHA256 == "" {
+		t.Fatalf("unexpected token payload: %s", out.String())
+	}
+	if minted.Record.OrgScope != "acme" {
+		t.Fatalf("expected org_scope acme, got %q", minted.Record.OrgScope)
+	}
+
+	out.Reset()
+	if err := Run([]string{"token", "list"}, stateDir, &out); err != nil {
+		t.Fatalf("token list failed: %v", err)
+	}
+	var listed struct {
+		Tokens []struct {
+			ID      string `json:"id"`
+			Revoked bool   `json:"revoked"`
+		} `json:"tokens"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &listed); err != nil {
+		t.Fatalf("unmarshal token list: %v", err)
+	}
+	if len(listed.Tokens) != 1 || listed.Tokens[0].ID != minted.Record.ID {
+		t.Fatalf("unexpected tokens: %s", out.String())
+	}
+
+	out.Reset()
+	if err := Run([]string{"token", "revoke", minted.Record.ID}, stateDir, &out); err != nil {
+		t.Fatalf("token revoke failed: %v", err)
+	}
+	if err := Run([]string{"token", "revoke", "tok_missing"}, stateDir, &bytes.Buffer{}); err == nil {
+		t.Fatal("expected revoking an unknown token to fail")
+	}
+	// app_scope without a concrete org is rejected at mint time.
+	if err := Run([]string{"token", "create", "bad", "", "api"}, stateDir, &bytes.Buffer{}); err == nil {
+		t.Fatal("expected app_scope with wildcard org to fail")
+	}
+
+	// bindings: empty → bind → list → unbind → empty.
+	out.Reset()
+	if err := Run([]string{"bindings"}, stateDir, &out); err != nil {
+		t.Fatalf("bindings failed: %v", err)
+	}
+	var bl struct {
+		Bindings []daemon.RepoBinding `json:"bindings"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &bl); err != nil || len(bl.Bindings) != 0 {
+		t.Fatalf("expected empty bindings, got %s (err %v)", out.String(), err)
+	}
+	out.Reset()
+	if err := Run([]string{"bind", "Octo/Widgets", templateDir, "main"}, stateDir, &out); err != nil {
+		t.Fatalf("bind failed: %v", err)
+	}
+	var bound daemon.RepoBinding
+	if err := json.Unmarshal(out.Bytes(), &bound); err != nil {
+		t.Fatalf("unmarshal bind: %v", err)
+	}
+	if bound.Repo != "octo/widgets" || bound.OrgID == "" || bound.AppName == "" || bound.Branch != "main" {
+		t.Fatalf("unexpected binding: %s", out.String())
+	}
+	out.Reset()
+	if err := Run([]string{"bindings"}, stateDir, &out); err != nil {
+		t.Fatalf("bindings list failed: %v", err)
+	}
+	bl.Bindings = nil
+	if err := json.Unmarshal(out.Bytes(), &bl); err != nil || len(bl.Bindings) != 1 {
+		t.Fatalf("expected 1 binding, got %s (err %v)", out.String(), err)
+	}
+	out.Reset()
+	if err := Run([]string{"unbind", "octo/widgets"}, stateDir, &out); err != nil {
+		t.Fatalf("unbind failed: %v", err)
+	}
+	if err := Run([]string{"unbind", "octo/widgets"}, stateDir, &bytes.Buffer{}); err == nil {
+		t.Fatal("expected unbinding a missing repo to fail")
+	}
+
+	// previews list on an undeployed dir is empty; preview-delete needs an id.
+	out.Reset()
+	if err := Run([]string{"previews", templateDir}, stateDir, &out); err != nil {
+		t.Fatalf("previews failed: %v", err)
+	}
+	if !strings.Contains(out.String(), `"previews"`) {
+		t.Fatalf("unexpected previews output: %s", out.String())
+	}
+	if err := Run([]string{"preview-delete", templateDir}, stateDir, &bytes.Buffer{}); err == nil {
+		t.Fatal("expected preview-delete without id to fail")
+	}
+
+	// cloud status/unlink work with no CP configured.
+	out.Reset()
+	if err := Run([]string{"cloud", "status"}, stateDir, &out); err != nil {
+		t.Fatalf("cloud status failed: %v", err)
+	}
+	if !strings.Contains(out.String(), `"link"`) {
+		t.Fatalf("unexpected cloud status: %s", out.String())
+	}
+	out.Reset()
+	if err := Run([]string{"cloud", "unlink"}, stateDir, &out); err != nil {
+		t.Fatalf("cloud unlink failed: %v", err)
+	}
+	if !strings.Contains(out.String(), `"linked": false`) {
+		t.Fatalf("unexpected cloud unlink: %s", out.String())
 	}
 }

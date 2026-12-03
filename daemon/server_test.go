@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -79,7 +80,7 @@ func TestRolloverEndpoint(t *testing.T) {
 		t.Fatalf("unexpected empty rollover response: %+v (expected month %s, rolled_over 0)", emptyResp, expectedCurrentMonth)
 	}
 
-	rolloverReq := httptest.NewRequest(http.MethodPost, "/v1/rollover", bytes.NewBufferString(`{"timestamp":"2099-02-01T00:00:00Z"}`))
+	rolloverReq := httptest.NewRequest(http.MethodPost, "/v1/rollover", bytes.NewBufferString(`{"timestamp":"2099-02-01T00:00:00Z","force":true}`))
 	rolloverRec := httptest.NewRecorder()
 	h.ServeHTTP(rolloverRec, rolloverReq)
 	if rolloverRec.Code != http.StatusOK {
@@ -96,7 +97,7 @@ func TestRolloverEndpoint(t *testing.T) {
 		t.Fatalf("expected rolled_over=1 month=2099-02, got %+v", rolloverResp)
 	}
 
-	againReq := httptest.NewRequest(http.MethodPost, "/v1/rollover", bytes.NewBufferString(`{"timestamp":"2099-02-15T12:00:00Z"}`))
+	againReq := httptest.NewRequest(http.MethodPost, "/v1/rollover", bytes.NewBufferString(`{"timestamp":"2099-02-15T12:00:00Z","force":true}`))
 	againRec := httptest.NewRecorder()
 	h.ServeHTTP(againRec, againReq)
 	if againRec.Code != http.StatusOK {
@@ -133,15 +134,63 @@ func TestHandlerWithAuth(t *testing.T) {
 		wantStatus int
 	}{
 		{
-			name:       "root ui open without token",
+			name:       "root ui gated without token",
 			method:     http.MethodGet,
 			path:       "/",
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:       "root ui bearer token",
+			method:     http.MethodGet,
+			path:       "/",
+			authHeader: "Bearer top-secret",
 			wantStatus: http.StatusOK,
 		},
 		{
-			name:       "ui route open without token",
+			name:       "root ui basic auth token",
+			method:     http.MethodGet,
+			path:       "/",
+			authHeader: "Basic " + base64.StdEncoding.EncodeToString([]byte("operator:top-secret")),
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "root ui basic auth wrong password",
+			method:     http.MethodGet,
+			path:       "/",
+			authHeader: "Basic " + base64.StdEncoding.EncodeToString([]byte("operator:wrong-token")),
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:       "ui route gated without token",
 			method:     http.MethodGet,
 			path:       "/ui",
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:       "ui route bearer token",
+			method:     http.MethodGet,
+			path:       "/ui",
+			authHeader: "Bearer top-secret",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "metrics gated without token",
+			method:     http.MethodGet,
+			path:       "/metrics",
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:       "metrics bearer token",
+			method:     http.MethodGet,
+			path:       "/metrics",
+			authHeader: "Bearer top-secret",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "metrics basic auth token",
+			method:     http.MethodGet,
+			path:       "/metrics",
+			authHeader: "Basic " + base64.StdEncoding.EncodeToString([]byte("scraper:top-secret")),
 			wantStatus: http.StatusOK,
 		},
 		{
@@ -149,6 +198,18 @@ func TestHandlerWithAuth(t *testing.T) {
 			method:     http.MethodGet,
 			path:       "/healthz",
 			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "readyz open without token",
+			method:     http.MethodGet,
+			path:       "/readyz",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "github webhook route not bearer gated",
+			method:     http.MethodPost,
+			path:       "/webhooks/github",
+			wantStatus: http.StatusServiceUnavailable,
 		},
 		{
 			name:       "v1 events missing header",
@@ -377,6 +438,7 @@ func TestMetricsEndpoint(t *testing.T) {
 	h := d.HandlerWithAuth("secret")
 
 	emptyReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	emptyReq.Header.Set("Authorization", "Bearer secret")
 	emptyRec := httptest.NewRecorder()
 	h.ServeHTTP(emptyRec, emptyReq)
 	if emptyRec.Code != http.StatusOK {
@@ -438,10 +500,11 @@ func TestMetricsEndpoint(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	req.Header.Set("Authorization", "Bearer secret")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected status 200 without auth, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected status 200 with bearer auth, got %d: %s", rec.Code, rec.Body.String())
 	}
 	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/plain; version=0.0.4") {
 		t.Fatalf("unexpected Content-Type: %q", ct)
@@ -481,6 +544,7 @@ func TestMetricsEndpoint(t *testing.T) {
 	}
 
 	afterReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	afterReq.Header.Set("Authorization", "Bearer secret")
 	afterRec := httptest.NewRecorder()
 	h.ServeHTTP(afterRec, afterReq)
 	if afterRec.Code != http.StatusOK {
@@ -757,6 +821,10 @@ func (r *recordingRuntime) Start(_ context.Context, spec ContainerSpec) (string,
 
 func (r *recordingRuntime) Stop(_ context.Context, _, _, _ string) error {
 	return nil
+}
+
+func (r *recordingRuntime) Running(_ context.Context, _, _, _ string) (bool, error) {
+	return true, nil
 }
 
 func (r *recordingRuntime) Logs(_ context.Context, orgID, appName, releaseID string, tail int) (string, error) {
@@ -1452,7 +1520,7 @@ func TestGitHubWebhookEndpoint(t *testing.T) {
 	const webhookSecret = "gh-webhook-secret"
 	t.Setenv("SMALLCLOUD_GITHUB_WEBHOOK_SECRET", webhookSecret)
 
-	payload := []byte(`{"ref":"refs/heads/main","after":"abc1234567890","repository":{"full_name":"acme/web"},"pusher":{"name":"alice"}}`)
+	payload := []byte(`{"ref":"refs/heads/main","after":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2","repository":{"full_name":"acme/web"},"pusher":{"name":"alice"}}`)
 
 	badSigReq := httptest.NewRequest(http.MethodPost, "/webhooks/github", bytes.NewReader(payload))
 	badSigReq.Header.Set("X-Hub-Signature-256", "sha256=deadbeef")
@@ -1470,20 +1538,22 @@ func TestGitHubWebhookEndpoint(t *testing.T) {
 	validReq.Header.Set("X-Hub-Signature-256", sig)
 	validRec := httptest.NewRecorder()
 	h.ServeHTTP(validRec, validReq)
-	if validRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 on valid webhook, got %d: %s", validRec.Code, validRec.Body.String())
+	// 202 + outcome envelope: the push is authenticated and audited but only
+	// deploys when a repo binding exists (acme/web is unbound here).
+	if validRec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 on valid webhook, got %d: %s", validRec.Code, validRec.Body.String())
 	}
 
-	var ev GitPushEvent
-	if err := json.Unmarshal(validRec.Body.Bytes(), &ev); err != nil {
+	var out webhookOutcome
+	if err := json.Unmarshal(validRec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("unmarshal webhook response: %v", err)
 	}
-	if ev.Repository != "acme/web" || ev.Branch != "main" || ev.CommitSHA != "abc1234567890" || ev.Pusher != "alice" {
-		t.Fatalf("unexpected webhook event: %+v", ev)
+	if out.Deploy || out.Reason != "unbound_repo" {
+		t.Fatalf("expected unbound_repo outcome, got %+v", out)
 	}
 
 	events := d.Audit().List("acme", "web", 0)
-	if len(events) != 1 || events[0].Type != "gitops_push" || events[0].ReleaseID != "abc1234567890" {
+	if len(events) != 1 || events[0].Type != "gitops_push" || events[0].ReleaseID != "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2" {
 		t.Fatalf("expected gitops_push audit event, got %+v", events)
 	}
 }
@@ -1612,6 +1682,7 @@ func TestServerMiddlewareHeadersRequestIDAndMetrics(t *testing.T) {
 	}
 
 	metricsReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	metricsReq.Header.Set("Authorization", "Bearer secret-token")
 	metricsRec := httptest.NewRecorder()
 	h.ServeHTTP(metricsRec, metricsReq)
 	if metricsRec.Code != http.StatusOK {
@@ -1960,7 +2031,7 @@ func TestServerRejectsCSRFContentType(t *testing.T) {
 		}
 	}
 
-	jsonReq := httptest.NewRequest(http.MethodPost, "/v1/rollover", strings.NewReader(`{"timestamp":"2099-02-01T00:00:00Z"}`))
+	jsonReq := httptest.NewRequest(http.MethodPost, "/v1/rollover", strings.NewReader(`{"timestamp":"2099-02-01T00:00:00Z","force":true}`))
 	jsonReq.Header.Set("Content-Type", "application/json")
 	jsonRec := httptest.NewRecorder()
 	h.ServeHTTP(jsonRec, jsonReq)
@@ -1981,6 +2052,10 @@ func (b *blockingLogsRuntime) Start(_ context.Context, spec ContainerSpec) (stri
 
 func (b *blockingLogsRuntime) Stop(_ context.Context, _, _, _ string) error {
 	return nil
+}
+
+func (b *blockingLogsRuntime) Running(_ context.Context, _, _, _ string) (bool, error) {
+	return true, nil
 }
 
 func (b *blockingLogsRuntime) Logs(_ context.Context, _, _, _ string, _ int) (string, error) {
@@ -2067,5 +2142,40 @@ func TestMaxInFlightOnServer(t *testing.T) {
 	h.ServeHTTP(afterRec, afterReq)
 	if afterRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 after in-flight request completed, got %d: %s", afterRec.Code, afterRec.Body.String())
+	}
+}
+
+// The org_id query filter keeps a relayed (customer-scoped) caller from
+// seeing other tenants' app series on a shared daemon.
+func TestMetricsOrgFilter(t *testing.T) {
+	d := newTestServerDaemon(t)
+	h := d.HandlerWithAuth("secret")
+	for _, spec := range []struct{ org, app string }{
+		{"acme", "api"}, {"beta", "web"},
+	} {
+		cfg := &config.Config{
+			App: config.AppConfig{
+				Name: spec.app, OrgID: spec.org, Domain: spec.app + ".x.dev",
+				Port: 8000, Healthcheck: "/healthz", Runtime: "dockerfile",
+			},
+			Resources: config.ResourcesConfig{CPUMillicores: 250, MemoryMB: 128},
+			Budget:    config.BudgetConfig{MaxMonthlyUSD: 10, AlertAtPct: 80, HardStop: true},
+			Storage:   config.StorageConfig{SQLitePath: "/data/" + spec.app + ".db", SyncMs: 1000},
+		}
+		if _, err := d.Deploy(cfg, "v1"); err != nil {
+			t.Fatalf("deploy %s/%s: %v", spec.org, spec.app, err)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/metrics?org_id=acme", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	body := rec.Body.String()
+	if !strings.Contains(body, "smallcloud_apps_total 1\n") {
+		t.Fatalf("filtered count wrong:\n%s", body)
+	}
+	if !strings.Contains(body, `org_id="acme"`) || strings.Contains(body, `org_id="beta"`) {
+		t.Fatalf("org filter leaked foreign series:\n%s", body)
 	}
 }

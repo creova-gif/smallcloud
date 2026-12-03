@@ -4,8 +4,9 @@ info:
   version: 1.0.0
   description: >
     HTTP control-plane and operational API for the SmallCloud daemon.
-    All `/v1/*` endpoints require Bearer token authentication when
-    `SMALLCLOUD_API_TOKEN` is configured. All responses include `X-Request-ID`,
+    All `/v1/*` endpoints except the share-token `/v1/gate/*` forward-auth
+    check require Bearer token authentication when `SMALLCLOUD_API_TOKEN`
+    is configured. All responses include `X-Request-ID`,
     `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, and
     `Content-Security-Policy` headers; `/v1/*` responses also include
     `Cache-Control: no-store`.
@@ -96,7 +97,19 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
     ServiceUnavailable:
-      description: Service unavailable (no healthy worker node available or GitHub webhook secret not configured).
+      description: Service unavailable (no healthy worker node available, source staging unbound, or GitHub webhook secret not configured).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    UnprocessableEntity:
+      description: Semantically invalid request (missing Dockerfile, unsupported runtime).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    MethodNotAllowed:
+      description: Method not allowed on this endpoint (stateless `/mcp` accepts POST only).
       content:
         application/json:
           schema:
@@ -180,6 +193,9 @@ components:
           $ref: "#/components/schemas/Config"
         release_id:
           type: string
+        source_ref:
+          type: string
+          description: Content-addressed artifact from `PUT /v1/apps/{org}/{app}/source`. When set, the deploy builds from the staged bundle instead of the app's working directory.
 
     RollbackRequest:
       type: object
@@ -483,6 +499,12 @@ components:
           $ref: "#/components/schemas/AppBudgetState"
         last_snapshot:
           $ref: "#/components/schemas/SnapshotMetadata"
+        visibility:
+          type: string
+          enum: [public, private]
+        source_ref:
+          type: string
+          description: Content-addressed source reference (sha256:...) of the deployed artifact.
 
     DeploymentResult:
       type: object
@@ -544,6 +566,61 @@ components:
           type: string
         detail:
           type: string
+
+    AlertRule:
+      type: object
+      required: [org_id, metric, op, threshold, severity, enabled]
+      properties:
+        id:
+          type: string
+          description: Assigned by the daemon on create; omit to create.
+        org_id:
+          type: string
+        app_name:
+          type: string
+          description: Empty applies the rule to every app in the org.
+        metric:
+          type: string
+          enum: [budget_spend_pct, budget_spend_usd, app_halted]
+        op:
+          type: string
+          enum: [gte, gt, lte, lt, eq, neq]
+        threshold:
+          type: number
+        severity:
+          type: string
+          enum: [info, warning, critical]
+        enabled:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+
+    AlertStatus:
+      allOf:
+        - $ref: "#/components/schemas/AlertRule"
+        - type: object
+          properties:
+            firing:
+              type: boolean
+            value:
+              type: number
+            firing_since:
+              type: string
+              format: date-time
+
+    AlertChannel:
+      type: object
+      required: [org_id, url]
+      properties:
+        org_id:
+          type: string
+        url:
+          type: string
+          format: uri
+        secret:
+          type: string
+          description: HMAC-SHA256 signing secret. Write-only — never returned by GET.
 
     CanaryDecision:
       type: object
@@ -655,6 +732,160 @@ components:
         nodes:
           type: integer
 
+    SourceUploadResponse:
+      type: object
+      required: [source_ref, build_dir]
+      properties:
+        source_ref:
+          type: string
+          description: Content-addressed artifact reference, e.g. `sha256:<hex>`.
+        build_dir:
+          type: string
+          description: Daemon-local staging directory for the extracted bundle.
+
+    PreviewRequest:
+      type: object
+      required: [org_id, app_name]
+      properties:
+        org_id:
+          type: string
+        app_name:
+          type: string
+        preview_id:
+          type: string
+        ttl_seconds:
+          type: integer
+        max_usd:
+          type: number
+          format: double
+        release_id:
+          type: string
+        source_ref:
+          type: string
+        config:
+          $ref: "#/components/schemas/Config"
+
+    PreviewResult:
+      type: object
+      required: [preview_id, slug, url, expires_at]
+      properties:
+        preview_id:
+          type: string
+        slug:
+          type: string
+          description: Derived app slug, `<parent>-p<id>`.
+        url:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+
+    TokenMintRequest:
+      type: object
+      required: [org_scope]
+      properties:
+        label:
+          type: string
+        org_scope:
+          type: string
+          description: Tenant slug the token is scoped to; `"*"` mints an admin token.
+        app_scope:
+          type: string
+          description: Optional app name to narrow the scope further.
+
+    TokenRecord:
+      type: object
+      required: [id, org_scope, secret_sha256, created_at]
+      properties:
+        id:
+          type: string
+        label:
+          type: string
+        org_scope:
+          type: string
+        app_scope:
+          type: string
+        secret_sha256:
+          type: string
+        created_at:
+          type: string
+        revoked:
+          type: boolean
+
+    RepoBinding:
+      type: object
+      required: [repo, org_id, app_name]
+      properties:
+        repo:
+          type: string
+          description: '`owner/name`, stored lowercase.'
+        org_id:
+          type: string
+        app_name:
+          type: string
+        branch:
+          type: string
+          description: Empty means the repo's default branch.
+
+    DrillRequest:
+      type: object
+      required: [org_id, app_name]
+      properties:
+        org_id:
+          type: string
+        app_name:
+          type: string
+
+    DrillReceipt:
+      type: object
+      required: [org_id, app_name, drill_at, stopped_at, restored_running, replica_lag_ms, rpo_bound_ms]
+      properties:
+        org_id:
+          type: string
+        app_name:
+          type: string
+        drill_at:
+          type: string
+        stopped_at:
+          type: string
+        restored_running:
+          type: boolean
+        replica_lag_ms:
+          type: integer
+        rpo_bound_ms:
+          type: integer
+        restore_dir:
+          type: string
+        detail:
+          type: string
+
+    CloudLinkRequest:
+      type: object
+      required: [cp_url, code]
+      properties:
+        cp_url:
+          type: string
+        code:
+          type: string
+          description: One-time pairing code from `smallcloud-cp`.
+        label:
+          type: string
+
+    CloudLinkStatus:
+      type: object
+      required: [linked]
+      properties:
+        linked:
+          type: boolean
+        daemon_id:
+          type: string
+        cp_url:
+          type: string
+        linked_at:
+          type: string
+        managed_bucket:
+          type: boolean
+
 paths:
   /:
     get:
@@ -716,6 +947,12 @@ paths:
     get:
       summary: Prometheus metrics
       operationId: getMetrics
+      parameters:
+        - name: org_id
+          in: query
+          required: false
+          description: When set, per-app series are limited to this org (tenant-scoped relays).
+          schema: {type: string}
       responses:
         "200":
           description: Prometheus text exposition format metrics
@@ -1105,6 +1342,177 @@ paths:
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
+  /v1/alerts:
+    get:
+      summary: List alert rules with live firing state
+      operationId: listAlerts
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Alert rules joined with current evaluation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [alerts]
+                properties:
+                  alerts:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AlertStatus"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    post:
+      summary: Create or update an alert rule
+      operationId: putAlert
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AlertRule"
+      responses:
+        "200":
+          description: The persisted rule (id assigned on create)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlertRule"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    delete:
+      summary: Delete an alert rule
+      operationId: deleteAlert
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Rule deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted:
+                    type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /v1/alert-channels:
+    get:
+      summary: Get the org's alert webhook channel (secret never returned)
+      operationId: getAlertChannel
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Alert channel
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlertChannel"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    put:
+      summary: Set the org's alert webhook channel
+      operationId: putAlertChannel
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AlertChannel"
+      responses:
+        "200":
+          description: Channel stored (secret write-only)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlertChannel"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    delete:
+      summary: Remove the org's alert webhook channel
+      operationId: deleteAlertChannel
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Channel deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted:
+                    type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
   /v1/meter:
     post:
       summary: Record spend or update monthly budget for an application
@@ -1475,3 +1883,914 @@ paths:
           $ref: "#/components/responses/InternalServerError"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+
+  /v1/apps/{org}/{app}/source:
+    put:
+      summary: Stage a source bundle (tar) as a content-addressed artifact
+      operationId: uploadSource
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: app
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sha256
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Expected lowercase hex digest of the tar stream; verified before staging.
+      requestBody:
+        required: true
+        content:
+          application/x-tar:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: Staged artifact reference to pass as `source_ref` on deploy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SourceUploadResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          description: Bundle exceeds the 512 MiB staging bound (`SOURCE_TOO_LARGE`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /v1/apps/{org}/{app}/source/chunks/{upload}:
+    put:
+      summary: Stage one chunk of a chunked source upload
+      operationId: uploadSourceChunk
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: app
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: upload
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Client-generated upload session id (8-128 chars, `[A-Za-z0-9_-]`).
+        - name: index
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "204":
+          description: Chunk stored
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          description: Chunk or aggregate bundle exceeds the staging bound
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+    delete:
+      summary: Abort a chunked source upload
+      operationId: abortSourceUpload
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: app
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: upload
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Upload session dropped (idempotent)
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /v1/apps/{org}/{app}/source/chunks/{upload}/complete:
+    post:
+      summary: Promote a chunked source upload to a content-addressed artifact
+      operationId: completeSourceUpload
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: app
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: upload
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sha256
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Expected lowercase hex digest of the concatenated tar stream; verified before staging.
+      responses:
+        "200":
+          description: Staged artifact reference to pass as `source_ref` on deploy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SourceUploadResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: No chunks exist for this upload id (`SOURCE_NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Bundle exceeds the 512 MiB staging bound (`SOURCE_TOO_LARGE`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /v1/preview:
+    post:
+      summary: Deploy a TTL-bound preview of an app
+      operationId: deployPreview
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PreviewRequest"
+      responses:
+        "200":
+          description: Preview deployment result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PreviewResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "402":
+          $ref: "#/components/responses/PaymentRequired"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          description: Rate limit, or `PREVIEW_LIMIT` when the parent app's live preview cap is reached
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+    delete:
+      summary: Delete a preview deployment
+      operationId: deletePreview
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: app_name
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: preview_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Preview deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted:
+                    type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+
+  /v1/previews:
+    get:
+      summary: List live previews for an app
+      operationId: listPreviews
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: app_name
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Live previews
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  previews:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PreviewResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /v1/tokens:
+    get:
+      summary: List scoped API tokens
+      operationId: listTokens
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org_scope
+          in: query
+          required: false
+          description: When set, only tokens scoped to this org are returned (admin `*` tokens excluded).
+          schema: {type: string}
+      responses:
+        "200":
+          description: Token records (secrets are never returned)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tokens:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TokenRecord"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    put:
+      summary: Mint a scoped API token
+      operationId: mintToken
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TokenMintRequest"
+      responses:
+        "200":
+          description: Newly minted token; `token` is the secret, returned once
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token:
+                    type: string
+                  record:
+                    $ref: "#/components/schemas/TokenRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+    delete:
+      summary: Revoke a scoped API token
+      operationId: revokeToken
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: org_scope
+          in: query
+          required: false
+          description: When set, the token must belong to this org scope or the revoke is refused (404).
+          schema: {type: string}
+      responses:
+        "200":
+          description: Token revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revoked:
+                    type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+
+  /v1/bindings:
+    get:
+      summary: List repo→app webhook bindings
+      operationId: listBindings
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Repo bindings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  bindings:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/RepoBinding"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    put:
+      summary: Bind a GitHub repo to an app for push-to-deploy
+      operationId: putBinding
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RepoBinding"
+      responses:
+        "200":
+          description: Stored binding
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepoBinding"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+    delete:
+      summary: Remove a repo→app binding
+      operationId: deleteBinding
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: repo
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Binding removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted:
+                    type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+
+  /v1/drill:
+    post:
+      summary: Run a Litestream RPO drill (stop app, restore replica, measure bound)
+      operationId: runDrill
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DrillRequest"
+      responses:
+        "200":
+          description: RPO receipt — measured proof of the replica's recovery bound
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DrillReceipt"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: App has no replica configured (`NO_REPLICA`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+
+  /v1/cloud/link:
+    get:
+      summary: Cloud-link status (secret-free; admin credential required)
+      operationId: getCloudLink
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Link state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudLinkStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    post:
+      summary: Exchange a pairing code and start the control-plane tunnel (no restart)
+      operationId: postCloudLink
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CloudLinkRequest"
+      responses:
+        "200":
+          description: Link established; tunnel starts immediately
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudLinkStatus"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+    delete:
+      summary: Unlink from the control plane (stops the tunnel)
+      operationId: deleteCloudLink
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Unlinked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  linked:
+                    type: boolean
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /mcp:
+    post:
+      summary: Streamable-HTTP MCP endpoint (stateless JSON-RPC, JSON responses)
+      description: |
+        Remote access to the agent tool surface (`smallcloud mcp` serves the same
+        surface over stdio). Stateless: no session IDs; each POST re-presents the
+        caller's credential (Bearer or Basic password) so scope enforcement runs
+        per tool call — a scoped token can connect but out-of-scope tools still
+        return an error inside the JSON-RPC result.
+      operationId: mcpStreamable
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: JSON-RPC 2.0 message (`initialize`, `tools/list`, `tools/call`, ...)
+      responses:
+        "200":
+          description: JSON-RPC response
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    get:
+      summary: Not supported in stateless mode
+      operationId: mcpGet
+      security:
+        - BearerAuth: []
+      responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+    delete:
+      summary: Not supported in stateless mode
+      operationId: mcpDelete
+      security:
+        - BearerAuth: []
+      responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+  /v1/apps/{org}/{app}/visibility:
+    put:
+      summary: Set app visibility
+      description: >-
+        `private` gates the app's edge route behind share-token auth
+        (Caddy forward_auth → /v1/gate). `public` removes the gate.
+      parameters:
+        - $ref: '#/components/parameters/Org'
+        - $ref: '#/components/parameters/App'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [visibility]
+              properties:
+                visibility:
+                  type: string
+                  enum: [public, private]
+      responses:
+        '200':
+          description: Visibility updated
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/apps/{org}/{app}/shares:
+    post:
+      summary: Mint a share token
+      description: >-
+        Returns a `sc_share_*` token once — only its sha256 persists. The
+        token grants end-user access to a `private` app's routes.
+      parameters:
+        - $ref: '#/components/parameters/Org'
+        - $ref: '#/components/parameters/App'
+      responses:
+        '200':
+          description: Minted token (returned once)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: {type: string}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      summary: Revoke a share token
+      parameters:
+        - $ref: '#/components/parameters/Org'
+        - $ref: '#/components/parameters/App'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+                  description: Raw sc_share_* token or its sha256 hash
+      responses:
+        '204':
+          description: Token revoked
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/apps/{org}/{app}/env:
+    get:
+      summary: List an app's env var names
+      description: >-
+        Returns env var *names* only — values never leave the daemon
+        on this route (they may be sealed at rest and are injected into
+        containers at start). Write via PUT, reveal via POST .../env/reveal.
+      parameters:
+        - $ref: '#/components/parameters/Org'
+        - $ref: '#/components/parameters/App'
+      responses:
+        '200':
+          description: Env var names for the app
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  org_id: {type: string}
+                  app_name: {type: string}
+                  env_keys:
+                    type: array
+                    items: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      summary: Merge env vars into an app (managed secrets write)
+      description: >-
+        Merges `env` keys into the app's persisted environment and restarts
+        running containers so values take effect without a redeploy.
+        Audited as `env_updated` with key names only — values are never
+        logged. Sealed at rest when SMALLCLOUD_STATE_KEY is configured.
+      parameters:
+        - $ref: '#/components/parameters/Org'
+        - $ref: '#/components/parameters/App'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                env:
+                  type: object
+                  additionalProperties: {type: string}
+                unset:
+                  type: array
+                  items: {type: string}
+      responses:
+        '200':
+          description: Updated env var names
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  org_id: {type: string}
+                  app_name: {type: string}
+                  env_keys:
+                    type: array
+                    items: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      summary: Remove env vars from an app
+      description: >-
+        Removes the named keys (`unset` in the JSON body) and restarts
+        containers. Audited as `env_updated` with key names only.
+      parameters:
+        - $ref: '#/components/parameters/Org'
+        - $ref: '#/components/parameters/App'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [unset]
+              properties:
+                unset:
+                  type: array
+                  items: {type: string}
+      responses:
+        '200':
+          description: Updated env var names
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  org_id: {type: string}
+                  app_name: {type: string}
+                  env_keys:
+                    type: array
+                    items: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/apps/{org}/{app}/env/reveal:
+    post:
+      summary: Reveal an app's env var values (audited)
+      description: >-
+        Returns env values to the org's authenticated caller — the
+        managed-secrets reveal path. Every call is audited as
+        `env_revealed` with key names only.
+      parameters:
+        - $ref: '#/components/parameters/Org'
+        - $ref: '#/components/parameters/App'
+      responses:
+        '200':
+          description: Env var names and values
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  org_id: {type: string}
+                  app_name: {type: string}
+                  env:
+                    type: object
+                    additionalProperties: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/apps/{org}/{app}/restore:
+    post:
+      summary: Restore app SQLite from latest replica
+      description: >-
+        Stops the app's containers, overwrites the live SQLite file with the
+        latest checksum-verified litestream replica (atomic stage+rename),
+        and restarts them. Audited as `snapshot_restored` /
+        `snapshot_restore_failed`. Explicit, confirmed action.
+      parameters:
+        - $ref: '#/components/parameters/Org'
+        - $ref: '#/components/parameters/App'
+      responses:
+        '200':
+          description: Snapshot restored and app restarted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  org_id: {type: string}
+                  app_name: {type: string}
+                  generation: {type: integer}
+                  size_bytes: {type: integer}
+                  sha256: {type: string}
+                  synced_at: {type: string, format: date-time}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          description: Restore or container restart failed
+  /v1/gate/{org}/{app}:
+    get:
+      summary: Share-token gate (forward_auth target)
+      description: >-
+        Unauthenticated by design — this endpoint *is* the auth check Caddy's
+        forward_auth calls before proxying to a private app. 204 = allowed;
+        a valid `?key=` redeems to a cookie via 302; 401 = denied.
+      parameters:
+        - $ref: '#/components/parameters/Org'
+        - $ref: '#/components/parameters/App'
+        - name: key
+          in: query
+          schema: {type: string}
+          description: Share-token from a share link (redeems to sc_key cookie)
+      responses:
+        '204':
+          description: Request allowed through the gate
+        '302':
+          description: Share link redeemed; sc_key cookie set
+        '401':
+          description: Share token missing or invalid

@@ -34,6 +34,10 @@ jobs:
               -ldflags "-s -w -X github.com/creova-gif/smallcloud/cli.Version=${GITHUB_REF_NAME}" \
               -o "dist/smallcloud-${os}-${arch}" \
               ./cli/cmd/smallcloud
+            CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" go build \
+              -ldflags "-s -w" \
+              -o "dist/smallcloud-cp-${os}-${arch}" \
+              ./cli/cmd/smallcloud-cp
           done
 
       - name: Generate checksums

@@ -3,11 +3,13 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -15,11 +17,61 @@ import (
 	"strings"
 	"time"
 
+	"github.com/creova-gif/smallcloud/agent"
 	"github.com/creova-gif/smallcloud/daemon"
 	"github.com/creova-gif/smallcloud/pkg/config"
 )
 
 const defaultClientTimeout = 5 * time.Second
+
+// handlerTransport serves HTTP requests through an http.Handler in
+// process — the /mcp endpoint's backend calls the daemon's own routes so
+// the caller's credential re-resolves through the normal middleware
+// (same pattern the CP tunnel's executeTask uses).
+type handlerTransport struct {
+	h http.Handler
+}
+
+func (t handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	// In-process requests carry no RemoteAddr — without a per-credential
+	// key the rate limiter buckets every MCP caller into one shared ""
+	// bucket. Derive a stable synthetic IP per credential, same pattern
+	// as the CP tunnel's executeTask.
+	if r.RemoteAddr == "" {
+		sum := sha256.Sum256([]byte(mcpCredential(r)))
+		r.RemoteAddr = fmt.Sprintf("10.%d.%d.%d:0", sum[0], sum[1], sum[2])
+	}
+	rec := httptest.NewRecorder()
+	t.h.ServeHTTP(rec, r)
+	resp := rec.Result()
+	resp.Request = r
+	return resp, nil
+}
+
+// mcpCredential mirrors daemon's presentedCredential: Bearer token, or
+// Basic password.
+func mcpCredential(r *http.Request) string {
+	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+		return strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+	}
+	if _, pw, ok := r.BasicAuth(); ok {
+		return pw
+	}
+	return ""
+}
+
+// newMCPHandler builds the streamable-HTTP MCP endpoint (EXP-A's deferred
+// remote transport — the daemon now has a TLS mechanism). Each tool call
+// re-presents the caller's credential through the daemon's own handler,
+// so scope enforcement is identical to direct /v1 access.
+func newMCPHandler(d *daemon.Daemon, token string) http.Handler {
+	inner := d.HandlerWithAuth(token)
+	return agent.NewStreamableHandler(func(r *http.Request) agent.Backend {
+		c := NewDaemonClient("http://daemon.local", mcpCredential(r))
+		c.HTTP = &http.Client{Transport: handlerTransport{inner}}
+		return c
+	})
+}
 
 type DaemonClient struct {
 	BaseURL string
@@ -43,11 +95,6 @@ func (c *DaemonClient) httpClient() *http.Client {
 }
 
 func (c *DaemonClient) doJSON(ctx context.Context, method, path string, reqBody, respBody any) error {
-	base := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
-	if base == "" {
-		return errors.New("daemon base URL is empty")
-	}
-
 	var bodyReader io.Reader
 	if reqBody != nil {
 		raw, err := json.Marshal(reqBody)
@@ -56,13 +103,27 @@ func (c *DaemonClient) doJSON(ctx context.Context, method, path string, reqBody,
 		}
 		bodyReader = bytes.NewReader(raw)
 	}
+	contentType := ""
+	if reqBody != nil {
+		contentType = "application/json"
+	}
+	return c.doRaw(ctx, method, path, contentType, bodyReader, respBody)
+}
 
-	req, err := http.NewRequestWithContext(ctx, method, base+path, bodyReader)
+// doRaw sends an arbitrary request body (used by the tar source upload) with
+// the same auth and error-decoding behavior as doJSON.
+func (c *DaemonClient) doRaw(ctx context.Context, method, path, contentType string, body io.Reader, respBody any) error {
+	base := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
+	if base == "" {
+		return errors.New("daemon base URL is empty")
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, base+path, body)
 	if err != nil {
 		return fmt.Errorf("build %s %s request: %w", method, path, err)
 	}
-	if reqBody != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
@@ -110,22 +171,215 @@ func (c *DaemonClient) doJSON(ctx context.Context, method, path string, reqBody,
 	return nil
 }
 
+func (c *DaemonClient) UploadSource(ctx context.Context, orgID, appName, sha256Hex string, tar io.Reader) (sourceRef, buildDir string, err error) {
+	path := fmt.Sprintf("/v1/apps/%s/%s/source", orgID, appName)
+	if sha256Hex != "" {
+		path += "?sha256=" + sha256Hex
+	}
+	var out struct {
+		SourceRef string `json:"source_ref"`
+		BuildDir  string `json:"build_dir"`
+	}
+	if err := c.doRaw(ctx, http.MethodPut, path, "application/x-tar", tar, &out); err != nil {
+		return "", "", err
+	}
+	return out.SourceRef, out.BuildDir, nil
+}
+
 func (c *DaemonClient) Deploy(ctx context.Context, cfg *config.Config, releaseID string) (*daemon.DeploymentResult, error) {
+	return c.DeployWithSource(ctx, cfg, releaseID, "")
+}
+
+// DeployWithSource deploys with a source_ref produced by UploadSource —
+// the daemon builds the promoted tree instead of its own cwd.
+func (c *DaemonClient) DeployWithSource(ctx context.Context, cfg *config.Config, releaseID, sourceRef string) (*daemon.DeploymentResult, error) {
 	if cfg == nil {
 		return nil, errors.New("deploy config is nil")
 	}
 	req := struct {
 		Config    config.Config `json:"config"`
 		ReleaseID string        `json:"release_id"`
+		SourceRef string        `json:"source_ref,omitempty"`
 	}{
 		Config:    *cfg,
 		ReleaseID: releaseID,
+		SourceRef: sourceRef,
 	}
 	var out daemon.DeploymentResult
 	if err := c.doJSON(ctx, http.MethodPost, "/v1/deploy", req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+func (c *DaemonClient) DeployPreview(ctx context.Context, req daemon.PreviewRequest) (*daemon.PreviewResult, error) {
+	var out daemon.PreviewResult
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/preview", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *DaemonClient) DeletePreview(ctx context.Context, orgID, appName, previewID string) error {
+	q := url.Values{}
+	q.Set("org_id", orgID)
+	q.Set("app_name", appName)
+	q.Set("preview_id", previewID)
+	return c.doJSON(ctx, http.MethodDelete, "/v1/preview?"+q.Encode(), nil, nil)
+}
+
+func (c *DaemonClient) ListPreviews(ctx context.Context, orgID, appName string) ([]daemon.PreviewResult, error) {
+	q := url.Values{}
+	q.Set("org_id", orgID)
+	q.Set("app_name", appName)
+	var out struct {
+		Previews []daemon.PreviewResult `json:"previews"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/previews?"+q.Encode(), nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Previews, nil
+}
+
+func (c *DaemonClient) MintToken(ctx context.Context, label, orgScope, appScope string) (string, *daemon.TokenRecord, error) {
+	var out struct {
+		Token  string             `json:"token"`
+		Record daemon.TokenRecord `json:"record"`
+	}
+	body := map[string]string{"label": label, "org_scope": orgScope, "app_scope": appScope}
+	if err := c.doJSON(ctx, http.MethodPut, "/v1/tokens", body, &out); err != nil {
+		return "", nil, err
+	}
+	return out.Token, &out.Record, nil
+}
+
+func (c *DaemonClient) RevokeToken(ctx context.Context, id string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/v1/tokens?id="+url.QueryEscape(id), nil, nil)
+}
+
+func (c *DaemonClient) ListTokens(ctx context.Context) ([]daemon.TokenRecord, error) {
+	var out struct {
+		Tokens []daemon.TokenRecord `json:"tokens"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/tokens", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Tokens, nil
+}
+
+func (c *DaemonClient) Drill(ctx context.Context, orgID, appName string) (*daemon.DrillReceipt, error) {
+	var out daemon.DrillReceipt
+	body := map[string]string{"org_id": orgID, "app_name": appName}
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/drill", body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RestoreSnapshot rolls the app's SQLite file back to the latest verified
+// replica and restarts its containers (POST /v1/apps/{org}/{app}/restore).
+func (c *DaemonClient) RestoreSnapshot(ctx context.Context, orgID, appName string) (*daemon.SnapshotMetadata, error) {
+	var out daemon.SnapshotMetadata
+	path := "/v1/apps/" + url.PathEscape(orgID) + "/" + url.PathEscape(appName) + "/restore"
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *DaemonClient) CloudLink(ctx context.Context, cpURL, code, label string) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/v1/cloud/link",
+		map[string]string{"cp_url": cpURL, "code": code, "label": label}, &out)
+	return out, err
+}
+
+func (c *DaemonClient) CloudUnlink(ctx context.Context) error {
+	return c.doJSON(ctx, http.MethodDelete, "/v1/cloud/link", nil, nil)
+}
+
+func (c *DaemonClient) CloudLinkStatus(ctx context.Context) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodGet, "/v1/cloud/link", nil, &out)
+	return out, err
+}
+
+func (c *DaemonClient) PutBinding(ctx context.Context, b daemon.RepoBinding) (*daemon.RepoBinding, error) {
+	var out daemon.RepoBinding
+	if err := c.doJSON(ctx, http.MethodPut, "/v1/bindings", b, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *DaemonClient) DeleteBinding(ctx context.Context, repo, orgID string) error {
+	q := url.Values{}
+	q.Set("repo", repo)
+	if orgID != "" {
+		q.Set("org_id", orgID)
+	}
+	return c.doJSON(ctx, http.MethodDelete, "/v1/bindings?"+q.Encode(), nil, nil)
+}
+
+func (c *DaemonClient) ListBindings(ctx context.Context) ([]daemon.RepoBinding, error) {
+	var out struct {
+		Bindings []daemon.RepoBinding `json:"bindings"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/bindings", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Bindings, nil
+}
+
+// --- alert rules + notification channels -----------------------------------
+
+func (c *DaemonClient) ListAlerts(ctx context.Context, orgID string) ([]daemon.AlertStatus, error) {
+	var out struct {
+		Alerts []daemon.AlertStatus `json:"alerts"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/alerts?org_id="+url.QueryEscape(orgID), nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Alerts, nil
+}
+
+func (c *DaemonClient) PutAlert(ctx context.Context, rule daemon.AlertRule) (*daemon.AlertRule, error) {
+	var out daemon.AlertRule
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/alerts", rule, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *DaemonClient) DeleteAlert(ctx context.Context, orgID, id string) error {
+	return c.doJSON(ctx, http.MethodDelete,
+		"/v1/alerts?org_id="+url.QueryEscape(orgID)+"&id="+url.QueryEscape(id), nil, nil)
+}
+
+func (c *DaemonClient) GetAlertChannel(ctx context.Context, orgID string) (*daemon.AlertChannel, error) {
+	var out daemon.AlertChannel
+	if err := c.doJSON(ctx, http.MethodGet,
+		"/v1/alert-channels?org_id="+url.QueryEscape(orgID), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *DaemonClient) PutAlertChannel(ctx context.Context, orgID, rawURL, secret string) (*daemon.AlertChannel, error) {
+	var out daemon.AlertChannel
+	body := map[string]string{"org_id": orgID, "url": rawURL}
+	if secret != "" {
+		body["secret"] = secret
+	}
+	if err := c.doJSON(ctx, http.MethodPut, "/v1/alert-channels", body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *DaemonClient) DeleteAlertChannel(ctx context.Context, orgID string) error {
+	return c.doJSON(ctx, http.MethodDelete,
+		"/v1/alert-channels?org_id="+url.QueryEscape(orgID), nil, nil)
 }
 
 func (c *DaemonClient) Rollback(ctx context.Context, orgID, appName string) (daemon.RouteEntry, error) {
@@ -171,13 +425,15 @@ func (c *DaemonClient) SetMaxBudget(ctx context.Context, orgID, appName string, 
 	return out, nil
 }
 
-func (c *DaemonClient) Rollover(ctx context.Context, ts time.Time) (int, error) {
+func (c *DaemonClient) Rollover(ctx context.Context, ts time.Time, force bool) (int, error) {
 	var req any
-	if !ts.IsZero() {
+	if !ts.IsZero() || force {
 		req = struct {
 			Timestamp time.Time `json:"timestamp"`
+			Force     bool      `json:"force,omitempty"`
 		}{
 			Timestamp: ts.UTC(),
+			Force:     force,
 		}
 	}
 	var out struct {
@@ -282,6 +538,48 @@ func (c *DaemonClient) ReconcileCanary(ctx context.Context, orgID, appName, heal
 		return daemon.CanaryDecision{}, err
 	}
 	return out, nil
+}
+
+// AppEnvKeys lists an app's env var names — values never leave the daemon.
+func (c *DaemonClient) AppEnvKeys(ctx context.Context, orgID, appName string) ([]string, error) {
+	path := fmt.Sprintf("/v1/apps/%s/%s/env", url.PathEscape(orgID), url.PathEscape(appName))
+	var out struct {
+		EnvKeys []string `json:"env_keys"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.EnvKeys, nil
+}
+
+// UpdateAppEnv merges set keys and removes unset keys; the daemon restarts
+// running containers so values apply without a redeploy.
+func (c *DaemonClient) UpdateAppEnv(ctx context.Context, orgID, appName string, set map[string]string, unset []string) ([]string, error) {
+	path := fmt.Sprintf("/v1/apps/%s/%s/env", url.PathEscape(orgID), url.PathEscape(appName))
+	req := struct {
+		Env   map[string]string `json:"env,omitempty"`
+		Unset []string          `json:"unset,omitempty"`
+	}{Env: set, Unset: unset}
+	var out struct {
+		EnvKeys []string `json:"env_keys"`
+	}
+	if err := c.doJSON(ctx, http.MethodPut, path, req, &out); err != nil {
+		return nil, err
+	}
+	return out.EnvKeys, nil
+}
+
+// RevealAppEnv returns env values to the authenticated caller — the audited
+// reveal path (env_revealed event, key names only in the audit detail).
+func (c *DaemonClient) RevealAppEnv(ctx context.Context, orgID, appName string) (map[string]string, error) {
+	path := fmt.Sprintf("/v1/apps/%s/%s/env/reveal", url.PathEscape(orgID), url.PathEscape(appName))
+	var out struct {
+		Env map[string]string `json:"env"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, path, map[string]any{}, &out); err != nil {
+		return nil, err
+	}
+	return out.Env, nil
 }
 
 func (c *DaemonClient) Logs(ctx context.Context, orgID, appName, releaseID string, tail int) (string, error) {
