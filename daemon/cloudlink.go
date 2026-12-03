@@ -3,13 +3,16 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
@@ -416,10 +419,29 @@ func (d *Daemon) reportEvent(kind string, payload map[string]string) {
 	}
 }
 
+// repoClaimProof is the daemon's webhook-secret attestation for a repo
+// claim: hex(HMAC-SHA256(secret, "smallcloud:repo-claim:"+repo)). The CP
+// stores it per claimant and fails closed when claimants disagree — a
+// squatter without the repo's webhook secret cannot reproduce the real
+// owner's proof. Empty when no webhook secret is configured (such a
+// daemon cannot verify deliveries anyway).
+func repoClaimProof(repo string) string {
+	secret := os.Getenv("SMALLCLOUD_GITHUB_WEBHOOK_SECRET")
+	if secret == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("smallcloud:repo-claim:"))
+	mac.Write([]byte(strings.ToLower(strings.TrimSpace(repo))))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 // reportBinding notifies CP of a repo binding change — drives the CP
 // webhook relay's repo index.
 func (d *Daemon) reportBinding(repo, action string) {
-	go d.reportEvent("binding", map[string]string{"repo": repo, "action": action})
+	go d.reportEvent("binding", map[string]string{
+		"repo": repo, "action": action, "proof": repoClaimProof(repo),
+	})
 }
 
 // fetchManagedBucketLoop pulls the org's CP-provisioned replica bucket,
@@ -591,10 +613,17 @@ func (d *Daemon) reportBindingsSnapshot(repos []string) {
 	if link == nil {
 		return
 	}
+	proofs := make(map[string]string, len(repos))
+	for _, repo := range repos {
+		if p := repoClaimProof(repo); p != "" {
+			proofs[repo] = p
+		}
+	}
 	body, _ := json.Marshal(struct {
-		Kind  string   `json:"kind"`
-		Repos []string `json:"repos"`
-	}{Kind: "bindings_snapshot", Repos: repos})
+		Kind   string            `json:"kind"`
+		Repos  []string          `json:"repos"`
+		Proofs map[string]string `json:"proofs,omitempty"`
+	}{Kind: "bindings_snapshot", Repos: repos, Proofs: proofs})
 	req, err := http.NewRequest(http.MethodPost, link.CPURL+"/v1/tunnel/events", bytes.NewReader(body))
 	if err != nil {
 		return

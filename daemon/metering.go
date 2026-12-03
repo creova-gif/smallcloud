@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"math"
 	"os"
 	"strconv"
 	"time"
@@ -51,17 +52,17 @@ func DefaultMeteringConfig() MeteringConfig {
 		StaleBound:     5 * time.Minute,
 	}
 	if raw := os.Getenv("SMALLCLOUD_USD_PER_APP_HOUR"); raw != "" {
-		if v, err := strconv.ParseFloat(raw, 64); err == nil && v > 0 {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && v > 0 && !math.IsInf(v, 0) && !math.IsNaN(v) {
 			cfg.RateUSDPerHour = v
 		}
 	}
 	if raw := os.Getenv("SMALLCLOUD_USD_PER_MREQ"); raw != "" {
-		if v, err := strconv.ParseFloat(raw, 64); err == nil && v >= 0 {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && v >= 0 && !math.IsInf(v, 0) && !math.IsNaN(v) {
 			cfg.RateUSDPerMReq = v
 		}
 	}
 	if raw := os.Getenv("SMALLCLOUD_USD_PER_GB"); raw != "" {
-		if v, err := strconv.ParseFloat(raw, 64); err == nil && v >= 0 {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && v >= 0 && !math.IsInf(v, 0) && !math.IsNaN(v) {
 			cfg.RateUSDPerGB = v
 		}
 	}

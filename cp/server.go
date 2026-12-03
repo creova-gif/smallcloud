@@ -1514,7 +1514,6 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, map[string]string{"outcome": "unbound_repo"})
 		return
 	}
-	var lastRes *TunnelResult
 	for _, daemon := range candidates {
 		// A push triggers deployFromPush on the daemon with no
 		// subscription check of its own — gate here and ack (non-2xx
@@ -1543,7 +1542,6 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		select {
 		case res := <-ch:
-			lastRes = &res
 			if res.Status >= 200 && res.Status < 300 {
 				// A 2xx means this claimant verified the delivery's
 				// HMAC — proof of webhook-secret possession. Verified
@@ -1570,15 +1568,11 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if lastRes != nil {
-		for k, v := range lastRes.Headers {
-			w.Header().Set(k, v)
-		}
-		w.WriteHeader(lastRes.Status)
-		_, _ = w.Write(lastRes.Body)
-		return
-	}
-	writeErr(w, http.StatusServiceUnavailable, "no claimant daemon available")
+	// Every claimant rejected the delivery. Do not echo the last
+	// claimant's status/body/headers back to GitHub — those bytes are
+	// claimant-controlled and could carry a squatter's chosen response.
+	// Return a generic gateway failure so GitHub retries.
+	writeErr(w, http.StatusBadGateway, "no claimant accepted the delivery")
 }
 
 // handleTunnelEvents ingests daemon→CP events (binding reports drive the
@@ -1610,6 +1604,7 @@ func (s *Server) handleTunnelEvents(w http.ResponseWriter, r *http.Request) {
 		Repo   string            `json:"repo,omitempty"`
 		Action string            `json:"action,omitempty"`
 		Repos  []string          `json:"repos,omitempty"`
+		Proofs map[string]string `json:"proofs,omitempty"`
 		Extra  map[string]string `json:"extra,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&ev); err != nil {
@@ -1618,12 +1613,16 @@ func (s *Server) handleTunnelEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	switch ev.Kind {
 	case "binding":
-		if err := s.store.TrackBinding(d.ID, ev.Repo, ev.Action); err != nil {
+		if err := s.store.TrackBinding(d.ID, ev.Repo, ev.Action, ev.Extra["proof"]); err != nil {
 			writeErr(w, http.StatusConflict, err.Error())
 			return
 		}
 	case "bindings_snapshot":
-		s.store.ReplaceBindingsFor(d.ID, ev.Repos)
+		claims := make([]RepoClaim, 0, len(ev.Repos))
+		for _, repo := range ev.Repos {
+			claims = append(claims, RepoClaim{Repo: repo, Proof: ev.Proofs[repo]})
+		}
+		s.store.ReplaceBindingsFor(d.ID, claims)
 	case "metering":
 		// app/month are daemon-controlled strings — bound them before they
 		// become metering keys, or a registered daemon grows the ledger

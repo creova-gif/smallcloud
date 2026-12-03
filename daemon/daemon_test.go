@@ -902,3 +902,44 @@ func TestSaveStateDetectsExternalWriter(t *testing.T) {
 		t.Fatalf("expected exactly one external-write event, got %d", count)
 	}
 }
+
+func TestSecureReplicaURLConfinesFileScheme(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	inside := "file://" + filepath.Join(d.Storage().ReplicaDir(), "org", "app", "litestream")
+	if got, err := d.secureReplicaURL("org", "app", inside); err != nil || got != inside {
+		t.Fatalf("inside path rejected: %v %q", err, got)
+	}
+	for _, bad := range []string{
+		"file:///etc/cron.d/evil",
+		"file://" + filepath.Join(d.Storage().ReplicaDir(), "org", "other-app", "x"),
+		"file://evil-host/etc/x",
+		"file://" + filepath.Join(d.Storage().ReplicaDir(), "org", "app", "..", "..", "escape"),
+	} {
+		if _, err := d.secureReplicaURL("org", "app", bad); err == nil {
+			t.Fatalf("escaped replica path accepted: %s", bad)
+		}
+	}
+	// Remote schemes carry no local path — pass through.
+	for _, ok := range []string{"s3://bucket/prefix", "gs://bucket/prefix", ""} {
+		if got, err := d.secureReplicaURL("org", "app", ok); err != nil || got != ok {
+			t.Fatalf("remote replica url rejected: %v %q", err, got)
+		}
+	}
+}
+
+func TestRepoClaimProof(t *testing.T) {
+	t.Setenv("SMALLCLOUD_GITHUB_WEBHOOK_SECRET", "")
+	if p := repoClaimProof("acme/app"); p != "" {
+		t.Fatal("proof without secret")
+	}
+	t.Setenv("SMALLCLOUD_GITHUB_WEBHOOK_SECRET", "s3cr3t")
+	p1 := repoClaimProof("Acme/App")
+	p2 := repoClaimProof("acme/app")
+	if p1 == "" || p1 != p2 {
+		t.Fatalf("proof not normalized/stable: %q vs %q", p1, p2)
+	}
+	t.Setenv("SMALLCLOUD_GITHUB_WEBHOOK_SECRET", "other")
+	if repoClaimProof("acme/app") == p1 {
+		t.Fatal("proof does not depend on secret")
+	}
+}

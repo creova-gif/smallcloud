@@ -950,7 +950,7 @@ func TestUploadCanonicalizesOrgIDForm(t *testing.T) {
 
 func TestWebhookRelayVerbatim(t *testing.T) {
 	store, h, _, _, _, reg := linkedFixture(t)
-	store.TrackBinding(reg.Daemon.ID, "acme/app-repo", "add")
+	store.TrackBinding(reg.Daemon.ID, "acme/app-repo", "add", "p1")
 
 	payload := `{"repository":{"full_name":"acme/app-repo"},"ref":"refs/heads/main"}`
 	go func() {
@@ -1044,11 +1044,12 @@ func TestBindingsSnapshotReplacesDaemonEntries(t *testing.T) {
 	store, h, _, _, _, reg := linkedFixture(t)
 	auth := "Bearer " + reg.Daemon.ID + ":" + reg.Secret
 
-	store.TrackBinding(reg.Daemon.ID, "acme/stale", "add")
-	store.TrackBinding(reg.Daemon.ID, "acme/keep", "add")
+	store.TrackBinding(reg.Daemon.ID, "acme/stale", "add", "p1")
+	store.TrackBinding(reg.Daemon.ID, "acme/keep", "add", "p1")
 
 	body, _ := json.Marshal(map[string]any{
 		"kind": "bindings_snapshot", "repos": []string{"acme/keep", "acme/new"},
+		"proofs": map[string]string{"acme/keep": "pk", "acme/new": "pk"},
 	})
 	req := httptest.NewRequest(http.MethodPost, "/v1/tunnel/events", bytes.NewReader(body))
 	req.Header.Set("Authorization", auth)
@@ -1066,6 +1067,10 @@ func TestBindingsSnapshotReplacesDaemonEntries(t *testing.T) {
 		if d := store.DaemonForRepo(repo); d == nil || d.ID != reg.Daemon.ID {
 			t.Fatalf("%s not indexed to daemon", repo)
 		}
+	}
+	// Snapshot-reported proofs make the claims webhook-eligible.
+	if got := len(store.DaemonCandidatesForRepo("acme/new")); got != 1 {
+		t.Fatalf("snapshot proof not stored: %d candidates", got)
 	}
 }
 
@@ -1449,7 +1454,7 @@ func TestStorePersistenceRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	s1.TrackBinding(reg.Daemon.ID, "acme/app", "add")
+	s1.TrackBinding(reg.Daemon.ID, "acme/app", "add", "p1")
 	s1.UpsertSubscription(org.ID, Subscription{OrgID: org.ID, Status: "active"})
 	s1.RecordMetering(org.ID, "app", "2025-01", 1.25)
 	s1.ProvisionBucket(org.ID, testManagedStorage())
@@ -2108,13 +2113,13 @@ func TestRepoBindingsAreMultiClaimant(t *testing.T) {
 	store, _, _, _, _, regA := linkedFixture(t)
 	regB := secondLinkedDaemon(t, store, "b@x.io", "org-b")
 
-	if err := store.TrackBinding(regA.Daemon.ID, "acme/repo", "add"); err != nil {
+	if err := store.TrackBinding(regA.Daemon.ID, "acme/repo", "add", "p1"); err != nil {
 		t.Fatal(err)
 	}
 	// Claims are additive across orgs — repo names are self-asserted, so
 	// squatting cannot steal deliveries: the webhook relay tries every
 	// claimant until one accepts the HMAC signature.
-	if err := store.TrackBinding(regB.Daemon.ID, "acme/repo", "add"); err != nil {
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/repo", "add", "p1"); err != nil {
 		t.Fatal(err)
 	}
 	cands := store.DaemonCandidatesForRepo("acme/repo")
@@ -2122,24 +2127,24 @@ func TestRepoBindingsAreMultiClaimant(t *testing.T) {
 		t.Fatalf("expected 2 claimants, got %d", len(cands))
 	}
 	// A daemon may only withdraw its OWN claim.
-	if err := store.TrackBinding(regB.Daemon.ID, "acme/foreign", "remove"); err == nil {
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/foreign", "remove", "p1"); err == nil {
 		t.Fatal("foreign claim remove allowed")
 	}
-	if err := store.TrackBinding(regA.Daemon.ID, "acme/foreign", "add"); err != nil {
+	if err := store.TrackBinding(regA.Daemon.ID, "acme/foreign", "add", "p1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.TrackBinding(regB.Daemon.ID, "acme/foreign", "remove"); err == nil {
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/foreign", "remove", "p1"); err == nil {
 		t.Fatal("remove of another daemon's claim allowed")
 	}
 	// Withdrawing leaves the other claimant routing.
-	if err := store.TrackBinding(regB.Daemon.ID, "acme/repo", "remove"); err != nil {
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/repo", "remove", "p1"); err != nil {
 		t.Fatal(err)
 	}
 	if d := store.DaemonForRepo("acme/repo"); d == nil || d.ID != regA.Daemon.ID {
 		t.Fatal("primary claimant lost after co-claimant withdrew")
 	}
 	// Snapshots reconcile only the reporting daemon's claims.
-	store.ReplaceBindingsFor(regB.Daemon.ID, []string{"acme/repo", "b/repo", "b/new"})
+	store.ReplaceBindingsFor(regB.Daemon.ID, []RepoClaim{{Repo: "acme/repo", Proof: "p1"}, {Repo: "b/repo", Proof: "p1"}, {Repo: "b/new", Proof: "p1"}})
 	cands = store.DaemonCandidatesForRepo("acme/repo")
 	if len(cands) != 2 {
 		t.Fatalf("snapshot dropped foreign claim: %d claimants", len(cands))
@@ -2398,10 +2403,10 @@ func TestWebhookRelaySkipsFailingClaimant(t *testing.T) {
 	}
 	// Both daemons claim the repo; regA answers 503 (e.g. no webhook
 	// secret configured) — the relay must still reach regB's 202.
-	if err := store.TrackBinding(regA.Daemon.ID, "acme/app-repo", "add"); err != nil {
+	if err := store.TrackBinding(regA.Daemon.ID, "acme/app-repo", "add", "p1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.TrackBinding(regB.Daemon.ID, "acme/app-repo", "add"); err != nil {
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/app-repo", "add", "p1"); err != nil {
 		t.Fatal(err)
 	}
 	answer := func(d *LinkedDaemon, status int, body string) {
@@ -2450,7 +2455,7 @@ func TestRepoClaimsValidatedAndBounded(t *testing.T) {
 	}
 
 	// Snapshot path drops invalid repos instead of persisting them.
-	store.ReplaceBindingsFor(reg.Daemon.ID, []string{"ok/repo", "bad repo!", "x", "ok/repo"})
+	store.ReplaceBindingsFor(reg.Daemon.ID, []RepoClaim{{Repo: "ok/repo", Proof: "p1"}, {Repo: "bad repo!", Proof: "p1"}, {Repo: "x", Proof: "p1"}, {Repo: "ok/repo", Proof: "p1"}})
 	if d := store.DaemonForRepo("ok/repo"); d == nil || d.ID != reg.Daemon.ID {
 		t.Fatal("valid repo missing after snapshot")
 	}
@@ -2514,10 +2519,10 @@ func TestRepoClaimsVerifiedExclusive(t *testing.T) {
 	regB := secondLinkedDaemon(t, store, "squat@x.io", "org-squat")
 
 	// Legit owner claims first, squatter claims the same repo after.
-	if err := store.TrackBinding(regA.Daemon.ID, "acme/private", "add"); err != nil {
+	if err := store.TrackBinding(regA.Daemon.ID, "acme/private", "add", "p1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.TrackBinding(regB.Daemon.ID, "acme/private", "add"); err != nil {
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/private", "add", "p1"); err != nil {
 		t.Fatal(err)
 	}
 	if got := len(store.DaemonCandidatesForRepo("acme/private")); got != 2 {
@@ -2532,7 +2537,7 @@ func TestRepoClaimsVerifiedExclusive(t *testing.T) {
 	}
 	// A later squatter claim is equally excluded.
 	regC := secondLinkedDaemon(t, store, "squat2@x.io", "org-squat2")
-	if err := store.TrackBinding(regC.Daemon.ID, "acme/private", "add"); err != nil {
+	if err := store.TrackBinding(regC.Daemon.ID, "acme/private", "add", "p1"); err != nil {
 		t.Fatal(err)
 	}
 	cands = store.DaemonCandidatesForRepo("acme/private")
@@ -2541,14 +2546,14 @@ func TestRepoClaimsVerifiedExclusive(t *testing.T) {
 	}
 	// Verified flag dies with the claim — a re-claim restarts
 	// unverified, so with no verified claimant every claimant is tried.
-	if err := store.TrackBinding(regA.Daemon.ID, "acme/private", "remove"); err != nil {
+	if err := store.TrackBinding(regA.Daemon.ID, "acme/private", "remove", "p1"); err != nil {
 		t.Fatal(err)
 	}
 	store.MarkRepoVerified("acme/private", regB.Daemon.ID)
-	if err := store.TrackBinding(regB.Daemon.ID, "acme/private", "remove"); err != nil {
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/private", "remove", "p1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.TrackBinding(regB.Daemon.ID, "acme/private", "add"); err != nil {
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/private", "add", "p1"); err != nil {
 		t.Fatal(err)
 	}
 	// regB (re-claimed) + regC (never verified) → bootstrap: both tried.
@@ -2558,6 +2563,50 @@ func TestRepoClaimsVerifiedExclusive(t *testing.T) {
 	// Unknown daemon / unclaimed repo can't be marked.
 	store.MarkRepoVerified("acme/private", "daemon_ghost")
 	store.MarkRepoVerified("acme/never-claimed", regA.Daemon.ID)
+}
+
+func TestRepoClaimsProofConsistency(t *testing.T) {
+	store, _, _, _, _, regA := linkedFixture(t)
+	regB := secondLinkedDaemon(t, store, "squat@x.io", "org-squat")
+
+	// A claim without a webhook proof can never verify a delivery's
+	// signature — it is never a relay candidate.
+	if err := store.TrackBinding(regA.Daemon.ID, "acme/no-proof", "add"); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.DaemonCandidatesForRepo("acme/no-proof"); got != nil {
+		t.Fatalf("unproven claim got candidacy: %+v", got)
+	}
+
+	// Claimants presenting different proofs are contested — the CP
+	// fails closed rather than route payloads to a possible squatter.
+	if err := store.TrackBinding(regA.Daemon.ID, "acme/private", "add", "proofA"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/private", "add", "proofB"); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.DaemonCandidatesForRepo("acme/private"); got != nil {
+		t.Fatalf("contested repo routed payloads: %+v", got)
+	}
+
+	// A squatter cannot pin itself verified while contested — and a
+	// forged 2xx on a consistent claim set only pins within it.
+	store.MarkRepoVerified("acme/private", regB.Daemon.ID)
+	if got := store.DaemonCandidatesForRepo("acme/private"); got != nil {
+		t.Fatalf("contested repo routed payloads after mark: %+v", got)
+	}
+
+	// regB updating to the shared proof converges the set (e.g. the
+	// squatter withdraws or corrects its report) — both claims are now
+	// consistent, and regB's earlier verified mark makes it exclusive.
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/private", "add", "proofA"); err != nil {
+		t.Fatal(err)
+	}
+	cands := store.DaemonCandidatesForRepo("acme/private")
+	if len(cands) != 1 || cands[0].ID != regB.Daemon.ID {
+		t.Fatalf("verified claimant not exclusive after convergence: %+v", cands)
+	}
 }
 
 func TestReadTaskBodyRejectsOverflow(t *testing.T) {

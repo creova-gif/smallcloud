@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -292,6 +293,13 @@ func (d *Daemon) startReplica(cfg *config.Config) {
 	}
 	var access, secret string
 	access, secret = d.managedCredsFor(cfg.App.OrgID, cfg.App.Name, replicaURL)
+	safeURL, err := d.secureReplicaURL(cfg.App.OrgID, cfg.App.Name, replicaURL)
+	if err != nil {
+		d.audit.Record(AuditEvent{Type: "litestream_degraded", OrgID: cfg.App.OrgID,
+			AppName: cfg.App.Name, Detail: "replica url rejected: " + err.Error()})
+		return
+	}
+	replicaURL = safeURL
 	st := r.Start(key, ReplicaSpec{
 		DBPath:     dbPath,
 		ReplicaURL: replicaURL,
@@ -320,9 +328,15 @@ func (d *Daemon) restartReplica(orgID, appName string, meta AppMeta, dbPath stri
 		return
 	}
 	access, secret := d.managedCredsFor(orgID, appName, meta.ReplicaURL)
+	safeURL, err := d.secureReplicaURL(orgID, appName, meta.ReplicaURL)
+	if err != nil {
+		d.audit.Record(AuditEvent{Type: "litestream_degraded", OrgID: orgID,
+			AppName: appName, Detail: "replica url rejected: " + err.Error()})
+		return
+	}
 	r.Start(tenantKey(orgID, appName), ReplicaSpec{
 		DBPath:     dbPath,
-		ReplicaURL: meta.ReplicaURL,
+		ReplicaURL: safeURL,
 		SyncMs:     meta.SyncMs,
 		AccessKey:  access,
 		SecretKey:  secret,
@@ -367,10 +381,16 @@ func (d *Daemon) ReconcileReplicas() {
 				AppName: m.AppName, Detail: "sqlite path rejected: " + err.Error()})
 			continue
 		}
+		safeURL, err := d.secureReplicaURL(m.OrgID, m.AppName, m.ReplicaURL)
+		if err != nil {
+			d.audit.Record(AuditEvent{Type: "litestream_degraded", OrgID: m.OrgID,
+				AppName: m.AppName, Detail: "replica url rejected: " + err.Error()})
+			continue
+		}
 		access, secret := d.managedCredsFor(m.OrgID, m.AppName, m.ReplicaURL)
 		r.Start(tenantKey(m.OrgID, m.AppName), ReplicaSpec{
 			DBPath:     dbPath,
-			ReplicaURL: m.ReplicaURL,
+			ReplicaURL: safeURL,
 			SyncMs:     m.SyncMs,
 			AccessKey:  access,
 			SecretKey:  secret,
@@ -1119,6 +1139,50 @@ func (d *Daemon) secureSQLiteHostPath(orgID, appName, hostPath string) (string, 
 		return "", fmt.Errorf("sqlite path %q is a symlink", hostPath)
 	}
 	return hostPath, nil
+}
+
+// secureReplicaURL confines file:// replica destinations to the app's
+// replica subtree. replica_url is tenant-settable via deploy config and
+// litestream replicate executes it as a host process — an unconstrained
+// file:// path is an arbitrary host-file-write primitive. Remote schemes
+// (s3/gs) carry no local path and pass through unchanged.
+func (d *Daemon) secureReplicaURL(orgID, appName, replicaURL string) (string, error) {
+	if !strings.HasPrefix(replicaURL, "file://") {
+		return replicaURL, nil
+	}
+	u, err := url.Parse(replicaURL)
+	if err != nil || u.Host != "" && u.Host != "localhost" {
+		return "", fmt.Errorf("file replica url must be a local path")
+	}
+	tenantRoot := filepath.Join(d.storage.ReplicaDir(), orgID, appName)
+	absRoot, err := filepath.Abs(tenantRoot)
+	if err != nil {
+		return "", err
+	}
+	absPath, err := filepath.Abs(u.Path)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(absRoot, absPath)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("file replica path %q escapes tenant storage", u.Path)
+	}
+	// Resolved containment too — a container can swap a parent dir for a
+	// symlink after the lexical check (same residual race class as
+	// secureSQLiteHostPath).
+	resolvedRoot, err := resolveExisting(absRoot)
+	if err != nil {
+		return "", err
+	}
+	resolvedPath, err := resolveExisting(absPath)
+	if err != nil {
+		return "", err
+	}
+	rel, err = filepath.Rel(resolvedRoot, resolvedPath)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("file replica path %q resolves outside tenant storage", u.Path)
+	}
+	return replicaURL, nil
 }
 
 func (d *Daemon) syncWALIfPresent(orgID, appName string) (*SnapshotMetadata, error) {

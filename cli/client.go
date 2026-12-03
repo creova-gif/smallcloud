@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +33,14 @@ type handlerTransport struct {
 }
 
 func (t handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	// In-process requests carry no RemoteAddr — without a per-credential
+	// key the rate limiter buckets every MCP caller into one shared ""
+	// bucket. Derive a stable synthetic IP per credential, same pattern
+	// as the CP tunnel's executeTask.
+	if r.RemoteAddr == "" {
+		sum := sha256.Sum256([]byte(mcpCredential(r)))
+		r.RemoteAddr = fmt.Sprintf("10.%d.%d.%d:0", sum[0], sum[1], sum[2])
+	}
 	rec := httptest.NewRecorder()
 	t.h.ServeHTTP(rec, r)
 	resp := rec.Result()
