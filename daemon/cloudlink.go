@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -35,6 +36,8 @@ type CloudLink struct {
 type ManagedBucketCreds struct {
 	Bucket    string `json:"bucket"`
 	OrgName   string `json:"org_name"`
+	Region    string `json:"region,omitempty"`
+	Endpoint  string `json:"endpoint,omitempty"`
 	AccessKey string `json:"access_key"`
 	SecretKey string `json:"secret_key"`
 }
@@ -445,6 +448,8 @@ func (d *Daemon) fetchManagedBucket() bool {
 	var out struct {
 		Bucket struct {
 			Bucket    string `json:"bucket"`
+			Region    string `json:"region"`
+			Endpoint  string `json:"endpoint"`
 			AccessKey string `json:"access_key"`
 			SecretKey string `json:"secret_key"`
 		} `json:"bucket"`
@@ -458,6 +463,8 @@ func (d *Daemon) fetchManagedBucket() bool {
 		d.cloudLink.ManagedBucket = &ManagedBucketCreds{
 			Bucket:    out.Bucket.Bucket,
 			OrgName:   out.OrgName,
+			Region:    out.Bucket.Region,
+			Endpoint:  out.Bucket.Endpoint,
 			AccessKey: out.Bucket.AccessKey,
 			SecretKey: out.Bucket.SecretKey,
 		}
@@ -481,7 +488,21 @@ func (d *Daemon) managedReplicaURL(orgID, appName string) string {
 	if org == "" {
 		org = orgID
 	}
-	return fmt.Sprintf("s3://%s/%s/%s", link.ManagedBucket.Bucket, org, appName)
+	u := fmt.Sprintf("s3://%s/%s/%s", link.ManagedBucket.Bucket, org, appName)
+	// Mirror cp.ManagedBucket.ReplicaURLFor — S3-compatible endpoints
+	// carry connection params in the litestream replica URL query.
+	q := url.Values{}
+	if link.ManagedBucket.Endpoint != "" {
+		q.Set("endpoint", link.ManagedBucket.Endpoint)
+		q.Set("force-path-style", "true")
+	}
+	if link.ManagedBucket.Region != "" {
+		q.Set("region", link.ManagedBucket.Region)
+	}
+	if len(q) > 0 {
+		u += "?" + q.Encode()
+	}
+	return u
 }
 
 // managedCredsFor returns the managed-bucket credential pair only when

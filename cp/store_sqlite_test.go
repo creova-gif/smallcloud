@@ -35,7 +35,9 @@ func TestSQLiteBackendRoundTrip(t *testing.T) {
 		Role: "byo", ReleaseID: "rel_1"})
 	s.UpsertSubscription(org.ID, Subscription{OrgID: org.ID, Status: "active"})
 	s.RecordMetering(org.ID, "api", "2026-12", 0.05)
-	if bucket := s.ProvisionBucket(org.ID); bucket == nil {
+	if bucket := s.ProvisionBucket(org.ID, &ManagedStorage{
+		Bucket: "b", AccessKey: "ak", SecretKey: "sk",
+	}); bucket == nil {
 		t.Fatal("bucket")
 	}
 	s.Close()

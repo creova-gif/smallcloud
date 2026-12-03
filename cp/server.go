@@ -53,6 +53,7 @@ type Server struct {
 	stripeSecret   string          // whsec_ endpoint secret for /v1/webhooks/stripe
 	stripeCheckout *StripeCheckout // subscription-creation config
 	hostedEnabled  bool            // §4.2 gate: hosted compute sells only behind compute isolation
+	managed        *ManagedStorage // real object-storage backend for managed replica buckets
 
 	// registerFails throttles unauthenticated daemon pairing attempts per
 	// client IP — the pairing code is the only credential on that route.
@@ -84,6 +85,11 @@ func (s *Server) SetStripeSecret(secret string) { s.stripeSecret = secret }
 // per THREAT_MODEL §4.2: do not enable without compute isolation
 // (rootless builds / microVM) — linked mode is unaffected.
 func (s *Server) SetHostedEnabled(on bool) { s.hostedEnabled = on }
+
+// SetManagedStorage configures the real object-storage backend behind
+// managed replica buckets. Without it, /v1/daemons/bucket reports
+// not-configured and daemons keep BYO replica URLs.
+func (s *Server) SetManagedStorage(ms *ManagedStorage) { s.managed = ms }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")

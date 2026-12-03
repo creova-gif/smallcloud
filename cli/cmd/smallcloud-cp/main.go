@@ -72,6 +72,22 @@ func run() int {
 	} else {
 		fmt.Fprintln(os.Stderr, "smallcloud-cp: hosted compute gated off (SMALLCLOUD_HOSTED_COMPUTE)")
 	}
+	// Managed replica buckets need a real object-storage backend —
+	// without one the CP reports not-configured rather than handing
+	// daemons placeholder credentials that cannot reach storage.
+	ms := &cp.ManagedStorage{
+		Bucket:    strings.TrimSpace(os.Getenv("SMALLCLOUD_S3_BUCKET")),
+		Region:    strings.TrimSpace(os.Getenv("SMALLCLOUD_S3_REGION")),
+		Endpoint:  strings.TrimSpace(os.Getenv("SMALLCLOUD_S3_ENDPOINT")),
+		AccessKey: strings.TrimSpace(os.Getenv("SMALLCLOUD_S3_ACCESS_KEY")),
+		SecretKey: strings.TrimSpace(os.Getenv("SMALLCLOUD_S3_SECRET_KEY")),
+	}
+	if ms.Configured() {
+		srv.SetManagedStorage(ms)
+		fmt.Fprintf(os.Stderr, "smallcloud-cp: managed replica storage enabled (bucket %s)\n", ms.Bucket)
+	} else {
+		fmt.Fprintln(os.Stderr, "smallcloud-cp: managed replica storage disabled (set SMALLCLOUD_S3_BUCKET/ACCESS_KEY/SECRET_KEY to enable)")
+	}
 
 	tlsCert := strings.TrimSpace(os.Getenv("SMALLCLOUD_TLS_CERT"))
 	tlsKey := strings.TrimSpace(os.Getenv("SMALLCLOUD_TLS_KEY"))

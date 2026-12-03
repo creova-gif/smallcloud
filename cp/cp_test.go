@@ -1203,14 +1203,34 @@ func TestMeteringCumulativeUpsert(t *testing.T) {
 	}
 }
 
+func testManagedStorage() *ManagedStorage {
+	return &ManagedStorage{
+		Bucket: "test-replicas", Region: "eu-west-1",
+		Endpoint: "https://s3.example.com", AccessKey: "AKIATEST", SecretKey: "s3cr3t",
+	}
+}
+
 func TestDaemonBucketProvisioning(t *testing.T) {
-	_, h, _, _, _, reg := linkedFixture(t)
+	store, h, _, _, _, reg := linkedFixture(t)
 	auth := "Bearer " + reg.Daemon.ID + ":" + reg.Secret
 
+	// No storage backend configured → honest 404, no placeholder creds.
 	req := httptest.NewRequest(http.MethodGet, "/v1/daemons/bucket", nil)
 	req.Header.Set("Authorization", auth)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unconfigured bucket: %d %s", rec.Code, rec.Body)
+	}
+
+	// Configured backend → real bucket record with connection params.
+	srv2 := NewServer(store)
+	srv2.SetManagedStorage(testManagedStorage())
+	h2 := srv2.Handler()
+	req = httptest.NewRequest(http.MethodGet, "/v1/daemons/bucket", nil)
+	req.Header.Set("Authorization", auth)
+	rec = httptest.NewRecorder()
+	h2.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("bucket: %d %s", rec.Code, rec.Body)
 	}
@@ -1220,10 +1240,13 @@ func TestDaemonBucketProvisioning(t *testing.T) {
 		URLTmpl string        `json:"replica_url_template"`
 	}
 	_ = json.NewDecoder(rec.Body).Decode(&out)
-	if out.Bucket.Bucket != "sc-managed" || out.Bucket.AccessKey == "" || out.OrgName != "acme" {
+	if out.Bucket.Bucket != "test-replicas" || out.Bucket.AccessKey != "AKIATEST" ||
+		out.Bucket.Endpoint != "https://s3.example.com" || out.OrgName != "acme" {
 		t.Fatalf("bucket: %+v", out)
 	}
-	if out.URLTmpl != "s3://sc-managed/acme/{app}" {
+	if !strings.HasPrefix(out.URLTmpl, "s3://test-replicas/acme/{app}?") ||
+		!strings.Contains(out.URLTmpl, "endpoint=https%3A%2F%2Fs3.example.com") ||
+		!strings.Contains(out.URLTmpl, "region=eu-west-1") {
 		t.Fatalf("template: %s", out.URLTmpl)
 	}
 
@@ -1231,7 +1254,7 @@ func TestDaemonBucketProvisioning(t *testing.T) {
 	req = httptest.NewRequest(http.MethodGet, "/v1/daemons/bucket", nil)
 	req.Header.Set("Authorization", auth)
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	h2.ServeHTTP(rec, req)
 	var out2 struct {
 		Bucket ManagedBucket `json:"bucket"`
 	}
@@ -1398,7 +1421,7 @@ func TestStorePersistenceRoundTrip(t *testing.T) {
 	s1.TrackBinding(reg.Daemon.ID, "acme/app", "add")
 	s1.UpsertSubscription(org.ID, Subscription{OrgID: org.ID, Status: "active"})
 	s1.RecordMetering(org.ID, "app", "2025-01", 1.25)
-	s1.ProvisionBucket(org.ID)
+	s1.ProvisionBucket(org.ID, testManagedStorage())
 	s1.RecordPlacement(Placement{OrgID: org.ID, AppName: "app", DaemonID: reg.Daemon.ID, Role: "byo"})
 
 	// New store over the same path sees everything.

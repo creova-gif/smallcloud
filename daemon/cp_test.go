@@ -18,7 +18,11 @@ import (
 func newCPFixture(t *testing.T) (*httptest.Server, *cp.Store, string, string) {
 	t.Helper()
 	store := cp.NewStore(t.TempDir() + "/cp-state.json")
-	srv := httptest.NewServer(cp.NewServer(store).Handler())
+	cpSrv := cp.NewServer(store)
+	cpSrv.SetManagedStorage(&cp.ManagedStorage{
+		Bucket: "sc-managed", AccessKey: "AKIATEST", SecretKey: "s3cr3t",
+	})
+	srv := httptest.NewServer(cpSrv.Handler())
 	t.Cleanup(srv.Close)
 
 	acct, acctToken := store.CreateAccount("dev@x.io")
