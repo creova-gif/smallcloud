@@ -66,6 +66,19 @@ func (d *Daemon) CloudRegister(ctx context.Context, cpURL, code, label string) (
 	if cpURL == "" || strings.TrimSpace(code) == "" {
 		return nil, errors.New("cp_url and pairing code are required")
 	}
+	// The pairing exchange and every later tunnel call carry credentials
+	// — plaintext http is only acceptable to a loopback CP.
+	u, err := url.Parse(cpURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return nil, errors.New("cp_url must be an http(s) URL")
+	}
+	if u.Scheme == "http" {
+		switch h := u.Hostname(); h {
+		case "localhost", "127.0.0.1", "::1":
+		default:
+			return nil, errors.New("cp_url must use https outside loopback")
+		}
+	}
 	body, _ := json.Marshal(map[string]string{"code": code, "label": label})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cpURL+"/v1/daemons/register", bytes.NewReader(body))
 	if err != nil {
@@ -113,6 +126,13 @@ func (d *Daemon) CloudRegister(ctx context.Context, cpURL, code, label string) (
 // the daemon never sees the plaintext relay secret).
 func (d *Daemon) installScopedToken(rec TokenRecord) {
 	rec.Relay = true
+	// Relay credentials are org-scoped by contract — a wildcard or empty
+	// OrgScope in a CP response would mint daemon-admin from thin air.
+	if rec.OrgScope == "" || rec.OrgScope == "*" {
+		d.audit.Record(AuditEvent{Type: "relay_token_rejected",
+			Detail: "org_scope=" + rec.OrgScope})
+		return
+	}
 	d.tokensMu.Lock()
 	if d.tokens == nil {
 		d.tokens = make(map[string]TokenRecord)

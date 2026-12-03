@@ -2168,13 +2168,20 @@ func (d *Daemon) SaveState(path string) error {
 			v.Env = sealed
 			// Release spec snapshots duplicate Env — seal each one or
 			// every env secret persists a second time in cleartext.
-			for rid, spec := range v.Releases {
-				ssealed, err := sealEnvMap(d.stateKey, spec.Env)
-				if err != nil {
-					return fmt.Errorf("seal release %s env for %s/%s: %w", rid, v.OrgID, v.AppName, err)
+			// metaCopy is shallow: v.Releases aliases the live
+			// d.appMeta map, so copy it before writing sealed specs
+			// back or restarts would read enc:v1 blobs as env.
+			if len(v.Releases) > 0 {
+				rel := make(map[string]AppMeta, len(v.Releases))
+				for rid, spec := range v.Releases {
+					ssealed, err := sealEnvMap(d.stateKey, spec.Env)
+					if err != nil {
+						return fmt.Errorf("seal release %s env for %s/%s: %w", rid, v.OrgID, v.AppName, err)
+					}
+					spec.Env = ssealed
+					rel[rid] = spec
 				}
-				spec.Env = ssealed
-				v.Releases[rid] = spec
+				v.Releases = rel
 			}
 			metaCopy[k] = v
 		}

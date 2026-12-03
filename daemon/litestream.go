@@ -277,12 +277,23 @@ func (s *LitestreamSupervisor) Stop(key string) {
 	}
 }
 
-// Remove stops and forgets the app entirely (DeleteApp).
+// Remove stops and forgets the app entirely (DeleteApp). The rendered
+// config can embed replica credentials, so it is deleted with the app
+// rather than left on disk.
 func (s *LitestreamSupervisor) Remove(key string) {
 	s.Stop(key)
 	s.mu.Lock()
+	p, ok := s.procs[key]
 	delete(s.procs, key)
 	s.mu.Unlock()
+	ymlPath := ""
+	if ok && p != nil {
+		ymlPath = p.ymlPath
+	}
+	if ymlPath == "" {
+		ymlPath = filepath.Join(s.stateDir, "litestream", key+".yml")
+	}
+	_ = os.Remove(ymlPath)
 }
 
 // Status reports the declared state; absent = never configured.

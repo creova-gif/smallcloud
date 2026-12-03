@@ -159,3 +159,23 @@ func TestDockerfileUnknownRuntime(t *testing.T) {
 		t.Fatal("expected error for unknown runtime")
 	}
 }
+
+func TestSanitizeNodeEntry(t *testing.T) {
+	cases := map[string]string{
+		"index.js":           "index.js",
+		"src/server.js":      "src/server.js",
+		"server":             "server",
+		"-e require('x')":    "",
+		"--inspect index.js": "",
+		"../escape.js":       "",
+		"/abs/path.js":       "",
+		"mod.ts":             "",
+		"":                   "",
+		"  spaced.js  ":      "spaced.js",
+	}
+	for in, want := range cases {
+		if got := sanitizeNodeEntry(in); got != want {
+			t.Errorf("sanitizeNodeEntry(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

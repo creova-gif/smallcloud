@@ -7,6 +7,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/creova-gif/smallcloud/pkg/config"
 )
 
 // AlertRule is a persisted, org-scoped threshold rule evaluated against
@@ -49,11 +51,18 @@ var alertSeverities = map[string]bool{
 
 // ValidateAlertRule checks a rule payload before persistence.
 func ValidateAlertRule(r *AlertRule) error {
-	if err := validateTenantSlugs(r.OrgID, r.AppName); err != nil && r.AppName != "" {
-		return err
-	}
 	if r.OrgID == "" {
 		return fmt.Errorf("org_id required")
+	}
+	// OrgID must be slug-valid even for org-wide rules (empty AppName) —
+	// it keys the firing dedupe map and audit events.
+	if !config.IsValidSlug(r.OrgID) {
+		return fmt.Errorf("org_id must be a valid lowercase alphanumeric slug")
+	}
+	if r.AppName != "" {
+		if err := validateTenantSlugs(r.OrgID, r.AppName); err != nil {
+			return err
+		}
 	}
 	if !alertMetrics[r.Metric] {
 		return fmt.Errorf("metric must be one of budget_spend_pct|budget_spend_usd|app_halted")

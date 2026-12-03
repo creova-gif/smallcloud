@@ -258,3 +258,15 @@ func TestShareMintCap(t *testing.T) {
 		t.Fatalf("mint past cap: %d, want 429", rec.Code)
 	}
 }
+
+func TestPrivateRouteFailsClosedWithoutGateAddr(t *testing.T) {
+	entry := RouteEntry{OrgID: "acme", AppName: "demo", Domain: "d.e",
+		ActiveUpstream: "127.0.0.1:9000", Private: true}
+	out := renderCaddyfile(entry, "", "", "")
+	if strings.Contains(out, "reverse_proxy") || strings.Contains(out, "forward_auth") {
+		t.Fatalf("private app without gate addr must not proxy:\n%s", out)
+	}
+	if !strings.Contains(out, "503") {
+		t.Fatalf("expected fail-closed 503:\n%s", out)
+	}
+}

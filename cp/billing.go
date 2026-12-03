@@ -6,7 +6,6 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -222,9 +221,8 @@ func verifyStripeSignature(header string, body []byte, secret string, now time.T
 // verify — CP is transport owner here, not a passthrough). Handled
 // events map to Subscription state; unknown events 202-ack.
 func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	body, ok := readTaskBody(w, r)
+	if !ok {
 		return
 	}
 	if !verifyStripeSignature(r.Header.Get("Stripe-Signature"), body, s.stripeSecret, time.Now().UTC()) {

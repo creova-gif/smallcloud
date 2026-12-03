@@ -51,16 +51,35 @@ type packageJSON struct {
 	Scripts map[string]string `json:"scripts"`
 }
 
+// sanitizeNodeEntry bounds a package.json-derived entry before it lands
+// in the generated CMD argv: no flag injection ("-e ..."), no path
+// escape ("../", absolute), JS extensions or extensionless only.
+func sanitizeNodeEntry(entry string) string {
+	e := strings.TrimSpace(entry)
+	if e == "" || strings.HasPrefix(e, "-") || strings.ContainsAny(e, "\x00\r\n") {
+		return ""
+	}
+	clean := filepath.ToSlash(filepath.Clean(e))
+	if clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
+		return ""
+	}
+	switch strings.ToLower(filepath.Ext(clean)) {
+	case ".js", ".mjs", ".cjs", "":
+		return clean
+	}
+	return ""
+}
+
 // nodeEntrypoint resolves main → npm start target → conventional files.
 func nodeEntrypoint(dir string) string {
 	var entry string
 	if raw, err := os.ReadFile(filepath.Join(dir, "package.json")); err == nil {
 		var pkg packageJSON
 		if json.Unmarshal(raw, &pkg) == nil {
-			entry = pkg.Main
+			entry = sanitizeNodeEntry(pkg.Main)
 			if entry == "" {
 				if start := strings.TrimSpace(pkg.Scripts["start"]); strings.HasPrefix(start, "node ") {
-					entry = strings.TrimSpace(strings.TrimPrefix(start, "node "))
+					entry = sanitizeNodeEntry(strings.TrimSpace(strings.TrimPrefix(start, "node ")))
 				}
 			}
 		}

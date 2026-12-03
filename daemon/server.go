@@ -1032,11 +1032,6 @@ func (d *Daemon) writeMetrics(w http.ResponseWriter, metrics *HTTPMetrics, start
 	_, _ = w.Write(buf.Bytes())
 }
 
-// monthAfter reports whether t falls in a later billing month than now.
-func monthAfter(t, now time.Time) bool {
-	return t.Format("2006-01") > now.Format("2006-01")
-}
-
 func (d *Daemon) handleRollover(w http.ResponseWriter, r *http.Request) {
 	ts := time.Now().UTC()
 	force := false
@@ -1065,18 +1060,22 @@ func (d *Daemon) handleRollover(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Rollover authority (F4): a caller timestamp can no longer force a
-	// premature period reset — target months beyond the server's current
-	// month need force + an audit trail.
-	if monthAfter(ts, time.Now().UTC()) && !force {
-		writeHTTPErrorCode(w, http.StatusConflict, "ROLLOVER_PREMATURE",
-			fmt.Sprintf("target month %s is beyond the current month; pass force to override", ts.Format("2006-01")))
-		return
-	}
-	if monthAfter(ts, time.Now().UTC()) {
+	// Rollover authority (F4): a caller timestamp can no longer reset the
+	// spend period at will — any target month that differs from the
+	// server's current month (past OR future) needs force + an audit
+	// trail, or a stale timestamp would zero CurrentUSD and clear
+	// Halted without force.
+	targetMonth := ts.UTC().Format("2006-01")
+	currentMonth := time.Now().UTC().Format("2006-01")
+	if targetMonth != currentMonth {
+		if !force {
+			writeHTTPErrorCode(w, http.StatusConflict, "ROLLOVER_PREMATURE",
+				fmt.Sprintf("target month %s differs from the current month %s; pass force to override", targetMonth, currentMonth))
+			return
+		}
 		d.audit.Record(AuditEvent{
 			Type:   "rollover_forced",
-			Detail: fmt.Sprintf("target=%s", ts.Format("2006-01")),
+			Detail: fmt.Sprintf("target=%s", targetMonth),
 		})
 	}
 

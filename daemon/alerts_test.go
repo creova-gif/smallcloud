@@ -228,3 +228,17 @@ func TestAlertRulesPersistAcrossRestart(t *testing.T) {
 		t.Fatal("expected rule firing after reload (60 >= 50)")
 	}
 }
+
+func TestValidateAlertRuleOrgSlugAlwaysChecked(t *testing.T) {
+	// Org-wide rule (empty AppName) must still reject a non-slug OrgID —
+	// it keys the firing dedupe map and audit events.
+	r := &AlertRule{OrgID: "Bad Org!", Metric: "budget_spend_pct",
+		Op: "gte", Severity: "warning"}
+	if err := ValidateAlertRule(r); err == nil {
+		t.Fatal("org-wide rule with invalid OrgID accepted")
+	}
+	r.OrgID = "acme"
+	if err := ValidateAlertRule(r); err != nil {
+		t.Fatalf("valid org-wide rule rejected: %v", err)
+	}
+}

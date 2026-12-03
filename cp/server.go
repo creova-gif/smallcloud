@@ -28,6 +28,24 @@ const (
 	relayLongMs = 15 * time.Minute
 )
 
+// readTaskBody reads a relayed request body. A bare
+// io.LimitReader(r.Body, maxTaskBody) silently truncates at 1MiB while
+// the daemon accepts much larger payloads (source uploads, webhook
+// deliveries) — the daemon would then see a corrupt body. Overflow
+// gets an explicit 413 instead.
+func readTaskBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody+1))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return nil, false
+	}
+	if len(body) > maxTaskBody {
+		writeErr(w, http.StatusRequestEntityTooLarge, "request body too large")
+		return nil, false
+	}
+	return body, true
+}
+
 // relayTimeoutFor picks the relay deadline by route: reads and quick
 // mutations keep the short window; deploys/uploads/app mutations under
 // /v1/apps run synchronously on the daemon (docker build included) and
@@ -504,9 +522,8 @@ func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 	if q := r.URL.RawQuery; q != "" {
 		daemonPath += "?" + q
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	body, ok := readTaskBody(w, r)
+	if !ok {
 		return
 	}
 	headers := map[string]string{"Content-Type": r.Header.Get("Content-Type")}
@@ -560,9 +577,8 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "account token required")
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	body, ok := readTaskBody(w, r)
+	if !ok {
 		return
 	}
 	// The deploy body nests org under config.app — same peek the daemon
@@ -594,9 +610,8 @@ func (s *Server) handlePreviewDeploy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "account token required")
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	body, ok := readTaskBody(w, r)
+	if !ok {
 		return
 	}
 	var peek struct {
@@ -619,9 +634,8 @@ func (s *Server) handleUploadSource(w http.ResponseWriter, r *http.Request) {
 	}
 	orgName := r.PathValue("org")
 	appName := r.PathValue("app")
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	body, ok := readTaskBody(w, r)
+	if !ok {
 		return
 	}
 	path := "/v1/apps/" + url.PathEscape(orgName) + "/" + url.PathEscape(appName) + "/source"
@@ -648,10 +662,9 @@ func (s *Server) handleSourceChunk(w http.ResponseWriter, r *http.Request) {
 	var body []byte
 	contentType := ""
 	if r.Method == http.MethodPut || r.Method == http.MethodPost {
-		var err error
-		body, err = io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
+		var ok bool
+		body, ok = readTaskBody(w, r)
+		if !ok {
 			return
 		}
 		contentType = r.Header.Get("Content-Type")
@@ -793,9 +806,8 @@ func (s *Server) handleAppCanary(w http.ResponseWriter, r *http.Request) {
 	if org == nil {
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	body, ok := readTaskBody(w, r)
+	if !ok {
 		return
 	}
 	var req struct {
@@ -840,9 +852,8 @@ func (s *Server) handleAppVisibility(w http.ResponseWriter, r *http.Request) {
 	if s.appOrg(w, acct, orgParam) == nil {
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	body, ok := readTaskBody(w, r)
+	if !ok {
 		return
 	}
 	path := "/v1/apps/" + url.PathEscape(orgParam) + "/" + url.PathEscape(r.PathValue("app")) + "/visibility"
@@ -867,11 +878,10 @@ func (s *Server) relayAppShare(w http.ResponseWriter, r *http.Request, method st
 		return
 	}
 	var body []byte
-	var err error
 	if method != "GET" {
-		body, err = io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
+		var ok bool
+		body, ok = readTaskBody(w, r)
+		if !ok {
 			return
 		}
 	}
@@ -924,9 +934,8 @@ func (s *Server) handleAppPreviewCreate(w http.ResponseWriter, r *http.Request) 
 	if org == nil {
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	body, ok := readTaskBody(w, r)
+	if !ok {
 		return
 	}
 	var req map[string]any
@@ -990,9 +999,8 @@ func (s *Server) handleAppEnvWrite(w http.ResponseWriter, r *http.Request) {
 	if s.appOrg(w, acct, orgParam) == nil {
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	body, ok := readTaskBody(w, r)
+	if !ok {
 		return
 	}
 	path := "/v1/apps/" + url.PathEscape(orgParam) + "/" + url.PathEscape(r.PathValue("app")) + "/env"
@@ -1026,9 +1034,8 @@ func (s *Server) handleAppBudget(w http.ResponseWriter, r *http.Request) {
 	if org == nil {
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	body, ok := readTaskBody(w, r)
+	if !ok {
 		return
 	}
 	var req struct {
@@ -1085,9 +1092,8 @@ func (s *Server) handleAlertPut(w http.ResponseWriter, r *http.Request) {
 	if acct == nil {
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	body, ok := readTaskBody(w, r)
+	if !ok {
 		return
 	}
 	var rule map[string]any
@@ -1142,9 +1148,8 @@ func (s *Server) handleAlertChannelPut(w http.ResponseWriter, r *http.Request) {
 	if acct == nil {
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	body, ok := readTaskBody(w, r)
+	if !ok {
 		return
 	}
 	var ch map[string]any
@@ -1196,9 +1201,8 @@ func (s *Server) handleBindingPut(w http.ResponseWriter, r *http.Request) {
 	if acct == nil {
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	body, ok := readTaskBody(w, r)
+	if !ok {
 		return
 	}
 	var binding map[string]any
@@ -1272,9 +1276,8 @@ func (s *Server) handleTokenMint(w http.ResponseWriter, r *http.Request) {
 	if acct == nil {
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	body, ok := readTaskBody(w, r)
+	if !ok {
 		return
 	}
 	var req map[string]any
@@ -1496,9 +1499,8 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusTooManyRequests, "too many requests")
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxTaskBody))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	body, ok := readTaskBody(w, r)
+	if !ok {
 		return
 	}
 	var peek struct {
@@ -1543,6 +1545,10 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		case res := <-ch:
 			lastRes = &res
 			if res.Status >= 200 && res.Status < 300 {
+				// A 2xx means this claimant verified the delivery's
+				// HMAC — proof of webhook-secret possession. Verified
+				// claimants then exclusively get this repo's payloads.
+				s.store.MarkRepoVerified(peek.Repository.FullName, daemon.ID)
 				for k, v := range res.Headers {
 					w.Header().Set(k, v)
 				}

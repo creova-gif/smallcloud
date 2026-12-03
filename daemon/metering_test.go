@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -191,4 +192,28 @@ func TestStatusReportsMeteringStale(t *testing.T) {
 		t.Fatal("expected metering_stale=false after a tick")
 	}
 	fmt.Println("stale flag transitions verified")
+}
+
+func TestRolloverPastMonthRejected(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	if _, err := d.Deploy(sampleConfig(), "v1"); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	past := time.Now().UTC().AddDate(0, -3, 0).Format(time.RFC3339)
+
+	body, _ := json.Marshal(map[string]any{"timestamp": past})
+	req := httptest.NewRequest("POST", "/v1/rollover", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	d.Handler().ServeHTTP(rec, req)
+	if rec.Code != 409 {
+		t.Fatalf("expected 409 for past-month rollover without force, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	body, _ = json.Marshal(map[string]any{"timestamp": past, "force": true})
+	req = httptest.NewRequest("POST", "/v1/rollover", bytes.NewReader(body))
+	rec = httptest.NewRecorder()
+	d.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("forced past rollover failed: %d %s", rec.Code, rec.Body.String())
+	}
 }

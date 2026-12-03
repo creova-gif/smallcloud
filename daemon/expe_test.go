@@ -319,3 +319,20 @@ func TestRestoreSnapshotNoReplica(t *testing.T) {
 		t.Fatal("expected error with no replica")
 	}
 }
+
+func TestLitestreamRemoveDeletesConfig(t *testing.T) {
+	dir := t.TempDir()
+	s := NewLitestreamSupervisor(dir, nil)
+	key := "org-alpha/micro-crm"
+	yml := filepath.Join(dir, "litestream", key+".yml")
+	if err := os.MkdirAll(filepath.Dir(yml), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(yml, []byte("dbs:\n  - path: /x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.Remove(key)
+	if _, err := os.Stat(yml); !os.IsNotExist(err) {
+		t.Fatal("replica config survived Remove — credentials left on disk")
+	}
+}

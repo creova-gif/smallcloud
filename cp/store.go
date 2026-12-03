@@ -129,6 +129,12 @@ type Store struct {
 	// order until one accepts the delivery's signature — first-come
 	// squatting can delay but not permanently steal a repo's webhooks.
 	repoClaims map[string]map[string]int64
+	// repoVerified maps repo → daemonID → true once that claimant
+	// returned 2xx for a webhook delivery — proof it holds the repo's
+	// webhook secret. Once any live claimant is verified the relay
+	// sends payloads only to verified claimants, so a squatter's
+	// self-asserted claim cannot read deliveries meant for the owner.
+	repoVerified map[string]map[string]bool
 	// lastPersistErr records the most recent backend.Save failure for
 	// callers that can't propagate it (void/bool signatures).
 	lastPersistErr error
@@ -148,16 +154,17 @@ type Store struct {
 // persisted is the durable snapshot — everything except the
 // in-memory tunnel machinery (tasks/queues/results).
 type persisted struct {
-	Accounts   map[string]Account          `json:"accounts"`
-	Orgs       map[string]Org              `json:"orgs"`
-	Links      map[string]Link             `json:"links"`
-	Daemons    map[string]LinkedDaemon     `json:"daemons"`
-	RepoIndex  map[string]string           `json:"repo_index"`
-	RepoClaims map[string]map[string]int64 `json:"repo_claims,omitempty"`
-	Subs       map[string]Subscription     `json:"subs"`
-	Metering   []MeteredSpend              `json:"metering"`
-	Buckets    map[string]ManagedBucket    `json:"buckets"`
-	Placements map[string]Placement        `json:"placements"`
+	Accounts     map[string]Account          `json:"accounts"`
+	Orgs         map[string]Org              `json:"orgs"`
+	Links        map[string]Link             `json:"links"`
+	Daemons      map[string]LinkedDaemon     `json:"daemons"`
+	RepoIndex    map[string]string           `json:"repo_index"`
+	RepoClaims   map[string]map[string]int64 `json:"repo_claims,omitempty"`
+	RepoVerified map[string]map[string]bool  `json:"repo_verified,omitempty"`
+	Subs         map[string]Subscription     `json:"subs"`
+	Metering     []MeteredSpend              `json:"metering"`
+	Buckets      map[string]ManagedBucket    `json:"buckets"`
+	Placements   map[string]Placement        `json:"placements"`
 }
 
 func NewStore(path string) *Store {
@@ -203,20 +210,21 @@ func NewStoreFromEnv(statePath string) (*Store, error) {
 
 func newStoreWithBackend(b stateBackend) *Store {
 	s := &Store{
-		backend:    b,
-		Accounts:   make(map[string]Account),
-		Orgs:       make(map[string]Org),
-		Links:      make(map[string]Link),
-		Daemons:    make(map[string]LinkedDaemon),
-		tasks:      make(map[string]chan TunnelResult),
-		taskDaemon: make(map[string]string),
-		queues:     make(map[string][]TunnelTask),
-		results:    make(map[string]TunnelResult),
-		repoIndex:  make(map[string]string),
-		repoClaims: make(map[string]map[string]int64),
-		subs:       make(map[string]Subscription),
-		buckets:    make(map[string]ManagedBucket),
-		placements: make(map[string]Placement),
+		backend:      b,
+		Accounts:     make(map[string]Account),
+		Orgs:         make(map[string]Org),
+		Links:        make(map[string]Link),
+		Daemons:      make(map[string]LinkedDaemon),
+		tasks:        make(map[string]chan TunnelResult),
+		taskDaemon:   make(map[string]string),
+		queues:       make(map[string][]TunnelTask),
+		results:      make(map[string]TunnelResult),
+		repoIndex:    make(map[string]string),
+		repoClaims:   make(map[string]map[string]int64),
+		repoVerified: make(map[string]map[string]bool),
+		subs:         make(map[string]Subscription),
+		buckets:      make(map[string]ManagedBucket),
+		placements:   make(map[string]Placement),
 	}
 	s.load()
 	return s
@@ -265,6 +273,9 @@ func (s *Store) load() {
 			s.repoClaims[repo] = map[string]int64{id: 0}
 		}
 	}
+	if p.RepoVerified != nil {
+		s.repoVerified = p.RepoVerified
+	}
 	if p.Subs != nil {
 		s.subs = p.Subs
 	}
@@ -286,7 +297,8 @@ func (s *Store) load() {
 func (s *Store) persistLocked() error {
 	err := s.backend.Save(&persisted{
 		Accounts: s.Accounts, Orgs: s.Orgs, Links: s.Links,
-		Daemons: s.Daemons, RepoIndex: s.repoIndex, RepoClaims: s.repoClaims, Subs: s.subs,
+		Daemons: s.Daemons, RepoIndex: s.repoIndex, RepoClaims: s.repoClaims,
+		RepoVerified: s.repoVerified, Subs: s.subs,
 		Metering: s.metering, Buckets: s.buckets, Placements: s.placements,
 	})
 	if err != nil {
@@ -426,6 +438,7 @@ var sqliteKeys = []struct {
 	{"daemons", func(p *persisted) any { return p.Daemons }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.Daemons) }},
 	{"repo_index", func(p *persisted) any { return p.RepoIndex }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.RepoIndex) }},
 	{"repo_claims", func(p *persisted) any { return p.RepoClaims }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.RepoClaims) }},
+	{"repo_verified", func(p *persisted) any { return p.RepoVerified }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.RepoVerified) }},
 	{"subs", func(p *persisted) any { return p.Subs }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.Subs) }},
 	{"metering", func(p *persisted) any { return p.Metering }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.Metering) }},
 	{"buckets", func(p *persisted) any { return p.Buckets }, func(p *persisted, b []byte) error { return json.Unmarshal(b, &p.Buckets) }},
@@ -667,11 +680,44 @@ func (s *Store) TrackBinding(daemonID, repo, action string) error {
 			return fmt.Errorf("repo %s is not claimed by this daemon", repo)
 		}
 		delete(claims, daemonID)
+		s.dropRepoVerifiedLocked(repo, daemonID)
 	} else {
 		claims[daemonID] = time.Now().Unix()
 	}
 	s.recomputeRepoPrimaryLocked(repo)
 	return s.persistLocked()
+}
+
+// dropRepoVerifiedLocked clears a removed claim's verified flag so a
+// re-claim starts unverified again. Caller holds s.mu.
+func (s *Store) dropRepoVerifiedLocked(repo, daemonID string) {
+	if v, ok := s.repoVerified[repo]; ok {
+		delete(v, daemonID)
+		if len(v) == 0 {
+			delete(s.repoVerified, repo)
+		}
+	}
+}
+
+// MarkRepoVerified records that daemonID accepted (2xx) a webhook
+// delivery for repo — proof it holds the repo's webhook secret, since
+// only the real endpoint can produce a valid signature. Verified
+// claimants then exclusively receive that repo's payloads.
+func (s *Store) MarkRepoVerified(repo, daemonID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.repoClaims[repo][daemonID]; !ok {
+		return
+	}
+	v := s.repoVerified[repo]
+	if v == nil {
+		v = make(map[string]bool)
+		s.repoVerified[repo] = v
+	}
+	if !v[daemonID] {
+		v[daemonID] = true
+		s.persistLocked()
+	}
 }
 
 // recomputeRepoPrimaryLocked sets repoIndex[repo] to the earliest live
@@ -684,6 +730,7 @@ func (s *Store) recomputeRepoPrimaryLocked(repo string) {
 	for id, t := range claims {
 		if _, ok := s.Daemons[id]; !ok {
 			delete(claims, id)
+			s.dropRepoVerifiedLocked(repo, id)
 			continue
 		}
 		if t < bestT || (t == bestT && id < bestID) {
@@ -692,6 +739,7 @@ func (s *Store) recomputeRepoPrimaryLocked(repo string) {
 	}
 	if len(claims) == 0 {
 		delete(s.repoClaims, repo)
+		delete(s.repoVerified, repo)
 		delete(s.repoIndex, repo)
 		return
 	}
@@ -716,6 +764,7 @@ func (s *Store) ReplaceBindingsFor(daemonID string, repos []string) {
 	for repo, claims := range s.repoClaims {
 		if _, mine := claims[daemonID]; mine && !want[repo] {
 			delete(claims, daemonID)
+			s.dropRepoVerifiedLocked(repo, daemonID)
 			s.recomputeRepoPrimaryLocked(repo)
 		}
 	}
@@ -770,6 +819,7 @@ func (s *Store) removeDaemonLocked(daemonID string) {
 	for repo, claims := range s.repoClaims {
 		if _, mine := claims[daemonID]; mine {
 			delete(claims, daemonID)
+			s.dropRepoVerifiedLocked(repo, daemonID)
 			s.recomputeRepoPrimaryLocked(repo)
 		}
 	}
@@ -838,6 +888,19 @@ func (s *Store) DaemonCandidatesForRepo(repo string) []*LinkedDaemon {
 		}
 		return cs[i].id < cs[j].id
 	})
+	// Verified claimants (a past 2xx proves webhook-secret possession)
+	// exclusively receive payloads once any exist — a squatter's
+	// self-asserted claim must not read deliveries meant for the owner.
+	// With none verified yet, every claimant is tried (bootstrap).
+	if verified := s.repoVerified[repo]; len(verified) > 0 {
+		kept := cs[:0]
+		for _, c := range cs {
+			if verified[c.id] {
+				kept = append(kept, c)
+			}
+		}
+		cs = kept
+	}
 	out := make([]*LinkedDaemon, 0, len(cs))
 	for _, c := range cs {
 		d := s.Daemons[c.id]

@@ -318,3 +318,56 @@ func TestCloudLinkViaAPIStartsTunnel(t *testing.T) {
 		t.Fatal("link not cleared")
 	}
 }
+
+func TestInstallScopedTokenRejectsWildcardScope(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	rec := TokenRecord{ID: "tok_bad", OrgScope: "*", AppScope: "",
+		Label: "cp-relay", CreatedAt: time.Now().UTC().Format(time.RFC3339)}
+	d.installScopedToken(rec)
+	for _, tok := range d.ListTokens() {
+		if tok.ID == "tok_bad" && !tok.Revoked {
+			t.Fatal("wildcard-scope relay token installed")
+		}
+	}
+	// Empty scope rejected too.
+	rec2 := TokenRecord{ID: "tok_empty", OrgScope: "", Label: "cp-relay",
+		CreatedAt: time.Now().UTC().Format(time.RFC3339)}
+	d.installScopedToken(rec2)
+	for _, tok := range d.ListTokens() {
+		if tok.ID == "tok_empty" && !tok.Revoked {
+			t.Fatal("empty-scope relay token installed")
+		}
+	}
+	// A normal org scope still installs.
+	rec3 := TokenRecord{ID: "tok_ok", OrgScope: "acme", Label: "cp-relay",
+		CreatedAt: time.Now().UTC().Format(time.RFC3339)}
+	d.installScopedToken(rec3)
+	found := false
+	for _, tok := range d.ListTokens() {
+		if tok.ID == "tok_ok" && !tok.Revoked {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("org-scoped relay token not installed")
+	}
+}
+
+func TestCloudRegisterRejectsPlaintextRemote(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	for _, u := range []string{
+		"http://cp.example.com",
+		"ftp://cp.example.com",
+		"not a url",
+	} {
+		if _, err := d.CloudRegister(context.Background(), u, "code", "x"); err == nil {
+			t.Fatalf("cp_url %q accepted", u)
+		}
+	}
+	// Loopback http stays allowed (local dev CP).
+	if _, err := d.CloudRegister(context.Background(), "http://127.0.0.1:1", "code", "x"); err == nil {
+		t.Fatal("expected register attempt to reach (and fail at) the CP, not scheme validation")
+	} else if strings.Contains(err.Error(), "https outside loopback") {
+		t.Fatalf("loopback http wrongly rejected: %v", err)
+	}
+}

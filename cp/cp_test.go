@@ -2508,3 +2508,72 @@ func TestStripeWebhookUnresolvedOrgRetries(t *testing.T) {
 		t.Fatalf("unrelated event unresolved org: got %d", rec.Code)
 	}
 }
+
+func TestRepoClaimsVerifiedExclusive(t *testing.T) {
+	store, _, _, _, _, regA := linkedFixture(t)
+	regB := secondLinkedDaemon(t, store, "squat@x.io", "org-squat")
+
+	// Legit owner claims first, squatter claims the same repo after.
+	if err := store.TrackBinding(regA.Daemon.ID, "acme/private", "add"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/private", "add"); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(store.DaemonCandidatesForRepo("acme/private")); got != 2 {
+		t.Fatalf("pre-verification candidates = %d, want 2", got)
+	}
+	// Owner accepts a delivery (2xx) → verified; squatter never sees
+	// another payload for this repo.
+	store.MarkRepoVerified("acme/private", regA.Daemon.ID)
+	cands := store.DaemonCandidatesForRepo("acme/private")
+	if len(cands) != 1 || cands[0].ID != regA.Daemon.ID {
+		t.Fatalf("verified routing leaked to unverified claimant: %+v", cands)
+	}
+	// A later squatter claim is equally excluded.
+	regC := secondLinkedDaemon(t, store, "squat2@x.io", "org-squat2")
+	if err := store.TrackBinding(regC.Daemon.ID, "acme/private", "add"); err != nil {
+		t.Fatal(err)
+	}
+	cands = store.DaemonCandidatesForRepo("acme/private")
+	if len(cands) != 1 || cands[0].ID != regA.Daemon.ID {
+		t.Fatalf("late squatter claim got payloads: %+v", cands)
+	}
+	// Verified flag dies with the claim — a re-claim restarts
+	// unverified, so with no verified claimant every claimant is tried.
+	if err := store.TrackBinding(regA.Daemon.ID, "acme/private", "remove"); err != nil {
+		t.Fatal(err)
+	}
+	store.MarkRepoVerified("acme/private", regB.Daemon.ID)
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/private", "remove"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.TrackBinding(regB.Daemon.ID, "acme/private", "add"); err != nil {
+		t.Fatal(err)
+	}
+	// regB (re-claimed) + regC (never verified) → bootstrap: both tried.
+	if got := len(store.DaemonCandidatesForRepo("acme/private")); got != 2 {
+		t.Fatalf("re-claim kept stale verified flag: %d candidates", got)
+	}
+	// Unknown daemon / unclaimed repo can't be marked.
+	store.MarkRepoVerified("acme/private", "daemon_ghost")
+	store.MarkRepoVerified("acme/never-claimed", regA.Daemon.ID)
+}
+
+func TestReadTaskBodyRejectsOverflow(t *testing.T) {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/x", bytes.NewReader(make([]byte, maxTaskBody+1)))
+	if body, ok := readTaskBody(rec, req); ok || body != nil {
+		t.Fatal("overflow body accepted")
+	}
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413, got %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/v1/x", bytes.NewReader(make([]byte, maxTaskBody)))
+	body, ok := readTaskBody(rec, req)
+	if !ok || len(body) != maxTaskBody {
+		t.Fatalf("boundary body rejected: ok=%v len=%d", ok, len(body))
+	}
+}

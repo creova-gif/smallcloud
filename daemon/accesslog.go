@@ -123,7 +123,14 @@ func (s *accessLogSource) scanFile(path string, byDomain map[string]tenantRef, a
 					d.Errors++
 				}
 			}
-			off = lastNL
+			if err := sc.Err(); err != nil {
+				// A line beyond the scanner cap (or a read error) ends
+				// the scan — keeping lastNL would retry the same
+				// oversized line on every tick and stall metering.
+				off = st.Size()
+			} else {
+				off = lastNL
+			}
 			if off > st.Size() {
 				off = st.Size()
 			}

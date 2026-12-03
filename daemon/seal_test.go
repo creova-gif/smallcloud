@@ -135,3 +135,33 @@ func TestUnsealEnvMapPrefixedPlaintextDoesNotFail(t *testing.T) {
 		t.Fatalf("round-trip mismatch: %q", back["X"])
 	}
 }
+
+func TestSaveStateKeepsLiveReleaseEnvPlaintext(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	d := NewDaemon(filepath.Join(dir, "cg"), filepath.Join(dir, "rep"))
+	d.SetStateKey("state-key-1")
+	relEnv := map[string]string{"DB_URL": "postgres://live-secret"}
+	d.appMeta["acme/demo"] = AppMeta{OrgID: "acme", AppName: "demo",
+		Env:      map[string]string{"K": "v"},
+		Releases: map[string]AppMeta{"rel-1": {OrgID: "acme", AppName: "demo", Env: relEnv}}}
+	if err := d.SaveState(path); err != nil {
+		t.Fatal(err)
+	}
+	// The persisted copy is sealed, but the LIVE release spec must keep
+	// plaintext env — a shallow copy would have written enc:v1 blobs
+	// into d.appMeta, and the next restart would inject them as env.
+	live := d.appMeta["acme/demo"].Releases["rel-1"].Env["DB_URL"]
+	if live != "postgres://live-secret" {
+		t.Fatalf("live release env corrupted by SaveState: %q", live)
+	}
+	// And a reload still round-trips plaintext.
+	d2 := NewDaemon(filepath.Join(dir, "cg2"), filepath.Join(dir, "rep2"))
+	d2.SetStateKey("state-key-1")
+	if err := d2.LoadState(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := d2.appMeta["acme/demo"].Releases["rel-1"].Env["DB_URL"]; got != "postgres://live-secret" {
+		t.Fatalf("reloaded release env = %q", got)
+	}
+}

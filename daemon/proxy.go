@@ -541,7 +541,13 @@ func renderCaddyfile(entry RouteEntry, healthPath, accessLogDir, gateAddr string
 	b.WriteString(" {\n")
 	writeAccessLog(&b, entry.Domain, accessLogDir)
 	writeShareKeyLogSkip(&b, entry.Private)
-	if entry.Private && gateAddr != "" {
+	if entry.Private && gateAddr == "" {
+		// No gate address means forward_auth can't be rendered — fail
+		// closed rather than expose a private app publicly.
+		b.WriteString("\trespond \"503 Service Unavailable: private app gate not configured\" 503\n}\n")
+		return b.String()
+	}
+	if entry.Private {
 		// End-user gate: Caddy forwards each request to the daemon's share-token
 		// check first; 2xx falls through to reverse_proxy, 401 is served to the
 		// client. A valid ?key= gets a 302 + cookie so share URLs stay clean.
