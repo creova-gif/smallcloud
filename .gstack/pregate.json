@@ -224,26 +224,6 @@
     "/etc/smallcloud-cp/tls\\.key"
    ],
    "reason": "documentation placeholders and file paths, not credentials"
-  },
-  {
-   "finding": "env.kv",
-   "paths": [
-    "cli/cmd/smallcloud-cp/main.go"
-   ],
-   "patterns": [
-    "strings\\.TrimSpace\\(os\\.Getenv\\(\"SMALLCLOUD_S3_(ACCESS|SECRET)_KEY\"\\)"
-   ],
-   "reason": "environment variable names read at runtime through os.Getenv, no literal credential"
-  },
-  {
-   "finding": "env.kv",
-   "paths": [
-    "cp/buckets.go"
-   ],
-   "patterns": [
-    "ms\\.(AccessKey|SecretKey)"
-   ],
-   "reason": "struct field copies of runtime bucket credentials, no literal secret"
   }
  ]
 }
