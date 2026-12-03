@@ -137,6 +137,17 @@ func ValidateSourceRef(ref string) (digest string, err error) {
 // expectSHA (hex) is checked against the streamed bytes when non-empty.
 // A partial or failed upload is never promoted.
 func (s *SourceStore) StageUpload(orgID, appName, expectSHA string, r io.Reader) (ref, buildDir string, err error) {
+	return s.stageUpload(orgID, appName, expectSHA, r, false)
+}
+
+// StageGitHubUpload is StageUpload for archives fetched from a git host's
+// codeload endpoint, which wraps the tree in a single "<repo>-<ref>/"
+// root directory — the wrapper is stripped before promotion.
+func (s *SourceStore) StageGitHubUpload(orgID, appName, expectSHA string, r io.Reader) (ref, buildDir string, err error) {
+	return s.stageUpload(orgID, appName, expectSHA, r, true)
+}
+
+func (s *SourceStore) stageUpload(orgID, appName, expectSHA string, r io.Reader, unwrapRoot bool) (ref, buildDir string, err error) {
 	if err := validateTenantSlugs(orgID, appName); err != nil {
 		return "", "", err
 	}
@@ -184,11 +195,22 @@ func (s *SourceStore) StageUpload(orgID, appName, expectSHA string, r io.Reader)
 		return "", "", fmt.Errorf("%w: sha256 mismatch (declared %s, got %s)", ErrSourceInvalid, expectSHA, gotSHA)
 	}
 
+	// Codeload archives wrap the tree in a single "<repo>-<ref>/" root —
+	// unwrap so build detection sees repo files. Only applied on the
+	// gitops path: a user tarball whose repo is one top-level dir must
+	// keep its layout.
+	promoteDir := stageDir
+	if unwrapRoot {
+		if ents, rerr := os.ReadDir(stageDir); rerr == nil && len(ents) == 1 && ents[0].IsDir() {
+			promoteDir = filepath.Join(stageDir, ents[0].Name())
+		}
+	}
+
 	buildDir = filepath.Join(appRoot, gotSHA)
 	if _, err := os.Stat(buildDir); err == nil {
 		return SourceRef(gotSHA), buildDir, nil // dedup: tree already promoted
 	}
-	if err := os.Rename(stageDir, buildDir); err != nil {
+	if err := os.Rename(promoteDir, buildDir); err != nil {
 		return "", "", fmt.Errorf("promote source tree: %w", err)
 	}
 	return SourceRef(gotSHA), buildDir, nil

@@ -312,6 +312,38 @@ func (d *Daemon) stopReplica(orgID, appName string) {
 	}
 }
 
+// restartReplica relaunches litestream for an app from its persisted meta —
+// used by RestoreSnapshot once the DB file has been replaced.
+func (d *Daemon) restartReplica(orgID, appName string, meta AppMeta, dbPath string) {
+	r := d.replicas()
+	if r == nil || meta.ReplicaURL == "" {
+		return
+	}
+	access, secret := d.managedCredsFor(orgID, appName, meta.ReplicaURL)
+	r.Start(tenantKey(orgID, appName), ReplicaSpec{
+		DBPath:     dbPath,
+		ReplicaURL: meta.ReplicaURL,
+		SyncMs:     meta.SyncMs,
+		AccessKey:  access,
+		SecretKey:  secret,
+	})
+}
+
+// previewSourceRefs returns the staged source refs of live preview apps
+// belonging to parentApp — their trees share the parent's source namespace
+// and must survive GC alongside the parent's own refs.
+func (d *Daemon) previewSourceRefs(orgID, parentApp string) []string {
+	d.metaMu.RLock()
+	defer d.metaMu.RUnlock()
+	var refs []string
+	for _, m := range d.appMeta {
+		if m.OrgID == orgID && m.Preview != nil && m.Preview.ParentApp == parentApp && m.SourceRef != "" {
+			refs = append(refs, m.SourceRef)
+		}
+	}
+	return refs
+}
+
 // ReconcileReplicas restarts replication for persisted metas after LoadState
 // (boot path, next to ReconcileContainers).
 func (d *Daemon) ReconcileReplicas() {
@@ -427,6 +459,10 @@ func (d *Daemon) RestoreSnapshot(ctx context.Context, orgID, appName string) (*S
 	if err := validateTenantSlugs(orgID, appName); err != nil {
 		return nil, err
 	}
+	// Serialize against deploy/rollback/delete — a concurrent deploy
+	// must not write to the DB inode the restore is about to replace.
+	unlock := d.lockTenant(orgID, appName)
+	defer unlock()
 	d.metaMu.RLock()
 	meta, ok := d.appMeta[tenantKey(orgID, appName)]
 	d.metaMu.RUnlock()
@@ -460,12 +496,21 @@ func (d *Daemon) RestoreSnapshot(ctx context.Context, orgID, appName string) (*S
 	if _, err := d.secureSQLiteHostPath(orgID, appName, resolved); err != nil {
 		return nil, err
 	}
+	// Quiesce replication before overwriting the DB — litestream holds
+	// the file open and would replay/ship stale WAL frames mid-restore.
+	d.stopReplica(orgID, appName)
 	snap, err := d.storage.Restore(orgID, appName, resolved)
 	if err != nil {
 		// Restore is atomic (stage+rename) — the live file is untouched on
 		// failure, so bring the app back up on the old data.
 		_, _ = d.ensureReleaseRunning(ctx, route, route.ActiveReleaseID, route.ActiveUpstream)
+		d.restartReplica(orgID, appName, meta, resolved)
 		return nil, err
+	}
+	// The replica's -wal/-shm sidecars belong to the pre-restore database;
+	// leaving them lets stale frames replay over the restored snapshot.
+	for _, suffix := range []string{"-wal", "-shm"} {
+		_ = os.Remove(resolved + suffix)
 	}
 	d.recordSnapshot(orgID, appName, snap)
 
@@ -477,6 +522,7 @@ func (d *Daemon) RestoreSnapshot(ctx context.Context, orgID, appName string) (*S
 	if route.StandbyReleaseID != "" {
 		_, _ = d.ensureReleaseRunning(ctx, route, route.StandbyReleaseID, route.StandbyUpstream)
 	}
+	d.restartReplica(orgID, appName, meta, resolved)
 
 	d.audit.Record(AuditEvent{Type: "snapshot_restored", OrgID: orgID, AppName: appName,
 		Detail: fmt.Sprintf("sha256=%s size_bytes=%d generation=%d", snap.SHA256, snap.SizeBytes, snap.Generation)})
@@ -1439,6 +1485,9 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 				}
 				d.metaMu.RUnlock()
 			}
+			// Sibling preview children stage into this same namespace —
+			// keep their live trees or GC reaps a running preview's source.
+			keep = append(keep, d.previewSourceRefs(orgID, appName)...)
 			_ = sources.GC(orgID, appName, keep...)
 		}
 	}
@@ -2075,7 +2124,7 @@ func (d *Daemon) SaveState(path string) error {
 		WorkerNodes:   d.WorkerPool().ListNodes(),
 		Bindings:      bindingsCopy,
 		Tokens:        tokensCopy,
-		CloudLink:     d.cloudLink,
+		CloudLink:     d.cloudLinkSnapshot(),
 		Alerts:        d.alerts.Snapshot(),
 		AlertChannels: d.alertChannels.snapshot(),
 	}

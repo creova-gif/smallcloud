@@ -169,6 +169,22 @@ func (d *Daemon) CloudLinkState() *CloudLink {
 	return d.cloudLink
 }
 
+// cloudLinkSnapshot returns a copy safe to serialize after the lock is
+// released — the live struct's fields mutate under cloudMu.
+func (d *Daemon) cloudLinkSnapshot() *CloudLink {
+	d.cloudMu.Lock()
+	defer d.cloudMu.Unlock()
+	if d.cloudLink == nil {
+		return nil
+	}
+	cp := *d.cloudLink
+	if d.cloudLink.ManagedBucket != nil {
+		mb := *d.cloudLink.ManagedBucket
+		cp.ManagedBucket = &mb
+	}
+	return &cp
+}
+
 // SetServeContext records the daemon-process lifecycle context so an
 // API-triggered `cloud link` can start the tunnel bound to process
 // lifetime rather than the request's.

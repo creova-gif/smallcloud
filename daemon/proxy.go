@@ -551,6 +551,11 @@ func renderCaddyfile(entry RouteEntry, healthPath, accessLogDir, gateAddr string
 		b.WriteString(entry.OrgID)
 		b.WriteByte('/')
 		b.WriteString(entry.AppName)
+		if strings.HasPrefix(gateAddr, "https://") {
+			// Daemon serves TLS (SMALLCLOUD_TLS_CERT) — its cert is
+			// self-signed, so the auth subrequest must skip verification.
+			b.WriteString("\n\t\ttls_insecure_skip_verify")
+		}
 		b.WriteString("\n\t}\n")
 	}
 	b.WriteString("\tencode zstd gzip\n\treverse_proxy ")

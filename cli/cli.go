@@ -743,12 +743,14 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 	}
 	// forward_auth targets the daemon's own listener for private-app
 	// gating. Wildcard binds need loopback; a specific host must be used
-	// as-is or the gate would probe an address nothing listens on.
+	// as-is or the gate would probe an address nothing listens on. The
+	// scheme is resolved once SMALLCLOUD_TLS_* is read below.
+	gateAddr := ""
 	if host, port, err := net.SplitHostPort(addr); err == nil {
 		if host == "" || host == "0.0.0.0" || host == "::" || host == "[::]" {
 			host = "127.0.0.1"
 		}
-		d.GateAddr(net.JoinHostPort(host, port))
+		gateAddr = net.JoinHostPort(host, port)
 	}
 
 	// Boot reconcile: restart containers that died while the daemon was
@@ -809,6 +811,15 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 	scheme := "http"
 	if tlsCert != "" {
 		scheme = "https"
+	}
+	if gateAddr != "" {
+		if scheme == "https" {
+			// TLS listener — forward_auth must dial https or the gate
+			// probe hits a plaintext port that doesn't exist.
+			d.GateAddr("https://" + gateAddr)
+		} else {
+			d.GateAddr(gateAddr)
+		}
 	}
 	_ = writeJSON(stdout, map[string]string{"listening": ln.Addr().String(), "state": statePath, "scheme": scheme})
 

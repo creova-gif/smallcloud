@@ -341,6 +341,9 @@ type githubPREvent struct {
 	Number  int    `json:"number"`
 	HeadSHA string `json:"head_sha"`
 	Repo    string `json:"repo"`
+	// Fork marks PRs whose head lives in a different repository — their
+	// code is untrusted and must never auto-deploy with parent secrets.
+	Fork bool `json:"fork"`
 }
 
 type githubPRPayload struct {
@@ -348,7 +351,11 @@ type githubPRPayload struct {
 	Number      int    `json:"number"`
 	PullRequest struct {
 		Head struct {
-			SHA string `json:"sha"`
+			SHA  string `json:"sha"`
+			Repo struct {
+				FullName string `json:"full_name"`
+				Fork     bool   `json:"fork"`
+			} `json:"repo"`
 		} `json:"head"`
 	} `json:"pull_request"`
 	Repository struct {
@@ -366,6 +373,8 @@ func parseGitHubPREvent(body []byte) (githubPREvent, error) {
 		Number:  p.Number,
 		HeadSHA: p.PullRequest.Head.SHA,
 		Repo:    p.Repository.FullName,
+		Fork: p.PullRequest.Head.Repo.Fork ||
+			(p.PullRequest.Head.Repo.FullName != "" && p.PullRequest.Head.Repo.FullName != p.Repository.FullName),
 	}, nil
 }
 
@@ -487,7 +496,7 @@ func (d *Daemon) deployFromPush(ev GitPushEvent, b RepoBinding, meta AppMeta, de
 		fail("stage", errors.New("no state dir bound"))
 		return
 	}
-	ref, _, err := sources.StageUpload(b.OrgID, b.AppName, "", gunzipReader(rc))
+	ref, _, err := sources.StageGitHubUpload(b.OrgID, b.AppName, "", gunzipReader(rc))
 	if err != nil {
 		fail("stage", err)
 		return
@@ -524,6 +533,14 @@ func (d *Daemon) handlePREvent(ev githubPREvent, deliveryID string) webhookOutco
 
 	switch ev.Action {
 	case "opened", "reopened", "synchronize":
+		// Fork PRs run untrusted code — auto-deploying them would hand
+		// production env secrets to arbitrary repositories. Same-repo PR
+		// authors already hold write access, so only forks are gated.
+		if ev.Fork {
+			d.audit.Record(AuditEvent{Type: "gitops_preview_fork_skipped",
+				Detail: fmt.Sprintf("repo=%s pr%d", ev.Repo, ev.Number)})
+			return webhookOutcome{Deploy: false, Reason: "fork_pr"}
+		}
 		if ev.HeadSHA == "" {
 			return webhookOutcome{Deploy: false, Reason: "missing_head_sha"}
 		}
@@ -577,7 +594,7 @@ func (d *Daemon) previewFromPR(ev githubPREvent, b RepoBinding, previewID, deliv
 		fail("stage", errors.New("no state dir bound"))
 		return
 	}
-	ref, _, err := sources.StageUpload(b.OrgID, b.AppName, "", gunzipReader(rc))
+	ref, _, err := sources.StageGitHubUpload(b.OrgID, b.AppName, "", gunzipReader(rc))
 	if err != nil {
 		fail("stage", err)
 		return

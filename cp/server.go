@@ -99,6 +99,12 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		// A CP that can't persist state must not report healthy — billing
+		// and placement writes would silently drop.
+		if err := s.store.PersistErr(); err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "degraded", "error": "state persist failing"})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("POST /v1/accounts", s.handleCreateAccount)

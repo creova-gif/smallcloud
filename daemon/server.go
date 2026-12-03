@@ -382,6 +382,8 @@ func (d *Daemon) gcSourceNamespace(orgID, appName string) {
 	if ok && meta.SourceRef != "" {
 		keep = append(keep, meta.SourceRef)
 	}
+	// Live preview children share this namespace — keep their trees too.
+	keep = append(keep, d.previewSourceRefs(orgID, appName)...)
 	_ = sources.GC(orgID, appName, keep...)
 }
 

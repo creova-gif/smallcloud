@@ -61,6 +61,12 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "org not found for account")
 		return
 	}
+	// One subscription per org — the Idempotency-Key only dedupes client
+	// retries; a fresh key would mint a second Stripe subscription.
+	if sub := s.store.SubscriptionFor(org.ID); sub != nil && sub.Status != "canceled" {
+		writeErr(w, http.StatusConflict, "org already has a subscription ("+sub.Status+")")
+		return
+	}
 	checkoutURL, err := s.createCheckoutSession(r.Context(), acct, org, r.Header.Get("Idempotency-Key"))
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "stripe checkout: "+err.Error())
