@@ -217,3 +217,64 @@ func TestRolloverPastMonthRejected(t *testing.T) {
 		t.Fatalf("forced past rollover failed: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestMeterTickRestoresPendingOnSpendFailure(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	if _, err := d.Deploy(sampleConfig(), "v1"); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	cfg := testMeterCfg()
+	cfg.FlushThreshold = 0.0001 // first tick is due
+	d.meterCfg.Store(&cfg)
+
+	origBudget := d.budget
+	// A tracker with no registered apps makes RecordSpend fail — the
+	// pending spend must be restored, not dropped.
+	d.budget = NewBudgetTracker(func(string, string) {})
+	d.meterTick(cfg, time.Now().UTC())
+	key := tenantKey("org-alpha", "micro-crm")
+	l := d.meterLedger[key]
+	if l == nil || l.pending <= 0 {
+		t.Fatalf("pending spend lost on RecordSpend failure: %+v", l)
+	}
+
+	// With the real tracker back, the next tick flushes the restored spend.
+	d.budget = origBudget
+	d.meterTick(cfg, time.Now().UTC().Add(time.Minute))
+	st, _ := d.budget.State("org-alpha", "micro-crm")
+	if st.CurrentUSD <= 0 {
+		t.Fatal("restored pending spend never flushed")
+	}
+}
+
+func TestMeterTickBudgetExceededAuditsSpend(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	if _, err := d.Deploy(sampleConfig(), "v1"); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	cfg := testMeterCfg()
+	cfg.FlushThreshold = 0.0001
+	d.meterCfg.Store(&cfg)
+	if _, err := d.budget.SetMaxBudget("org-alpha", "micro-crm", 0.00001); err != nil {
+		t.Fatalf("set max budget: %v", err)
+	}
+
+	d.meterTick(cfg, time.Now().UTC())
+	st, _ := d.budget.State("org-alpha", "micro-crm")
+	if st.CurrentUSD <= 0 {
+		t.Fatal("cap-crossing spend was not applied")
+	}
+	key := tenantKey("org-alpha", "micro-crm")
+	if l := d.meterLedger[key]; l != nil && l.pending > 0 {
+		t.Fatalf("spend applied but pending not cleared: %v", l.pending)
+	}
+	found := false
+	for _, e := range d.audit.List("org-alpha", "micro-crm", 50) {
+		if e.Type == "meter_tick" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("expected meter_tick audit event even when the breaker trips")
+	}
+}
