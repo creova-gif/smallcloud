@@ -1,7 +1,7 @@
 # SmallCloud — Commercial Release Readiness Assessment
 
 Branch: `feat/exp0-source-pipeline` · Tree: `READY_FOR_SHIP` (gstack pregate, 2/2 lanes green)
-Verification: `go vet ./...`, `gofmt`, `go test -race -count=1 ./...` (411 tests), `go run ./scripts/e2e-smoke` (16-step real-binary loop), `docs/openapi.yaml` drift test, Redocly lint.
+Verification: `go vet ./...`, `gofmt`, `go test -race -count=1 ./...` (435 top-level tests), `go run ./scripts/e2e-smoke` (16-step real-binary loop), `docs/openapi.yaml` drift test, Redocly lint.
 
 This document is the consolidated answer to the CREOVA commercial-readiness directive. Every line distinguishes **verified** (code + test/e2e evidence) from **planned** or **blocked-on-external**.
 
