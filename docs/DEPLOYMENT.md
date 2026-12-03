@@ -185,6 +185,15 @@ SMALLCLOUD_STRIPE_WEBHOOK_SECRET=whsec_...
 
 # Required only when the CP itself schedules hosted compute (THREAT_MODEL §4.2)
 SMALLCLOUD_HOSTED_COMPUTE=true
+
+# Managed replica buckets (optional). Unset → provisioning is disabled (404)
+# and daemons keep their own replica_url. Tenant isolation is the per-org
+# path prefix; per-org IAM users are a future STS/IAM integration.
+# SMALLCLOUD_S3_BUCKET=smallcloud-replicas
+# SMALLCLOUD_S3_REGION=us-east-1
+# SMALLCLOUD_S3_ENDPOINT=            # optional S3-compatible endpoint (MinIO, R2, ...)
+# SMALLCLOUD_S3_ACCESS_KEY=...
+# SMALLCLOUD_S3_SECRET_KEY=...
 ```
 
 `SMALLCLOUD_CP_STORE` selects the persistence backend ([ADR-013](adr/013-cp-state-backend.md)):

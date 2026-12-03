@@ -190,7 +190,7 @@ SMALLCLOUD_CP_URL=http://cp:9100 SMALLCLOUD_CP_TOKEN=sc_acct_... \
   smallcloud deploy --cloud ./my-app v1.0.0
 ```
 
-CP env vars: `SMALLCLOUD_CP_ADDR` (listen), `SMALLCLOUD_CP_STATE` (state file path), `SMALLCLOUD_CP_STORE` (`json` default, or `sqlite[:path]` for a WAL-mode SQLite backend — see [ADR-013](docs/adr/013-cp-state-backend.md)), `SMALLCLOUD_HOSTED_COMPUTE=true` (lifts the THREAT_MODEL §4.2 hosted-compute gate), `STRIPE_SECRET_KEY` + `STRIPE_PRICE_ID` + `SMALLCLOUD_STRIPE_WEBHOOK_SECRET` + `SMALLCLOUD_CP_PUBLIC_URL` (billing), `SMALLCLOUD_TLS_CERT`/`SMALLCLOUD_TLS_KEY`. Full design: [docs/designs/hosted-control-plane.md](docs/designs/hosted-control-plane.md) and [ADR-010](docs/adr/010-hosted-control-plane.md).
+CP env vars: `SMALLCLOUD_CP_ADDR` (listen), `SMALLCLOUD_CP_STATE` (state file path), `SMALLCLOUD_CP_STORE` (`json` default, or `sqlite[:path]` for a WAL-mode SQLite backend — see [ADR-013](docs/adr/013-cp-state-backend.md)), `SMALLCLOUD_HOSTED_COMPUTE=true` (lifts the THREAT_MODEL §4.2 hosted-compute gate), `STRIPE_SECRET_KEY` + `STRIPE_PRICE_ID` + `SMALLCLOUD_STRIPE_WEBHOOK_SECRET` + `SMALLCLOUD_CP_PUBLIC_URL` (billing), `SMALLCLOUD_TLS_CERT`/`SMALLCLOUD_TLS_KEY`. Managed replica buckets are off unless the operator configures a real object-storage backend: `SMALLCLOUD_S3_BUCKET` + `SMALLCLOUD_S3_ACCESS_KEY` + `SMALLCLOUD_S3_SECRET_KEY` (optional `SMALLCLOUD_S3_REGION`, `SMALLCLOUD_S3_ENDPOINT` for S3-compatible stores) — unset, bucket provisioning answers 404 and daemons keep their own `replica_url`. Full design: [docs/designs/hosted-control-plane.md](docs/designs/hosted-control-plane.md) and [ADR-010](docs/adr/010-hosted-control-plane.md).
 
 ## Environment Variables
 
@@ -264,6 +264,7 @@ for i in 1 2 3 4 5 6 7; do /tmp/smallcloud-bin eval; done
 - `templates/node-sqlite/`: Zero-dependency Node.js 22 ESM HTTP starter (`Dockerfile`, `smallcloud.toml`, `server.mjs`, `test_server.mjs`).
 - `templates/go-sqlite/`: Zero-dependency Go starter (`Dockerfile`, `smallcloud.toml`, `main.go`, `main_test.go`).
 - `docs/`: Architecture Decision Records, Threat Model, and design documents.
+- `brand/`: Brand identity and design-system deliverables — strategy/UX docs, design tokens, and SVG/PNG/favicon assets mapped to the Paper design file.
 - `scripts/e2e-smoke/`: Binary-level smoke — spins up real `smallcloud-cp` + `smallcloud serve` processes over TCP and drives account → link → tunnel → `deploy --cloud` → signed GitHub webhook → `/mcp`. Run `go run ./scripts/e2e-smoke` from the repo root.
 
 ## Documentation
