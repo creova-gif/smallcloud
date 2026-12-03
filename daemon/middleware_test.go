@@ -512,3 +512,59 @@ func TestMaxInFlightMiddleware(t *testing.T) {
 		t.Fatalf("expected 200 when limit <= 0, got %d", passRec.Code)
 	}
 }
+
+func TestChunkUploadRateLimitExemption(t *testing.T) {
+	cases := []struct {
+		method, path string
+		want         bool
+	}{
+		{http.MethodPut, "/v1/apps/acme/web/source/chunks/upl_123", true},
+		{http.MethodPut, "/v1/apps/acme/web/source/chunks/upl_123/extra", false},
+		{http.MethodPut, "/v1/apps//web/source/chunks/upl_123", false},
+		{http.MethodPut, "/v1/apps/acme//source/chunks/upl_123", false},
+		{http.MethodPut, "/v1/apps/acme/web/source/chunks/", false},
+		{http.MethodPut, "/evil/acme/web/source/chunks/upl_123", false},
+		{http.MethodPut, "/v1/apps/acme/web/extra/source/chunks/upl_123", false},
+		{http.MethodPost, "/v1/apps/acme/web/source/chunks/upl_123", false},
+		{http.MethodDelete, "/v1/apps/acme/web/source/chunks/upl_123", false},
+	}
+	for _, c := range cases {
+		if got := isChunkUploadPath(c.method, c.path); got != c.want {
+			t.Errorf("isChunkUploadPath(%s %s) = %v, want %v", c.method, c.path, got, c.want)
+		}
+	}
+
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	limiter := NewRateLimiter(1, time.Minute)
+	h := RateLimitMiddleware(limiter, func() time.Time { return now })(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// The real chunk route bypasses the limiter entirely.
+	for i := 0; i < 3; i++ {
+		req := httptest.NewRequest(http.MethodPut, "/v1/apps/acme/web/source/chunks/upl_123", nil)
+		req.RemoteAddr = "192.0.2.10:4000"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("chunk upload %d: expected 200, got %d", i+1, rec.Code)
+		}
+	}
+
+	// A path that merely contains "/source/chunks/" is NOT exempt.
+	req := httptest.NewRequest(http.MethodPut, "/v1/apps/acme/web/source/chunks/upl_123/extra", nil)
+	req.RemoteAddr = "192.0.2.10:4000"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("non-route chunk path: expected pass-through 200 on first request... got %d", rec.Code)
+	}
+	// Second request from same IP is limited — proving it was counted.
+	req = httptest.NewRequest(http.MethodPut, "/v1/apps/acme/web/source/chunks/upl_123/extra", nil)
+	req.RemoteAddr = "192.0.2.10:4000"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected lookalike path to consume limiter budget, got %d", rec.Code)
+	}
+}
