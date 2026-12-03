@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"strings"
 	"sync"
 	"time"
 )
@@ -109,6 +110,15 @@ func (a *AuditLog) Restore(events []AuditEvent) {
 	}
 	a.events = make([]AuditEvent, len(events))
 	copy(a.events, events)
+	// Legacy alert_channel_set events recorded before URL redaction can
+	// carry credential-bearing webhook paths in Detail — rewrite them on
+	// the way in so Snapshot cannot persist them again.
+	for i := range a.events {
+		ev := &a.events[i]
+		if ev.Type == "alert_channel_set" && strings.HasPrefix(ev.Detail, "url=") {
+			ev.Detail = "url=" + auditSafeURL(strings.TrimPrefix(ev.Detail, "url="))
+		}
+	}
 
 	var maxID int64
 	for _, ev := range a.events {

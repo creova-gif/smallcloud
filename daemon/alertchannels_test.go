@@ -279,3 +279,19 @@ func TestSetAlertChannelAuditRedactsURL(t *testing.T) {
 		t.Fatalf("auditSafeURL = %q", got)
 	}
 }
+
+func TestAuditRestoreRedactsLegacyChannelURL(t *testing.T) {
+	log := NewAuditLog(10)
+	log.Restore([]AuditEvent{{
+		ID: 1, Type: "alert_channel_set", OrgID: "org-alpha",
+		Detail: "url=https://hooks.example.com/services/T00/B00/LEGACYSECRET",
+	}})
+	for _, e := range log.Snapshot() {
+		if strings.Contains(e.Detail, "LEGACYSECRET") {
+			t.Fatalf("restored audit event still leaks webhook path: %q", e.Detail)
+		}
+		if e.Detail != "url=https://hooks.example.com" {
+			t.Fatalf("restored detail = %q", e.Detail)
+		}
+	}
+}
