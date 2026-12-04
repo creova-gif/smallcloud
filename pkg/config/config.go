@@ -60,9 +60,10 @@ type BudgetConfig struct {
 }
 
 type StorageConfig struct {
-	SQLitePath string `json:"sqlite_path"`
-	ReplicaURL string `json:"replica_url"`
-	SyncMs     int    `json:"sync_ms"`
+	SQLitePath   string `json:"sqlite_path"`
+	ReplicaURL   string `json:"replica_url"`
+	SyncMs       int    `json:"sync_ms"`
+	ReadReplicas bool   `json:"read_replicas"`
 }
 
 func LoadFile(path string) (*Config, error) {
@@ -268,6 +269,12 @@ func assignField(cfg *Config, section, key, rawVal string) error {
 			return fmt.Errorf("invalid integer %q: %w", rawVal, err)
 		}
 		cfg.Storage.SyncMs = val
+	case "storage.read_replicas", "read_replicas":
+		val, err := strconv.ParseBool(rawVal)
+		if err != nil {
+			return fmt.Errorf("invalid bool %q: %w", rawVal, err)
+		}
+		cfg.Storage.ReadReplicas = val
 	default:
 		return fmt.Errorf("unknown configuration field %q", fullKey)
 	}

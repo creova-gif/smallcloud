@@ -29,7 +29,11 @@ type ContainerSpec struct {
 	// container's SQLitePath parent — the app keeps its configured path
 	// while bytes land somewhere the host can share (e.g. /data is not a
 	// real host path on Docker Desktop).
-	SQLiteHostPath string            `json:"sqlite_host_path,omitempty"`
+	SQLiteHostPath string `json:"sqlite_host_path,omitempty"`
+	// SQLiteReadOnly bind-mounts the sqlite dir read-only — used by edge
+	// read replicas (SC_READ_REPLICA=1) so the restored copy can't be
+	// written through the mount.
+	SQLiteReadOnly bool              `json:"sqlite_read_only,omitempty"`
 	Healthcheck    string            `json:"healthcheck"`
 	Env            map[string]string `json:"env,omitempty"`
 }
@@ -212,7 +216,11 @@ func (r DockerRuntime) Start(ctx context.Context, spec ContainerSpec) (string, e
 				return "", fmt.Errorf("chmod sqlite host dir %q: %w", hostDir, err)
 			}
 		}
-		runArgs = append(runArgs, "-v", fmt.Sprintf("%s:%s", hostDir, sqliteDir))
+		mount := fmt.Sprintf("%s:%s", hostDir, sqliteDir)
+		if spec.SQLiteReadOnly {
+			mount += ":ro"
+		}
+		runArgs = append(runArgs, "-v", mount)
 		runArgs = append(runArgs, "-e", "SMALLCLOUD_SQLITE_PATH="+sqlitePath)
 	}
 
