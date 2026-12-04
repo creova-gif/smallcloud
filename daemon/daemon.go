@@ -85,6 +85,7 @@ type DaemonState struct {
 	AuditEvents   []AuditEvent                 `json:"audit_events,omitempty"`
 	WorkerNodes   []WorkerNode                 `json:"worker_nodes,omitempty"`
 	Bindings      map[string]RepoBinding       `json:"bindings,omitempty"`
+	Installations map[string]AppInstallation   `json:"installations,omitempty"`
 	Tokens        map[string]TokenRecord       `json:"tokens,omitempty"`
 	CloudLink     *CloudLink                   `json:"cloud_link,omitempty"`
 	Alerts        map[string]*AlertRule        `json:"alerts,omitempty"`
@@ -107,52 +108,57 @@ type DeploymentResult struct {
 }
 
 type Daemon struct {
-	mu            sync.Mutex
-	metaMu        sync.RWMutex
-	tenantLocks   sync.Map
-	previewLocks  sync.Map
-	portMu        sync.Mutex
-	reservedPorts map[int]bool
-	budget        *BudgetTracker
-	cgroups       *CgroupManager
-	storage       *StorageManager
-	router        *CaddyRouter
-	runtime       ContainerRuntime
-	stateKey      []byte
-	notifier      *WebhookNotifier
-	audit         *AuditLog
-	pool          *WorkerPool
-	seq           int
-	appMeta       map[string]AppMeta
-	snapshots     map[string]*SnapshotMetadata
-	stateDir      atomic.Pointer[string]
-	stateMtime    time.Time
-	sources       *SourceStore
-	meterCfg      atomic.Pointer[MeteringConfig]
-	meterMu       sync.Mutex
-	meterFlushMu  sync.Mutex
-	meterLedger   map[string]*meterLedger
-	lastMeterTick atomic.Int64
-	accessLogSrc  atomic.Pointer[accessLogSource]
-	fetcher       SourceFetcher
-	poster        StatusPoster
-	bindingsMu    sync.RWMutex
-	bindings      map[string]RepoBinding
-	deliveriesMu  sync.Mutex
-	deliveries    map[string]time.Time
-	gitopsSem     chan struct{}
-	litestream    atomic.Pointer[LitestreamSupervisor]
-	tokensMu      sync.RWMutex
-	tokens        map[string]TokenRecord
-	cloudMu       sync.Mutex
-	cloudLink     *CloudLink
-	alerts        *AlertEngine
-	alertChannels *alertChannelStore
-	serveCtx      context.Context
-	mcpHandler    atomic.Pointer[http.Handler]
-	tunnelRunning atomic.Bool
-	tunnelCancel  atomic.Pointer[context.CancelFunc]
-	egress        atomic.Pointer[egressConfig]
+	mu             sync.Mutex
+	metaMu         sync.RWMutex
+	tenantLocks    sync.Map
+	previewLocks   sync.Map
+	portMu         sync.Mutex
+	reservedPorts  map[int]bool
+	budget         *BudgetTracker
+	cgroups        *CgroupManager
+	storage        *StorageManager
+	router         *CaddyRouter
+	runtime        ContainerRuntime
+	stateKey       []byte
+	notifier       *WebhookNotifier
+	audit          *AuditLog
+	pool           *WorkerPool
+	seq            int
+	appMeta        map[string]AppMeta
+	snapshots      map[string]*SnapshotMetadata
+	stateDir       atomic.Pointer[string]
+	stateMtime     time.Time
+	sources        *SourceStore
+	meterCfg       atomic.Pointer[MeteringConfig]
+	meterMu        sync.Mutex
+	meterFlushMu   sync.Mutex
+	meterLedger    map[string]*meterLedger
+	lastMeterTick  atomic.Int64
+	accessLogSrc   atomic.Pointer[accessLogSource]
+	fetcher        SourceFetcher
+	poster         StatusPoster
+	bindingsMu     sync.RWMutex
+	bindings       map[string]RepoBinding
+	instMu         sync.Mutex
+	installations  map[string]AppInstallation
+	appMu          sync.Mutex
+	appMinterInit  bool
+	appMinterCache *githubAppMinter
+	deliveriesMu   sync.Mutex
+	deliveries     map[string]time.Time
+	gitopsSem      chan struct{}
+	litestream     atomic.Pointer[LitestreamSupervisor]
+	tokensMu       sync.RWMutex
+	tokens         map[string]TokenRecord
+	cloudMu        sync.Mutex
+	cloudLink      *CloudLink
+	alerts         *AlertEngine
+	alertChannels  *alertChannelStore
+	serveCtx       context.Context
+	mcpHandler     atomic.Pointer[http.Handler]
+	tunnelRunning  atomic.Bool
+	tunnelCancel   atomic.Pointer[context.CancelFunc]
+	egress         atomic.Pointer[egressConfig]
 }
 
 // egressConfig is the daemon-level EdgeGate wiring (SMALLCLOUD_EGRESS=
@@ -2161,6 +2167,12 @@ func (d *Daemon) LoadState(path string) error {
 		d.bindings[k] = v
 	}
 	d.bindingsMu.Unlock()
+	d.instMu.Lock()
+	d.installations = make(map[string]AppInstallation, len(st.Installations))
+	for k, v := range st.Installations {
+		d.installations[k] = v
+	}
+	d.instMu.Unlock()
 	d.snapshots = make(map[string]*SnapshotMetadata, len(st.Snapshots))
 	for k, v := range st.Snapshots {
 		if v == nil {
@@ -2217,6 +2229,12 @@ func (d *Daemon) SaveState(path string) error {
 		bindingsCopy[k] = v
 	}
 	d.bindingsMu.RUnlock()
+	d.instMu.Lock()
+	instCopy := make(map[string]AppInstallation, len(d.installations))
+	for k, v := range d.installations {
+		instCopy[k] = v
+	}
+	d.instMu.Unlock()
 	d.tokensMu.RLock()
 	tokensCopy := make(map[string]TokenRecord, len(d.tokens))
 	for k, v := range d.tokens {
@@ -2302,6 +2320,7 @@ func (d *Daemon) SaveState(path string) error {
 		AuditEvents:   d.audit.Snapshot(),
 		WorkerNodes:   d.WorkerPool().ListNodes(),
 		Bindings:      bindingsCopy,
+		Installations: instCopy,
 		Tokens:        tokensCopy,
 		CloudLink:     d.cloudLinkSnapshot(),
 		Alerts:        d.alerts.Snapshot(),
