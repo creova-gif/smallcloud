@@ -23,6 +23,7 @@ import (
 
 	"github.com/creova-gif/smallcloud/pkg/config"
 
+	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 )
 
@@ -186,6 +187,8 @@ func NewStore(path string) *Store {
 //	(unset)|json          → JSON file at statePath (default ~/.smallcloud-cp/state.json)
 //	sqlite                → SQLite at statePath with .json → .db suffix
 //	sqlite:<path>         → SQLite at <path> ('sqlite::memory:' for ephemeral)
+//	postgres://…          → Postgres DSN URL (pgx); same snapshot semantics,
+//	                        e.g. postgres://user:PASS@host:5432/db?sslmode=require
 //
 // Anything else is an error — a typo must not silently downgrade durability.
 func NewStoreFromEnv(statePath string) (*Store, error) {
@@ -197,11 +200,22 @@ func NewStoreFromEnv(statePath string) (*Store, error) {
 		}
 		return s, nil
 	}
+	if strings.HasPrefix(spec, "postgres://") || strings.HasPrefix(spec, "postgresql://") {
+		b, err := openPostgresBackend(spec)
+		if err != nil {
+			return nil, err
+		}
+		s := newStoreWithBackend(b)
+		if err := s.LoadErr(); err != nil {
+			return nil, err
+		}
+		return s, nil
+	}
 	if spec == "sqlite" {
 		spec = "sqlite:" + strings.TrimSuffix(statePath, ".json") + ".db"
 	}
 	if !strings.HasPrefix(spec, "sqlite:") {
-		return nil, fmt.Errorf("SMALLCLOUD_CP_STORE: unknown backend %q (want json|sqlite[:path])", spec)
+		return nil, fmt.Errorf("SMALLCLOUD_CP_STORE: unknown backend %q (want json|sqlite[:path]|postgres://dsn)", spec)
 	}
 	dbPath := strings.TrimPrefix(spec, "sqlite:")
 	if dbPath == "" {
@@ -441,8 +455,10 @@ func openSQLiteBackend(path string) (*sqliteBackend, error) {
 	return &sqliteBackend{db: db, path: path}, nil
 }
 
-// sqliteKeys maps each persisted field to its row key, in write order.
-var sqliteKeys = []struct {
+// snapshotKeys maps each persisted field to its row key, in write order.
+// Shared by the SQLite and Postgres backends — both store every collection
+// as a JSON blob under a stable key in a single cp_state table.
+var snapshotKeys = []struct {
 	key string
 	get func(*persisted) any
 	set func(*persisted, []byte) error
@@ -473,7 +489,7 @@ func (b *sqliteBackend) Load() (*persisted, error) {
 		if err := rows.Scan(&key, &val); err != nil {
 			return nil, err
 		}
-		for _, col := range sqliteKeys {
+		for _, col := range snapshotKeys {
 			if col.key != key {
 				continue
 			}
@@ -492,7 +508,7 @@ func (b *sqliteBackend) Save(p *persisted) error {
 	if err != nil {
 		return err
 	}
-	for _, col := range sqliteKeys {
+	for _, col := range snapshotKeys {
 		raw, err := json.Marshal(col.get(p))
 		if err != nil {
 			tx.Rollback()
@@ -522,6 +538,83 @@ func (s *Store) Close() {
 func (b *sqliteBackend) Close() error { return b.db.Close() }
 
 func (b jsonFileBackend) Close() error { return nil }
+
+// postgresBackend is the multi-writer store: same cp_state(key, value)
+// snapshot table as SQLite, on Postgres via pgx. Writes stay serialized
+// by Store.mu — Postgres buys shared-state durability and horizontal
+// CP replicas later, not intra-process concurrency today.
+type postgresBackend struct {
+	db *sql.DB
+}
+
+func openPostgresBackend(dsn string) (*postgresBackend, error) {
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open postgres: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("connect postgres: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS cp_state (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL
+	)`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("init postgres cp_state: %w", err)
+	}
+	return &postgresBackend{db: db}, nil
+}
+
+func (b *postgresBackend) Load() (*persisted, error) {
+	rows, err := b.db.Query(`SELECT key, value FROM cp_state`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	p := &persisted{}
+	for rows.Next() {
+		var key, val string
+		if err := rows.Scan(&key, &val); err != nil {
+			return nil, err
+		}
+		for _, col := range snapshotKeys {
+			if col.key != key {
+				continue
+			}
+			if err := col.set(p, []byte(val)); err != nil {
+				return nil, fmt.Errorf("decode %s: %w", key, err)
+			}
+		}
+	}
+	return p, rows.Err()
+}
+
+// Save upserts every collection in one transaction — same atomicity
+// contract as the SQLite backend.
+func (b *postgresBackend) Save(p *persisted) error {
+	tx, err := b.db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, col := range snapshotKeys {
+		raw, err := json.Marshal(col.get(p))
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO cp_state (key, value) VALUES ($1, $2)
+			ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value`, col.key, string(raw)); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (b *postgresBackend) Close() error { return b.db.Close() }
 
 func (s *Store) CreateAccount(email string) (Account, string) {
 	s.mu.Lock()

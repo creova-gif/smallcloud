@@ -5,7 +5,7 @@
 //
 //	SMALLCLOUD_CP_ADDR        listen address (default 127.0.0.1:9100)
 //	SMALLCLOUD_CP_STATE       state file path (default ~/.smallcloud-cp/state.json)
-//	SMALLCLOUD_CP_STORE       state backend: json (default) | sqlite[:path]
+//	SMALLCLOUD_CP_STORE       state backend: json (default) | sqlite[:path] | postgres://dsn
 //	SMALLCLOUD_STRIPE_WEBHOOK_SECRET  whsec_ for /v1/webhooks/stripe
 //	STRIPE_SECRET_KEY / STRIPE_PRICE_ID   subscription checkout (POST /v1/billing/checkout)
 //	SMALLCLOUD_CP_PUBLIC_URL  base URL for checkout redirects (default http://addr)

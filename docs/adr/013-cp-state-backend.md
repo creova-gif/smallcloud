@@ -51,3 +51,14 @@ stderr instead of dropping them silently.
   backend or external locking — documented, not solved here.
 - `modernc.org/sqlite` is pure Go (no cgo), ~1 dep tree addition; the
   binary grows but stays static.
+
+## Update (2026-12-04)
+
+`postgresBackend` has since landed on the same seam:
+`SMALLCLOUD_CP_STORE=postgres://dsn` (pgx via `database/sql`) stores the
+identical `persisted` snapshot as JSON blobs in `cp_state(key, value)`
+with the same per-save transaction. The "Postgres now" alternative below
+was revisited once a real Postgres target existed to verify against
+(env-gated round-trip test: `SMALLCLOUD_CP_TEST_PG_DSN`). Writes remain
+serialized by `Store.mu` — Postgres buys shared-state durability and
+future CP replicas, not intra-process concurrency.
