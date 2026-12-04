@@ -118,13 +118,15 @@ td{padding:9px 10px;border-bottom:1px solid var(--cloud)}
 .tokenbox{background:var(--forest);color:var(--mint);border-radius:10px;padding:12px 14px;font-family:"JetBrains Mono",monospace;font-size:11.5px;word-break:break-all;margin-top:10px}
 /* ---------- onboarding / settings / modal ---------- */
 .hero{background:#fff;border:1px solid var(--mist);border-radius:14px;padding:34px 36px;margin-bottom:16px}
-.hero .mark{width:44px;height:44px;border-radius:12px;background:var(--mint-deep);display:grid;place-items:center;font-size:20px;color:#fff;margin-bottom:14px}
-.steps3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:18px}
-.stepcard{border:1px solid var(--mist);border-radius:12px;padding:16px;background:var(--cloud)}
-.stepcard .n{width:22px;height:22px;border-radius:50%;background:var(--evergreen);color:#fff;font-size:11px;font-weight:700;display:grid;place-items:center;margin-bottom:10px}
-.stepcard h4{font-family:"Space Grotesk",sans-serif;font-size:14px;margin-bottom:4px}
-.stepcard p{font-size:12px;color:var(--ink-secondary);line-height:1.5;margin-bottom:10px}
-.stepcard code{display:block;background:var(--forest);color:var(--mint);border-radius:8px;padding:8px 10px;font-family:"JetBrains Mono",monospace;font-size:11px}
+.hero .mark{width:56px;height:56px;border-radius:14px;background:var(--forest);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;margin-bottom:14px}
+.hero .mark::before{content:"";width:26px;height:4px;border-radius:2px;background:var(--mint)}
+.hero .mark::after{content:"";width:18px;height:16px;border:3px solid var(--mint);border-radius:4px}
+.steps3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:18px}
+.stepcard{border:1px solid var(--mist);border-radius:14px;padding:20px;background:#fff;display:flex;flex-direction:column;gap:8px}
+.stepcard .n{width:20px;height:20px;border-radius:10px;background:var(--evergreen);color:#fff;font-family:"JetBrains Mono",monospace;font-size:10px;font-weight:700;display:grid;place-items:center;margin-bottom:2px}
+.stepcard h4{font-family:"Space Grotesk",sans-serif;font-size:14px;font-weight:600}
+.stepcard p{font-size:12px;color:var(--ink-secondary);line-height:1.5}
+.stepcard code{display:block;background:var(--forest);color:var(--mint);border-radius:8px;padding:10px 12px;font-family:"JetBrains Mono",monospace;font-size:11px;margin-top:auto}
 .checklist{display:flex;gap:18px;flex-wrap:wrap;align-items:center;background:#fff;border:1px solid var(--mist);border-radius:12px;padding:14px 18px;margin-bottom:14px;font-size:12.5px}
 .checklist .ck{display:flex;align-items:center;gap:6px}
 .checklist .ck.done{color:var(--mint-deep)}
@@ -143,7 +145,65 @@ td{padding:9px 10px;border-bottom:1px solid var(--cloud)}
 #modal .dlg input{width:100%;padding:9px 12px;border:1px solid var(--mist);border-radius:8px;font-family:"JetBrains Mono",monospace;font-size:13px;margin:6px 0 14px}
 .approw{cursor:pointer}.approw:hover{border-color:var(--sage)}
 input[type=range]{width:130px;accent-color:var(--mint-deep)}
-@media (max-width:1100px){#ov-lower,#obs-lower{grid-template-columns:1fr!important}.detail-grid{grid-template-columns:1fr}main{padding:20px 22px}}
+/* ---------- observability — dark ops surface (Paper 14) ---------- */
+.obs-ops{background:var(--forest);color:#E9F3E4;border-radius:16px;padding:28px 30px;margin-bottom:18px}
+.obs-ops .oh{display:flex;align-items:baseline;gap:16px;margin-bottom:20px;flex-wrap:wrap}
+.obs-ops h1{font-family:"Space Grotesk",sans-serif;font-size:26px;font-weight:600;letter-spacing:-.02em;color:#E9F3E4}
+.obs-ops .osub{font-family:"JetBrains Mono",monospace;font-size:11px;letter-spacing:.06em;color:var(--sage)}
+.obs-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px;margin-bottom:16px}
+.obs-tile{background:var(--pine);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:8px}
+.obs-tile .tl{display:flex;justify-content:space-between;font-family:"JetBrains Mono",monospace;font-size:10px;color:var(--sage)}
+.obs-tile .tv{font-family:"Space Grotesk",sans-serif;font-size:26px;font-weight:600;color:#E9F3E4;line-height:32px}
+.obs-tile .ts{font-family:"Inter",sans-serif;font-size:11px;color:var(--sage);line-height:150%}
+.obs-tile .td{color:var(--mint);font-family:"JetBrains Mono",monospace;font-size:10px}
+.obs-tile .td.warn{color:var(--amber)} .obs-tile .td.bad{color:#FF6B6B}
+.spark{display:flex;align-items:end;gap:3px;height:34px;flex-shrink:0}
+.spark i{flex-basis:8%;max-width:14px;border-radius:2px;background:var(--mint-deep);min-height:2px}
+.spark i.hi{background:var(--mint)}
+.obs-lower{display:grid;grid-template-columns:2fr 1fr;gap:16px;align-items:start}
+.obs-panel{background:var(--pine);border-radius:12px;padding:16px;margin-bottom:16px}
+.obs-panel .pl{font-family:"JetBrains Mono",monospace;font-size:10px;letter-spacing:.09em;color:var(--sage);margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.obs-panel select{background:transparent;color:#C9D8C4;border:1px solid rgba(255,255,255,.2);border-radius:6px;font:11px "JetBrains Mono",monospace;padding:3px 6px}
+.obs-log{font-family:"JetBrains Mono",monospace;font-size:11px;color:#C9D8C4;line-height:175%;white-space:pre-wrap;max-height:260px;overflow:auto}
+.obs-timeline{font-family:"JetBrains Mono",monospace;font-size:11px;color:#C9D8C4;line-height:185%;white-space:pre-wrap}
+.obs-timeline .d{color:#5A6B60}
+.uptime{display:flex;gap:2px;margin-top:12px}
+.uptime i{flex:1;height:18px;border-radius:2px;background:#223028}
+.uptime i.ok{background:var(--mint-deep)} .uptime i.deg{background:var(--amber)}
+.uplabels{display:flex;justify-content:space-between;font-family:"JetBrains Mono",monospace;font-size:9px;color:var(--sage);margin-top:4px}
+.obs-card{background:#2A4538;border-left:3px solid var(--amber);border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:6px;margin-bottom:10px}
+.obs-card.crit{border-left-color:#FF6B6B} .obs-card.info{border-left-color:var(--azure)}
+.obs-card h4{font-size:13px;font-weight:600;color:#E9F3E4;font-family:"Inter",sans-serif}
+.obs-card p{font-size:11px;color:#C9D8C4;line-height:150%;font-family:"Inter",sans-serif}
+.obs-card .acts{display:flex;gap:8px;margin-top:4px;flex-wrap:wrap}
+.obs-card .acts a{background:var(--mint);color:var(--forest);border-radius:6px;padding:6px 12px;font-size:11px;font-weight:600;text-decoration:none;font-family:"Inter",sans-serif}
+.obs-card .acts button{background:transparent;color:#C9D8C4;border:1px solid #4A6B58;border-radius:6px;padding:6px 12px;font-size:11px;cursor:pointer;font-family:"Inter",sans-serif}
+.obs-quiet{color:var(--sage);font-size:12px;padding:14px 4px;font-family:"Inter",sans-serif}
+/* ---------- alerts & SLOs — light surface (Paper 14b) ---------- */
+.obs-light{margin-top:26px}
+.obs-light h2{font-family:"Space Grotesk",sans-serif;font-size:19px;font-weight:600;margin-bottom:4px}
+.obs-light .osub2{color:var(--ink-secondary);font-size:12px;margin-bottom:18px;max-width:640px;line-height:1.5}
+.obs-rgrid{display:grid;grid-template-columns:minmax(0,640px) 1fr;gap:24px;align-items:start}
+.ruletbl{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--mist);border-radius:10px;overflow:hidden}
+.ruletbl th{font-family:"JetBrains Mono",monospace;font-size:10px;letter-spacing:.09em;color:var(--ink-secondary);text-align:left;padding:10px 14px;border-bottom:1px solid var(--mist);font-weight:500}
+.ruletbl td{padding:12px 14px;border-bottom:1px solid var(--cloud);font-size:13px;vertical-align:middle}
+.ruletbl tr:last-child td{border-bottom:0}
+.ruletbl tr.firingrow{background:#C985380F}
+.ruletbl .r-name{font-weight:500;color:var(--ink)}
+.ruletbl .r-cond{font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--ink-secondary)}
+.ruletbl .r-state{font-family:"JetBrains Mono",monospace;font-size:11px;text-align:right}
+.ruletbl .r-state.armed{color:var(--mint-deep)} .ruletbl .r-state.firing{color:var(--amber-deep)} .ruletbl .r-state.off{color:var(--sage)}
+.slo-card{background:#fff;border:1px solid var(--warning,#FFB454);border-radius:10px;padding:20px;margin-bottom:16px}
+.slo-card.plain{border-color:var(--mist)}
+.slo-card .sl{font-family:"JetBrains Mono",monospace;font-size:10px;letter-spacing:.09em;color:var(--ink-secondary);margin-bottom:12px}
+.slo-stats{display:flex;gap:24px;flex-wrap:wrap}
+.slo-stats .sv{font-family:"Space Grotesk",sans-serif;font-size:26px;font-weight:600;line-height:32px}
+.slo-stats .sv.ok{color:var(--mint-deep)}
+.slo-stats .sl2{font-family:"JetBrains Mono",monospace;font-size:10px;color:var(--ink-secondary);margin-top:2px}
+.slo-card p{font-size:12px;color:var(--ink-secondary);line-height:150%;margin-top:12px}
+.chan-card{background:#fff;border:1px solid var(--mist);border-radius:10px;padding:16px 20px}
+.chan-card .sl{font-family:"JetBrains Mono",monospace;font-size:10px;letter-spacing:.09em;color:var(--ink-secondary);margin-bottom:8px}
+@media (max-width:1100px){#ov-lower,.obs-lower,.obs-rgrid{grid-template-columns:1fr!important}}
 @media (max-width:860px){aside{width:64px;padding:14px 6px}nav a,.brand,.foot{font-size:0;padding:10px}.brand .mark{font-size:12px}.approw{grid-template-columns:1fr}.search{display:none}.detail-grid{grid-template-columns:1fr}}
 @media (max-width:640px){
   aside{width:56px;padding:12px 4px}
@@ -238,16 +298,35 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
   </div>
 
   <div class="page" id="p-obs">
-    <h1 class="title">Observability</h1><div class="sub">Node metrics, per-app budgets, alerts and log stream.</div>
-    <div class="cards" id="obs-stats" style="margin-bottom:14px"></div>
-    <div id="obs-apps"></div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px" id="obs-lower">
-      <div class="panel-dark"><div class="lab" style="display:flex;justify-content:space-between;align-items:center">Log stream
-        <select id="obs-app-sel" onchange="loadObsLogs()" style="background:transparent;color:var(--text-on-dark);border:1px solid rgba(255,255,255,.2);border-radius:6px;font:11px 'JetBrains Mono',monospace;padding:3px 6px"></select></div>
-        <pre id="obs-logs" class="mono" style="color:var(--text-on-dark);font-size:11px;max-height:280px;overflow:auto;white-space:pre-wrap;margin:8px 0 0"></pre></div>
-      <div class="card"><div class="lab" style="display:flex;justify-content:space-between;align-items:center">Alert rules
-        <button class="btn" style="padding:2px 10px;font-size:11px" onclick="document.getElementById('alert-form').classList.toggle('hidden')">+ rule</button></div>
-        <div id="alert-form" class="hidden" style="margin:8px 0">
+    <div class="obs-ops">
+      <div class="oh"><h1>Observability</h1>
+        <span class="osub">NODE METRICS · PER-APP BUDGET · ALERTS · LIVE LOGS</span></div>
+      <div class="obs-metrics" id="obs-stats"></div>
+      <div class="obs-lower">
+        <div>
+          <div class="obs-panel"><div class="pl">LOG STREAM
+            <select id="obs-app-sel" onchange="loadObsLogs()"><option value="">select app…</option></select></div>
+            <pre id="obs-logs" class="obs-log"></pre></div>
+          <div class="obs-panel"><div class="pl">DEPLOY TIMELINE</div>
+            <div class="obs-timeline" id="obs-timeline"></div></div>
+          <div class="obs-panel"><div class="pl">UPTIME — AUDIT-DERIVED · LAST 14 DAYS</div>
+            <div class="uptime" id="obs-uptime"></div>
+            <div class="uplabels"><span id="obs-up-from"></span><span id="obs-up-note"></span></div></div>
+        </div>
+        <div>
+          <div class="obs-panel"><div class="pl">ALERTS</div>
+            <div id="obs-alertcards"></div>
+            <div class="obs-quiet" style="padding:4px">Every alert states what fired, where, severity and the action that resolves it — no "something is wrong" pages.</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="obs-light">
+      <h2>Alert rules &amp; SLOs</h2>
+      <div class="osub2">Rules evaluate against live daemon budget state on each tick — no third-party APM. Firing transitions audit as alert_fired / alert_resolved and POST a signed webhook to the org's channel.</div>
+      <div style="margin-bottom:14px">
+        <button class="btn ghost sm" onclick="document.getElementById('alert-form').classList.toggle('hidden')">+ rule</button>
+        <div id="alert-form" class="hidden card" style="margin-top:10px;padding:14px">
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
             <select id="af-org"></select>
             <input id="af-app" placeholder="app (blank = all apps)" class="mono">
@@ -256,11 +335,18 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
             <input id="af-threshold" type="number" step="any" placeholder="threshold" class="mono">
             <select id="af-severity"><option>warning</option><option>info</option><option>critical</option></select>
           </div>
-          <button class="btn primary" style="margin-top:6px;width:100%" onclick="saveAlert()">Save rule</button>
+          <button class="btn" style="margin-top:8px" onclick="saveAlert()">Save rule</button>
         </div>
-        <div class="events" id="obs-alerts"></div>
-        <div id="obs-channels" style="margin-top:10px"></div>
-        <div class="note" style="margin-top:8px">Firing transitions audit as <span class="mono">alert_fired</span>/<span class="mono">alert_resolved</span>, appear above, and POST a signed webhook to the org's channel.</div></div>
+      </div>
+      <div class="obs-rgrid">
+        <div id="obs-ruletbl"></div>
+        <div>
+          <div id="obs-firing"></div>
+          <div class="slo-card plain" id="obs-slo"></div>
+          <div class="chan-card" id="obs-channels"></div>
+        </div>
+      </div>
+      <div id="obs-apps" style="margin-top:18px"></div>
     </div>
   </div>
 
@@ -483,10 +569,22 @@ async function render(){
   }catch(e){ console.error(e); }
 }
 // ---------- observability render helpers ----------
+// ---------- observability render (Paper 14 ops surface + 14b rules/SLO) ----------
+let OBS_HIST=[];
+function sparkline(vals){
+  if(!vals||vals.length<2)return '';
+  const mx=Math.max.apply(null,vals.concat([1e-9]));
+  return '<div class="spark">'+vals.map(v=>`<i${v===mx?' class="hi"':''} style="height:${Math.max(4,Math.round(100*v/mx))}%"></i>`).join('')+'</div>';
+}
+function obsTile(label,deltaCls,value,sub,spark,delta){
+  return `<div class="obs-tile"><div class="tl"><span>${label}</span><span class="${deltaCls||''}">${delta||''}</span></div>
+    <div class="tv">${value}</div><div class="ts">${sub}</div>${spark||''}</div>`;
+}
 function renderObs(){
   // node counters are daemon-global so any org's exposition carries
   // them; per-app series merge across orgs.
   const pm=parseMetrics(ORGS.map(o=>MTR[o.name]).find(t=>t)||'');
+  const spend=Object.values(METERS).flat().reduce((a,m)=>a+(m.delta_usd||0),0);
   const errRate=pm.req>0?((pm.err||0)/pm.req*100):0;
   let halts=0, perApp=[];
   for(const o of ORGS) for(const line of (MTR[o.name]||'').split('\n')){
@@ -499,37 +597,155 @@ function renderObs(){
       let e=perApp.find(x=>x.org===m[1]&&x.app===m[2]); if(!e){e={org:m[1],app:m[2],spend:0,limit:0,halted:false};perApp.push(e)} e.limit=+m[3];
     }
   }
+  // Session samples give honest observed-rate sparklines (console polls
+  // every 15s); spend gets a real daily series from metering timestamps.
+  OBS_HIST.push({t:Date.now(),req:pm.req,err:pm.err});
+  if(OBS_HIST.length>60)OBS_HIST=OBS_HIST.slice(-60);
+  const h=OBS_HIST, n=h.length;
+  const dReqs=[],dErrs=[];
+  for(let i=1;i<n;i++){ dReqs.push((h[i].req||0)-(h[i-1].req||0)); dErrs.push((h[i].err||0)-(h[i-1].err||0)); }
+  const days={};
+  for(const o of ORGS) for(const m of (METERS[o.name]||[])){
+    const d=(m.at||'').slice(0,10); if(!d)continue;
+    days[d]=(days[d]||0)+(m.delta_usd||0);
+  }
+  const dayKeys=Object.keys(days).sort().slice(-14);
+  const spendSpark=sparkline(dayKeys.map(k=>days[k]));
+  const today=new Date().toISOString().slice(0,10);
+  const spendToday=days[today]||0;
   document.getElementById('obs-stats').innerHTML =
-    `<div class="card"><div class="lab">Requests</div><div class="stat">${pm.req!=null?pm.req.toLocaleString():'—'}</div><div class="statline">node lifetime, all apps</div></div>`+
-    `<div class="card"><div class="lab">Error rate</div><div class="stat">${pm.req!=null?errRate.toFixed(2)+'%':'—'}</div><div class="statline">${pm.err!=null?pm.err.toLocaleString()+' errors':'no data'}</div></div>`+
-    `<div class="card"><div class="lab">Budget halts</div><div class="stat">${halts}</div><div class="statline">${pm.budgetExceeded!=null?pm.budgetExceeded+' cap events':'circuit breaker'}</div></div>`+
-    `<div class="card"><div class="lab">Daemon uptime</div><div class="stat">${pm.up!=null?(pm.up/3600).toFixed(1)+'h':'—'}</div><div class="statline">${DS.length} node${DS.length==1?'':'s'} linked</div></div>`;
+    obsTile('REQUESTS /S OBSERVED', dReqs.length&&dReqs[n-2]>0?'td':'',
+      n>1?((dReqs[n-2]||0)/15).toFixed(1):'—',
+      pm.req!=null?pm.req.toLocaleString()+' lifetime · '+DS.length+' node'+(DS.length==1?'':'s'):'no data',
+      sparkline(dReqs), dReqs.length?'+last poll':'')+
+    obsTile('ERROR RATE', errRate>1?'td warn':errRate>0.1?'td':'',
+      pm.req!=null?errRate.toFixed(2)+'%':'—',
+      pm.err!=null?pm.err.toLocaleString()+' errors lifetime':'no data',
+      sparkline(dErrs), errRate>1?'▲ elevated':'')+
+    obsTile('BUDGET HALTS','', String(halts),
+      (pm.budgetExceeded!=null?pm.budgetExceeded+' cap events node-wide':'circuit breaker')+' · halted apps',
+      '', '')+
+    obsTile('SPEND — METERED','td', usd(spend),
+      'today '+usd(spendToday)+' · all orgs this period',
+      spendSpark, '');
+  // deploy timeline — real audit events, newest first
+  const DEPLOY_RE=/deploy|gitops|canary|rollback|preview/i;
+  const tl=EVENTS.filter(e=>DEPLOY_RE.test(e.type||'')).slice(0,8);
+  document.getElementById('obs-timeline').innerHTML = tl.length ? tl.map(e=>{
+    const t=(e.timestamp||'').slice(5,16).replace('T',' ');
+    const ty=e.type||'event';
+    const glyph=/fail|halt/i.test(ty)?'<span style="color:#FF6B6B">✗</span>':/success|succeeded|promoted/i.test(ty)?'<span style="color:#B7F3AC">✓</span>':'<span style="color:#8AD8F0">·</span>';
+    const rel=e.release_id||e.app_name||'';
+    return `<span class="d">${esc(t)}</span>  ${esc(ty)}${rel?'  '+esc(rel):''}  ${glyph}${e.detail?'  '+esc(String(e.detail).slice(0,60)):''}<br>`;
+  }).join('') : '<span style="color:#5A6B60">No deploy events in the audit window.</span>';
+  // uptime strip — days flagged by alert_fired/budget_halted transitions;
+  // days with events but no bad transition count healthy, days before the
+  // oldest event stay empty (audit log is capped, so the window is honest).
+  const BAD=new Set(['alert_fired','budget_halted']);
+  const evDays={}; let oldest=null;
+  for(const e of EVENTS){
+    const d=(e.timestamp||'').slice(0,10); if(!d)continue;
+    if(!oldest||d<oldest)oldest=d;
+    if(!evDays[d])evDays[d]={bad:false,any:false};
+    evDays[d].any=true;
+    if(BAD.has(e.type))evDays[d].bad=true;
+  }
+  const up=document.getElementById('obs-uptime');
+  if(oldest){
+    const start=new Date(Date.now()-13*864e5).toISOString().slice(0,10);
+    const from=oldest>start?oldest:start;
+    const cells=[];
+    for(let i=0;i<14;i++){
+      const d=new Date(Date.now()-(13-i)*864e5).toISOString().slice(0,10);
+      if(d<from){cells.push('<i></i>');continue}
+      const info=evDays[d];
+      cells.push(`<i class="${info&&info.bad?'deg':'ok'}" title="${d}${info&&info.bad?' — alert/halt transitions':''}"></i>`);
+    }
+    up.innerHTML=cells.join('');
+    document.getElementById('obs-up-from').textContent=from+' → today';
+    document.getElementById('obs-up-note').textContent='mint=clean · amber=alert fired · derived from audit feed';
+  }else{
+    up.innerHTML='<div class="obs-quiet">Not enough audit history to derive a window yet.</div>';
+    document.getElementById('obs-up-from').textContent='';
+    document.getElementById('obs-up-note').textContent='';
+  }
+  // alert cards — firing rules first, then recent transitions
+  const rules=ORGS.flatMap(o=>(ALR[o.name]||[]).map(r=>({...r,org:o.name})));
+  const firing=rules.filter(r=>r.firing);
+  const sevCls={critical:'crit',warning:'',info:'info'};
+  let cards='';
+  for(const r of firing.slice(0,4)){
+    const sev=r.severity||'warning';
+    const since=r.firing_since?('firing since '+String(r.firing_since).slice(0,16).replace('T',' ')):'firing';
+    cards+=`<div class="obs-card ${sevCls[sev]||''}">
+      <h4>${esc(r.metric)} ${esc(r.op)} ${esc(String(r.threshold))}${r.app_name?' — '+esc(r.app_name):' — all apps'}</h4>
+      <p>${esc(r.org)} · ${since} · current value ${esc(String(r.value))}. ${sev==='critical'?'Critical severity — check the app or raise the cap.':'Warning severity — review before it escalates.'}</p>
+      <div class="acts">${r.app_name?`<a href="#" onclick="openApp('${esc(r.org)}','${esc(r.app_name)}');return false">Open app</a>`:''}
+        <button onclick="delAlert('${esc(r.id)}','${esc(r.org)}')">Remove rule</button></div></div>`;
+  }
+  const recent=EVENTS.filter(e=>e.type==='alert_fired'||e.type==='alert_resolved').slice(0,3);
+  for(const e of recent){
+    const fired=e.type==='alert_fired';
+    cards+=`<div class="obs-card ${fired?'':'info'}" style="opacity:.85">
+      <h4>${fired?'Alert fired':'Alert resolved'}${e.app_name?' — '+esc(e.app_name):''}</h4>
+      <p>${esc((e.timestamp||'').slice(0,16).replace('T',' '))} · ${esc(e.detail||e.type)}</p></div>`;
+  }
+  document.getElementById('obs-alertcards').innerHTML = cards || '<div class="obs-quiet">All quiet — no firing rules or recent transitions.</div>';
+  // rules table (14b): RULE / CONDITION / CHANNEL / STATE
+  const rows=rules.map(r=>{
+    const chan=CHANS[r.org];
+    const state=r.firing?`<span class="r-state firing">▲ FIRING${r.firing_since?' '+esc(String(r.firing_since).slice(11,16)):''}</span>`
+      :r.enabled?'<span class="r-state armed">● ARMED</span>':'<span class="r-state off">○ OFF</span>';
+    return `<tr class="${r.firing?'firingrow':''}">
+      <td class="r-name">${esc(r.app_name||'*')}<div class="mono-s" style="font-size:10px;color:var(--sage)">${esc(r.org)} · ${esc(r.severity||'info')}</div></td>
+      <td class="r-cond">${esc(r.metric)} ${esc(r.op)} ${esc(String(r.threshold))}${r.value!=null?`<div style="color:var(--sage);font-size:10px">now ${esc(String(r.value))}</div>`:''}</td>
+      <td class="r-cond">${chan?'webhook':'—'}</td>
+      <td>${state} <button class="del" title="delete rule" onclick="delAlert('${esc(r.id)}','${esc(r.org)}')">×</button></td></tr>`;
+  }).join('');
+  document.getElementById('obs-ruletbl').innerHTML = rules.length
+    ? `<table class="ruletbl"><tr><th style="width:200px">RULE</th><th style="width:170px">CONDITION</th><th style="width:110px">CHANNEL</th><th style="text-align:right">STATE</th></tr>${rows}</table>`
+    : '<div class="empty">No alert rules — add one above to get notified on budget, halt or health transitions.</div>';
+  // firing detail card — first firing rule gets the action surface
+  const fr=firing[0];
+  document.getElementById('obs-firing').innerHTML = fr ? `
+    <div class="slo-card" style="border-color:var(--amber-deep)">
+      <div class="sl" style="color:var(--amber-deep)">▲ FIRING · ${esc(fr.metric.toUpperCase())} ${esc(fr.op)} ${esc(String(fr.threshold))}</div>
+      <div style="font-size:13px;line-height:1.5;color:var(--ink)">${esc(fr.app_name||'All apps in '+fr.org)} is at <b class="mono">${esc(String(fr.value))}</b> — threshold ${esc(String(fr.threshold))} (${esc(fr.op)}). Traffic keeps running unless the app's own cap halts it.</div>
+      <div style="display:flex;gap:10px;margin-top:12px">
+        ${fr.app_name?`<button class="btn sm" onclick="openApp('${esc(fr.org)}','${esc(fr.app_name)}')">Open app →</button>`:''}
+        <button class="btn ghost sm" onclick="delAlert('${esc(fr.id)}','${esc(fr.org)}')">Remove rule</button></div>
+    </div>` : '';
+  // SLO card — honest self-reported numbers from daemon counters
+  const avail=pm.req>0?(100*(pm.req-(pm.err||0))/pm.req):null;
+  const errFrac=avail!=null?(100-avail)/100:0;
+  const budgetLeft=errFrac<0.001?100:Math.max(0,(0.001-errFrac)/0.001*100);
+  document.getElementById('obs-slo').innerHTML = `
+    <div class="sl">SLO · NODE · SINCE DAEMON BOOT</div>
+    <div class="slo-stats">
+      <div><div class="sv ${avail!=null&&avail>=99.9?'ok':''}">${avail!=null?avail.toFixed(2)+'%':'—'}</div><div class="sl2">availability · target 99.9%</div></div>
+      <div><div class="sv">${pm.req>0?budgetLeft.toFixed(0)+'%':'—'}</div><div class="sl2">error budget left</div></div>
+      <div><div class="sv">${pm.req!=null?pm.req.toLocaleString():'—'}</div><div class="sl2">requests counted</div></div>
+    </div>
+    <p>Computed from the daemon's own HTTP counters — self-reported, no external probe. Window resets on daemon restart; per-app 30-day SLOs need the access-log pipeline.</p>`;
+  // channels card — org webhook endpoints
+  document.getElementById('obs-channels').innerHTML =
+    `<div class="sl">CHANNELS</div>`+
+    ORGS.map(o=>{
+      const c=CHANS[o.name];
+      return `<div class="alrow" style="border-bottom:1px solid var(--cloud)"><span class="mono-s">${esc(o.name)}</span>
+       <span class="cond">${c?'<span class="mono-s" style="word-break:break-all">'+esc(c.url)+'</span>':'<span class="mono-s" style="color:var(--ink-secondary)">no webhook channel</span>'}</span>
+       <span style="display:flex;gap:6px">
+        <button class="btn ghost sm" onclick="saveChannel('${esc(o.name)}')">${c?'Update':'Set webhook'}</button>
+        ${c?`<button class="del" title="remove channel" onclick="clearChannel('${esc(o.name)}')">×</button>`:'<span></span>'}</span></div>`;
+    }).join('')+
+    `<div class="mono-s" style="margin-top:8px">Signed POST on every firing/resolved transition. Email digest is not yet available.</div>`;
+  // per-app spend-vs-cap table (kept from the previous layout)
   document.getElementById('obs-apps').innerHTML = perApp.length ?
     `<div class="card"><table><tr><th>app</th><th>spend</th><th>cap</th><th>state</th></tr>`+
     perApp.map(a=>`<tr><td class="mono"><a href="#" onclick="openApp('${esc(a.org)}','${esc(a.app)}');return false">${esc(a.app)}</a> <span class="mono-s">${esc(a.org)}</span></td>
       <td class="mono">${usd(a.spend||0)}</td><td class="mono">${a.limit?usd(a.limit):'—'}</td>
       <td>${a.halted?'<span class="pill fail">halted</span>':pill('healthy')}</td></tr>`).join('')+`</table></div>`
     : '<div class="empty">No per-app budget series yet — they appear after the first metered deploy.</div>';
-  const ALERT_TYPES={budget_halted:'fail',budget_alert:'warn',gate_reject:'warn',deploy_failed:'fail',budget_unhalted:'ok',deploy_succeeded:'ok',alert_fired:'fail',alert_resolved:'ok'};
-  const rules=ORGS.flatMap(o=>(ALR[o.name]||[]).map(r=>({...r,org:o.name})));
-  const alerts=EVENTS.filter(e=>e.type==='alert_fired'||e.type==='alert_resolved'||ALERT_TYPES[e.type]).slice(0,10);
-  document.getElementById('obs-alerts').innerHTML =
-    (rules.length ? `<div style="margin-bottom:10px">`+rules.map(r=>
-      `<div class="alrow"><span class="mono-s">${esc(r.app_name||'*')}</span>
-        <span class="cond">${esc(r.metric)} ${esc(r.op)} ${esc(String(r.threshold))}</span>
-        <span class="mono-s">${esc(r.severity||'')}</span>
-        <span>${pill(r.firing?'firing':(r.enabled?'armed':'disabled'))}</span>
-        <button class="del" title="delete rule" onclick="delAlert('${esc(r.id)}','${esc(r.org)}')">×</button></div>`).join('')+`</div>` : '')
-    + (alerts.length ? alerts.map(e=>
-    `<div class="evrow"><span class="t">${esc((e.timestamp||'').slice(11,16)||'—')}</span><span>${pill(ALERT_TYPES[e.type]==='fail'?'failed':ALERT_TYPES[e.type]==='warn'?'warning':e.type==='alert_fired'?'failed':e.type==='alert_resolved'?'healthy':'healthy')} <b>${esc(e.type)}</b>${e.app_name?' · '+esc(e.app_name):''}${e.detail?' — '+esc(e.detail):''}</span></div>`).join('')
-    : (rules.length?'':'<div class="empty">No alerts — all quiet.</div>'));
-  document.getElementById('obs-channels').innerHTML = ORGS.map(o=>{
-    const c=CHANS[o.name];
-    return `<div class="alrow"><span class="mono-s">${esc(o.name)}</span>
-     <span class="cond">${c?'<span class="mono-s">'+esc(c.url)+'</span>':'<span class="mono-s" style="color:var(--ink-secondary)">no webhook channel</span>'}</span>
-     <button class="btn ghost sm" onclick="saveChannel('${esc(o.name)}')">${c?'Update':'Set webhook'}</button>
-     ${c?`<button class="del" title="remove channel" onclick="clearChannel('${esc(o.name)}')">×</button>`:'<span></span>'}</div>`;
-  }).join('');
   const sel=document.getElementById('obs-app-sel'), cur=sel.value;
   sel.innerHTML='<option value="">select app…</option>'+APPS.map(a=>`<option value="${esc(a.org)}|${esc(a.app_name)}"${cur===a.org+'|'+a.app_name?' selected':''}>${esc(a.app_name)} (${esc(a.org)})</option>`).join('');
   if(cur) loadObsLogs();
@@ -976,7 +1192,7 @@ function onboardHTML(){
     ['Repo initialized','sc init scaffolds smallcloud.toml + source.','todo'],
     ['First deploy live','Build, health check, live traffic — canary optional.','todo']];
   steps[3][2]=APPS.length>0?'done':'todo';
-  return `<div class="hero"><div class="mark">◩</div>
+  return `<div class="hero"><div class="mark" aria-hidden="true"></div>
    <h1 class="title" style="font-size:22px">Welcome to SmallCloud</h1>
    <div class="sub" style="margin-bottom:0">Your control plane is running. Deploy your first app — three commands from a repo with a Dockerfile.</div>
    <div class="steps3">
