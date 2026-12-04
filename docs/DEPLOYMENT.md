@@ -173,7 +173,7 @@ The account/org control plane is a separate binary (`cli/cmd/smallcloud-cp`). It
 ```dotenv
 SMALLCLOUD_CP_ADDR=0.0.0.0:9100
 SMALLCLOUD_CP_STATE=/var/lib/smallcloud-cp/state.json
-SMALLCLOUD_CP_STORE=json          # or sqlite / sqlite:/var/lib/smallcloud-cp/cp.db
+SMALLCLOUD_CP_STORE=json          # or sqlite[:path] / postgres://user:PASS@host:5432/db?sslmode=require
 SMALLCLOUD_CP_PUBLIC_URL=https://cp.example.com
 SMALLCLOUD_TLS_CERT=/etc/smallcloud-cp/tls.crt
 SMALLCLOUD_TLS_KEY=/etc/smallcloud-cp/tls.key
@@ -199,7 +199,8 @@ SMALLCLOUD_HOSTED_COMPUTE=true
 `SMALLCLOUD_CP_STORE` selects the persistence backend ([ADR-013](adr/013-cp-state-backend.md)):
 
 - `json` (default): atomic tmp+rename writes to `SMALLCLOUD_CP_STATE`.
-- `sqlite`: WAL-mode SQLite at the same path with `.json`→`.db`; `sqlite:<path>` or `sqlite::memory:` override the location. Unknown values fail startup — a typo cannot silently downgrade durability.
+- `sqlite`: WAL-mode SQLite at the same path with `.json`→`.db`; `sqlite:<path>` or `sqlite::memory:` override the location.
+- `postgres://…` / `postgresql://…`: Postgres DSN URL (pgx driver). Same `cp_state` snapshot-table semantics inside one transaction per save; use `sslmode=require` (or stronger) off-box. Unknown values fail startup — a typo cannot silently downgrade durability.
 
 Accounts, orgs, daemon links, subscriptions, metering, buckets, and placements persist through either backend; tunnel long-poll waiters and the repo index stay in-memory by design (a CP restart drops in-flight polls — daemons reconnect).
 
