@@ -130,6 +130,7 @@ type Daemon struct {
 	sources       *SourceStore
 	meterCfg      atomic.Pointer[MeteringConfig]
 	meterMu       sync.Mutex
+	meterFlushMu  sync.Mutex
 	meterLedger   map[string]*meterLedger
 	lastMeterTick atomic.Int64
 	accessLogSrc  atomic.Pointer[accessLogSource]

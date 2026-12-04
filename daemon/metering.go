@@ -161,6 +161,11 @@ func (d *Daemon) meterTick(cfg MeteringConfig, now time.Time) {
 				continue
 			}
 			key := tenantKey(delta.OrgID, delta.AppName)
+			// meterFlushMu serializes the whole accumulate → record →
+			// restore sequence against flushMetering: without it a
+			// shutdown drain can swap meterLedger out between the zero
+			// and the restore, silently dropping pending spend.
+			d.meterFlushMu.Lock()
 			d.meterMu.Lock()
 			if d.meterLedger == nil {
 				d.meterLedger = make(map[string]*meterLedger)
@@ -175,9 +180,11 @@ func (d *Daemon) meterTick(cfg MeteringConfig, now time.Time) {
 			l.bytesOut += delta.BytesOut
 			l.errors += delta.Errors
 			due := l.pending >= cfg.FlushThreshold || now.Sub(l.lastFlush) >= cfg.FlushAfter
-			pending := l.pending
-			reqs, bytes, errs := l.requests, l.bytesOut, l.errors
+			var pending float64
+			var reqs, bytes, errs int64
 			if due {
+				pending = l.pending
+				reqs, bytes, errs = l.requests, l.bytesOut, l.errors
 				l.pending = 0
 				l.lastFlush = now
 			}
@@ -186,7 +193,9 @@ func (d *Daemon) meterTick(cfg MeteringConfig, now time.Time) {
 				// Budget errors still applied the spend — the breaker
 				// callback owns the halt. Any other error means the ledger
 				// write failed, so restore pending and let a later tick
-				// retry rather than silently dropping accrued spend.
+				// retry rather than silently dropping accrued spend. `l`
+				// is still the live entry: flushMetering cannot swap the
+				// map while meterFlushMu is held.
 				if _, err := d.RecordSpend(delta.OrgID, delta.AppName, pending); err == nil || errors.Is(err, ErrBudgetExceeded) {
 					d.audit.Record(AuditEvent{
 						Type:    "meter_tick",
@@ -199,12 +208,11 @@ func (d *Daemon) meterTick(cfg MeteringConfig, now time.Time) {
 					})
 				} else {
 					d.meterMu.Lock()
-					if l := d.meterLedger[key]; l != nil {
-						l.pending += pending
-					}
+					l.pending += pending
 					d.meterMu.Unlock()
 				}
 			}
+			d.meterFlushMu.Unlock()
 		}
 	}
 }
@@ -218,6 +226,11 @@ func (d *Daemon) FlushMetering() {
 
 // flushMetering forces all pending spend into the ledger — used on shutdown.
 func (d *Daemon) flushMetering(now time.Time) {
+	// Hold meterFlushMu for the whole drain so a concurrent meterTick
+	// cannot zero pending and lose it to a RecordSpend that lands after
+	// the map swap — ordering is now strictly serial.
+	d.meterFlushMu.Lock()
+	defer d.meterFlushMu.Unlock()
 	d.meterMu.Lock()
 	due := d.meterLedger
 	d.meterLedger = nil

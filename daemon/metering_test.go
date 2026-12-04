@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -244,6 +245,70 @@ func TestMeterTickRestoresPendingOnSpendFailure(t *testing.T) {
 	st, _ := d.budget.State("org-alpha", "micro-crm")
 	if st.CurrentUSD <= 0 {
 		t.Fatal("restored pending spend never flushed")
+	}
+}
+
+func TestMeterTickPendingSurvivesShutdownFlush(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	if _, err := d.Deploy(sampleConfig(), "v1"); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	cfg := testMeterCfg()
+	cfg.FlushThreshold = 0.0001 // first tick is due
+	d.meterCfg.Store(&cfg)
+
+	origBudget := d.budget
+	d.budget = NewBudgetTracker(func(string, string) {}) // RecordSpend fails
+	d.meterTick(cfg, time.Now().UTC())
+	d.budget = origBudget
+
+	// The shutdown drain must pick up spend restored after a failed flush.
+	d.FlushMetering()
+	st, _ := d.budget.State("org-alpha", "micro-crm")
+	if st.CurrentUSD <= 0 {
+		t.Fatal("shutdown flush lost pending spend restored after RecordSpend failure")
+	}
+	if len(d.meterLedger) != 0 {
+		t.Fatal("ledger not empty after shutdown flush")
+	}
+}
+
+func TestMeterTickConcurrentShutdownFlush(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	if _, err := d.Deploy(sampleConfig(), "v1"); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	cfg := testMeterCfg()
+	cfg.FlushThreshold = 0.0001 // every tick is due → exercises record/restore
+	d.meterCfg.Store(&cfg)
+
+	// Failing tracker keeps every tick on the restore path while
+	// flushMetering drains concurrently — the race detector watches
+	// l.pending access, and the final tick proves spend still lands.
+	origBudget := d.budget
+	d.budget = NewBudgetTracker(func(string, string) {})
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			d.meterTick(cfg, time.Now().UTC())
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			d.flushMetering(time.Now().UTC())
+		}
+	}()
+	wg.Wait()
+
+	d.budget = origBudget
+	d.meterTick(cfg, time.Now().UTC())
+	st, _ := d.budget.State("org-alpha", "micro-crm")
+	if st.CurrentUSD <= 0 {
+		t.Fatal("concurrent shutdown flush lost pending spend")
 	}
 }
 
