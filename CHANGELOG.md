@@ -4,7 +4,26 @@ All notable changes to SmallCloud are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [v0.3.0] - 2026-12-03
+
+### EXP-0 — Source Pipeline, Hosted Control Plane & Operator Surface
+- **Source Deploy Pipeline**: Deploy apps straight from source — chunked tar uploads land in content-addressed promoted trees and `pkg/detect` infers build and run configuration from the repository.
+- **GitOps Push-to-Deploy**: HMAC-verified `POST /webhooks/github` triggers builds and deploys on push.
+- **Preview Environments**: TTL-reaped preview deploys with hierarchical parent-budget aggregation (`reapPreviews`, `preview_cap_halt`).
+- **Share-Gated Private Apps**: Access gating for private app routes.
+- **Hosted Control Plane (`smallcloud-cp`)**: New `cp/` package and `cli/cmd/smallcloud-cp` binary — accounts and orgs, Stripe checkout and metering, daemon registry with an outbound task tunnel, alerting, backups/restore, and an operator console.
+- **MCP Agent Server**: New `agent/` package exposing deploy, status, and cost tools to coding agents.
+- **CLI Surface Expansion**: `smallcloud open`, `costs`, `config lint`, shell completions, and named deploy stages; `.env.example` auto-emit on init.
+- **Scoped Tokens & Auth-Gate Hardening**: Inverted auth gate — every route requires credentials except `/healthz`, `/readyz`, and `/webhooks/github`; Bearer or HTTP Basic auth covers the UI, same-origin `/v1` fetches, and Prometheus `/metrics` scraping (ADR-004).
+- **Env/Secrets API, Alert Rules & Channels, GitOps Bindings**: Operator surface extensions for environment management, alert routing, and repository bindings.
+- **Brand Identity & Design System**: `brand/` deliverables — strategy docs, "The Cap" logo system, 82 design tokens, screen specs, and marketing assets.
+- **OpenAPI 3.1 Expansion**: `docs/openapi.yaml` extended to cover the control-plane, source pipeline, preview, webhook, and agent surfaces.
+
+### Security, Concurrency & Metering Hardening
+- **Chunk-Upload Rate-Limit Anchor**: The chunk-upload rate-limit exemption now matches the exact `PUT /v1/apps/{org}/{app}/source/chunks/{upload}` route shape instead of a `strings.Contains` substring match.
+- **Metering Spend Retry**: `meterTick` restores pending spend when `RecordSpend` fails with a non-budget error so a later tick retries; budget-cap errors count as a successful flush.
+- **Metering Shutdown Serialization**: `meterFlushMu` serializes the accumulate → record → restore sequence against `flushMetering` shutdown drains, closing the window where pending spend could be dropped.
+- **Webhook URL Redaction**: Alert-channel audit events log only `scheme://host` (`auditSafeURL`); legacy `alert_channel_set` events carrying raw webhook URLs are sanitized on `AuditLog.Restore`.
 
 ### Security, Concurrency & Operator UI
 - **Go 1.25 Toolchain Baseline**: Upgraded the Go toolchain baseline to `1.25` across `go.mod`, CI/Release workflows, Compose, and `templates/go-sqlite/Dockerfile` to remediate Go 1.23 standard-library CVEs (`crypto/tls`, `crypto/x509`).
