@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -114,7 +115,11 @@ func RunDoctor(appDir, stateDir string) (*DoctorReport, error) {
 // rootful Docker — the socket is root-equivalent, so rootful is a warn, not
 // a pass (EXP-B compute-isolation surface; THREAT_MODEL §4.2).
 func checkDockerIsolation() DoctorCheck {
-	out, err := exec.Command("docker", "info", "--format", "{{.SecurityOptions}}").CombinedOutput()
+	// Bound the probe: a wedged Docker daemon hangs `docker info`
+	// indefinitely, which would stall `smallcloud doctor` forever.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "docker", "info", "--format", "{{.SecurityOptions}}").CombinedOutput()
 	if err != nil {
 		return DoctorCheck{Name: "docker isolation", Status: DoctorStatusWarn,
 			Detail: "docker unavailable — cannot determine rootless/rootful"}
