@@ -2626,3 +2626,25 @@ func TestReadTaskBodyRejectsOverflow(t *testing.T) {
 		t.Fatalf("boundary body rejected: ok=%v len=%d", ok, len(body))
 	}
 }
+
+func TestReadReplicaRejectsMutations(t *testing.T) {
+	store := NewStore(t.TempDir() + "/state.json")
+	store.readOnly = true // reader role over an unversioned backend is
+	// only reachable via direct construction in tests; env path guards it.
+	s := NewServer(store)
+	h := s.Handler()
+
+	rec := post(t, h, "/v1/accounts", map[string]string{"email": "dev@x.io"})
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("mutation on replica: %d %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), "CP_READ_ONLY") {
+		t.Fatalf("missing code: %s", rec.Body)
+	}
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"role":"reader"`) {
+		t.Fatalf("healthz: %d %s", rec.Code, rec.Body)
+	}
+}

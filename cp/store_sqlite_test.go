@@ -128,3 +128,84 @@ func TestStoreFromEnvBackends(t *testing.T) {
 		t.Fatal("account token")
 	}
 }
+
+// TestCPReadReplicaRefresh proves the reader-role contract: a second
+// Store on the same SQLite file picks up writer mutations via Refresh,
+// sees no change when idle, and refuses nothing itself (the HTTP gate
+// lives in server.go — tested separately).
+func TestCPReadReplicaRefresh(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "cp.db")
+	wb, err := openSQLiteBackend(dbPath)
+	if err != nil {
+		t.Fatalf("writer open: %v", err)
+	}
+	writer := newStoreWithBackend(wb)
+	defer writer.Close()
+
+	rb, err := openSQLiteBackend(dbPath)
+	if err != nil {
+		t.Fatalf("reader open: %v", err)
+	}
+	reader := newStoreWithBackend(rb)
+	reader.readOnly = true
+	defer reader.Close()
+
+	if reader.IsReadOnly() != true || writer.IsReadOnly() {
+		t.Fatal("role flags")
+	}
+	if err := reader.Refresh(); err != nil {
+		t.Fatalf("initial refresh: %v", err)
+	}
+	v0 := reader.StateVersion()
+
+	// Idle refresh is a no-op.
+	if err := reader.Refresh(); err != nil {
+		t.Fatalf("idle refresh: %v", err)
+	}
+	if reader.StateVersion() != v0 {
+		t.Fatal("idle refresh must not bump version")
+	}
+
+	acct, _ := writer.CreateAccount("reader@example.com")
+	org, err := writer.CreateOrg(acct.ID, "acme", "linked")
+	if err != nil {
+		t.Fatalf("org: %v", err)
+	}
+	if err := reader.Refresh(); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if reader.StateVersion() <= v0 {
+		t.Fatal("version must advance after writer save")
+	}
+	if got := reader.OrgForAccount(acct.ID, "acme"); got == nil || got.ID != org.ID {
+		t.Fatalf("reader missed writer org: %+v", got)
+	}
+	if reader.AuthenticateAccount("") != nil {
+		t.Fatal("empty token must not authenticate on replica")
+	}
+}
+
+func TestStoreFromEnvReaderRole(t *testing.T) {
+	// reader + json backend → startup error, not silent unversioned loop.
+	t.Setenv("SMALLCLOUD_CP_STORE", "")
+	t.Setenv("SMALLCLOUD_CP_ROLE", "reader")
+	if _, err := NewStoreFromEnv(filepath.Join(t.TempDir(), "state.json")); err == nil {
+		t.Fatal("reader on json backend must fail with ErrUnversioned")
+	}
+
+	t.Setenv("SMALLCLOUD_CP_ROLE", "bogus")
+	t.Setenv("SMALLCLOUD_CP_STORE", "sqlite::memory:")
+	if _, err := NewStoreFromEnv(""); err == nil {
+		t.Fatal("unknown role must error")
+	}
+
+	t.Setenv("SMALLCLOUD_CP_ROLE", "reader")
+	s, err := NewStoreFromEnv("")
+	if err != nil {
+		t.Fatalf("reader on sqlite: %v", err)
+	}
+	defer s.Close()
+	if !s.IsReadOnly() {
+		t.Fatal("expected read-only store")
+	}
+}

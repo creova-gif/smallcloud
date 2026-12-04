@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -106,6 +107,47 @@ type stateBackend interface {
 	Save(p *persisted) error
 }
 
+// versionedBackend is implemented by backends that share durable state
+// across CP processes (SQLite WAL, Postgres). The __version__ row in
+// cp_state bumps inside every Save transaction, giving read replicas a
+// cheap change signal that travels atomically with the snapshot.
+type versionedBackend interface {
+	stateBackend
+	Version() (int64, error)
+}
+
+// ErrUnversioned marks backends that cannot support read replicas —
+// the JSON file store is single-node, so a reader role on it would
+// silently never see writes.
+var ErrUnversioned = errors.New("state backend does not support versioning (read replicas require sqlite or postgres)")
+
+// cpVersionKey is the cp_state row holding the snapshot write counter.
+// Load ignores it — it only decodes keys in snapshotKeys.
+const cpVersionKey = "__version__"
+
+// cpBumpVersionSQL increments the version row inside a Save transaction.
+// CAST keeps the TEXT column honest on both engines.
+const cpBumpVersionSQL = `INSERT INTO cp_state (key, value) VALUES ('` + cpVersionKey + `', '1')
+	ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)`
+
+// cpReadVersion returns the durable write counter (0 before the first
+// Save). Missing row is version 0, not an error — legacy databases
+// simply start counting at the next write.
+func cpReadVersion(db *sql.DB) (int64, error) {
+	var v string
+	err := db.QueryRow(`SELECT value FROM cp_state WHERE key = '` + cpVersionKey + `'`).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+}
+
+func (b *sqliteBackend) Version() (int64, error)   { return cpReadVersion(b.db) }
+func (b *postgresBackend) Version() (int64, error) { return cpReadVersion(b.db) }
+
 // Store is the CP's whole state for CP-0 — JSON-persisted like the
 // daemon's state.json, pluggable via SMALLCLOUD_CP_STORE (ADR-013).
 type Store struct {
@@ -157,6 +199,15 @@ type Store struct {
 	// be read must never be silently replaced by an empty snapshot —
 	// callers check LoadErr and refuse to serve.
 	loadErr error
+
+	// readOnly marks a read-replica instance (SMALLCLOUD_CP_ROLE=reader,
+	// docs/designs/cp-read-replicas.md): it serves GETs from memory and
+	// refreshes from the versioned backend; mutations are refused at
+	// the HTTP layer. version/versioned track the last applied durable
+	// snapshot for Refresh().
+	readOnly  bool
+	versioned bool
+	version   int64
 }
 
 // persisted is the durable snapshot — everything except the
@@ -190,44 +241,57 @@ func NewStore(path string) *Store {
 //	postgres://…          → Postgres DSN URL (pgx); same snapshot semantics,
 //	                        e.g. postgres://user:PASS@host:5432/db?sslmode=require
 //
+// SMALLCLOUD_CP_ROLE=reader marks a read replica (docs/designs/
+// cp-read-replicas.md): GETs serve from memory, Refresh() pulls new
+// snapshots, mutations are refused. Requires a versioned backend —
+// json/file state cannot be shared, so reader+json is a startup error.
+//
 // Anything else is an error — a typo must not silently downgrade durability.
 func NewStoreFromEnv(statePath string) (*Store, error) {
 	spec := strings.TrimSpace(os.Getenv("SMALLCLOUD_CP_STORE"))
-	if spec == "" || spec == "json" {
-		s := newStoreWithBackend(jsonFileBackend{path: statePath})
-		if err := s.LoadErr(); err != nil {
-			return nil, err
+	role := strings.ToLower(strings.TrimSpace(os.Getenv("SMALLCLOUD_CP_ROLE")))
+	if role != "" && role != "writer" && role != "reader" {
+		return nil, fmt.Errorf("SMALLCLOUD_CP_ROLE: unknown role %q (want writer|reader)", role)
+	}
+	var s *Store
+	var err error
+	switch {
+	case spec == "" || spec == "json":
+		s = newStoreWithBackend(jsonFileBackend{path: statePath})
+	case strings.HasPrefix(spec, "postgres://") || strings.HasPrefix(spec, "postgresql://"):
+		var b *postgresBackend
+		b, err = openPostgresBackend(spec)
+		if err == nil {
+			s = newStoreWithBackend(b)
 		}
-		return s, nil
-	}
-	if strings.HasPrefix(spec, "postgres://") || strings.HasPrefix(spec, "postgresql://") {
-		b, err := openPostgresBackend(spec)
-		if err != nil {
-			return nil, err
+	case spec == "sqlite" || strings.HasPrefix(spec, "sqlite:"):
+		if spec == "sqlite" {
+			spec = "sqlite:" + strings.TrimSuffix(statePath, ".json") + ".db"
 		}
-		s := newStoreWithBackend(b)
-		if err := s.LoadErr(); err != nil {
-			return nil, err
+		dbPath := strings.TrimPrefix(spec, "sqlite:")
+		if dbPath == "" {
+			err = errors.New("SMALLCLOUD_CP_STORE=sqlite: requires a path")
+			break
 		}
-		return s, nil
+		var b *sqliteBackend
+		b, err = openSQLiteBackend(dbPath)
+		if err == nil {
+			s = newStoreWithBackend(b)
+		}
+	default:
+		err = fmt.Errorf("SMALLCLOUD_CP_STORE: unknown backend %q (want json|sqlite[:path]|postgres://dsn)", spec)
 	}
-	if spec == "sqlite" {
-		spec = "sqlite:" + strings.TrimSuffix(statePath, ".json") + ".db"
-	}
-	if !strings.HasPrefix(spec, "sqlite:") {
-		return nil, fmt.Errorf("SMALLCLOUD_CP_STORE: unknown backend %q (want json|sqlite[:path]|postgres://dsn)", spec)
-	}
-	dbPath := strings.TrimPrefix(spec, "sqlite:")
-	if dbPath == "" {
-		return nil, errors.New("SMALLCLOUD_CP_STORE=sqlite: requires a path")
-	}
-	b, err := openSQLiteBackend(dbPath)
 	if err != nil {
 		return nil, err
 	}
-	s := newStoreWithBackend(b)
 	if err := s.LoadErr(); err != nil {
 		return nil, err
+	}
+	if role == "reader" {
+		if _, ok := s.backend.(versionedBackend); !ok {
+			return nil, ErrUnversioned
+		}
+		s.readOnly = true
 	}
 	return s, nil
 }
@@ -266,11 +330,27 @@ func (s *Store) LoadErr() error {
 
 // load restores durable state from the backend (fresh state on absence).
 func (s *Store) load() {
+	// Capture the durable version BEFORE loading: a save committing
+	// between the two reads leaves version older than the snapshot,
+	// which only costs one extra Refresh — never a skipped one.
+	if vb, ok := s.backend.(versionedBackend); ok {
+		s.versioned = true
+		if v, err := vb.Version(); err == nil {
+			s.version = v
+		}
+	}
 	p, err := s.backend.Load()
 	if err != nil {
 		s.loadErr = err
 		return
 	}
+	s.applyPersisted(p)
+}
+
+// applyPersisted copies a durable snapshot into the live maps. Caller
+// holds s.mu (or runs during construction before the Store is shared).
+// Nil collections keep their current value — same semantics as boot.
+func (s *Store) applyPersisted(p *persisted) {
 	if p == nil {
 		return
 	}
@@ -344,6 +424,50 @@ func (s *Store) PersistErr() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.lastPersistErr
+}
+
+// IsReadOnly reports whether this Store is a read replica
+// (SMALLCLOUD_CP_ROLE=reader): it serves GETs from memory, refreshes
+// from the versioned backend, and refuses mutations at the HTTP layer.
+func (s *Store) IsReadOnly() bool { return s.readOnly }
+
+// StateVersion reports the durable snapshot version this Store last
+// loaded or applied — the observable replica-lag signal on /healthz.
+func (s *Store) StateVersion() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.version
+}
+
+// Refresh reloads durable state when the backend version advanced.
+// Read replicas call it on a ticker; writers never need it (their
+// memory is authoritative). Version is polled BEFORE Load so a save
+// committing mid-refresh costs one extra poll, never a skipped update.
+// In-memory-only machinery (tunnel tasks/queues/results) is untouched.
+func (s *Store) Refresh() error {
+	vb, ok := s.backend.(versionedBackend)
+	if !ok {
+		return ErrUnversioned
+	}
+	v, err := vb.Version()
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if !s.versioned || v == s.version {
+		s.mu.Unlock()
+		return nil
+	}
+	s.mu.Unlock()
+	p, err := s.backend.Load()
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.applyPersisted(p)
+	s.version = v
+	s.mu.Unlock()
+	return nil
 }
 
 // --- backends ---------------------------------------------------------
@@ -520,6 +644,10 @@ func (b *sqliteBackend) Save(p *persisted) error {
 			return err
 		}
 	}
+	if _, err := tx.Exec(cpBumpVersionSQL); err != nil {
+		tx.Rollback()
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -610,6 +738,10 @@ func (b *postgresBackend) Save(p *persisted) error {
 			tx.Rollback()
 			return err
 		}
+	}
+	if _, err := tx.Exec(cpBumpVersionSQL); err != nil {
+		tx.Rollback()
+		return err
 	}
 	return tx.Commit()
 }

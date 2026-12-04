@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -53,6 +54,35 @@ func run() int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "smallcloud-cp: %v\n", err)
 		return 1
+	}
+	// Read replicas (SMALLCLOUD_CP_ROLE=reader) poll the versioned
+	// backend for new snapshots; refresh failures are logged, never
+	// fatal — stale reads beat no reads, and /healthz exposes the lag
+	// via state_version.
+	refreshDone := make(chan struct{})
+	defer close(refreshDone)
+	if store.IsReadOnly() {
+		interval := 2 * time.Second
+		if v := strings.TrimSpace(os.Getenv("SMALLCLOUD_CP_REFRESH_MS")); v != "" {
+			if ms, err := strconv.Atoi(v); err == nil && ms > 0 {
+				interval = time.Duration(ms) * time.Millisecond
+			}
+		}
+		fmt.Fprintf(os.Stderr, "smallcloud-cp: read replica — refreshing state every %s\n", interval)
+		go func() {
+			t := time.NewTicker(interval)
+			defer t.Stop()
+			for {
+				select {
+				case <-refreshDone:
+					return
+				case <-t.C:
+					if err := store.Refresh(); err != nil {
+						fmt.Fprintf(os.Stderr, "smallcloud-cp: state refresh failed: %v\n", err)
+					}
+				}
+			}
+		}()
 	}
 	srv := cp.NewServer(store)
 	if secret := strings.TrimSpace(os.Getenv("SMALLCLOUD_STRIPE_WEBHOOK_SECRET")); secret != "" {
