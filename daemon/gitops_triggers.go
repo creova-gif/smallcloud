@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -55,7 +54,15 @@ type SourceFetcher interface {
 // repo/ref validated).
 type codeloadFetcher struct {
 	client *http.Client
-	token  string
+	token  string      // static fallback (tests, Gitea PATs)
+	tokens TokenSource // App-aware resolver; wins when set
+}
+
+func (f *codeloadFetcher) tokenFor(ctx context.Context, repo string) string {
+	if f.tokens != nil {
+		return f.tokens.TokenFor(ctx, repo)
+	}
+	return f.token
 }
 
 var gitRefRE = regexp.MustCompile(`^[a-fA-F0-9]{7,64}$|^[a-zA-Z0-9][a-zA-Z0-9/_-]{0,254}$`)
@@ -73,8 +80,8 @@ func (f *codeloadFetcher) FetchTarball(ctx context.Context, repo, ref string) (i
 	if err != nil {
 		return nil, err
 	}
-	if f.token != "" {
-		req.Header.Set("Authorization", "Bearer "+f.token)
+	if tok := f.tokenFor(ctx, repo); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	client := f.client
@@ -99,7 +106,7 @@ func (d *Daemon) sourceFetcher() SourceFetcher {
 	if d.fetcher != nil {
 		return d.fetcher
 	}
-	return &codeloadFetcher{token: strings.TrimSpace(os.Getenv("SMALLCLOUD_GIT_TOKEN"))}
+	return &codeloadFetcher{tokens: d.tokenSource()}
 }
 
 // --- forge status reporting ------------------------------------------
@@ -125,7 +132,15 @@ type StatusPoster interface {
 // nothing in the URL comes from the webhook payload.
 type githubStatusPoster struct {
 	client *http.Client
-	token  string
+	token  string      // static fallback (tests)
+	tokens TokenSource // App-aware resolver; wins when set
+}
+
+func (p *githubStatusPoster) tokenFor(ctx context.Context, repo string) string {
+	if p.tokens != nil {
+		return p.tokens.TokenFor(ctx, repo)
+	}
+	return p.token
 }
 
 var gitSHA40RE = regexp.MustCompile(`^[a-fA-F0-9]{40}$`)
@@ -152,7 +167,7 @@ func (p *githubStatusPoster) PostStatus(ctx context.Context, repo, sha string, s
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+p.token)
+	req.Header.Set("Authorization", "Bearer "+p.tokenFor(ctx, repo))
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Content-Type", "application/json")
 	client := p.client
@@ -177,8 +192,9 @@ func (d *Daemon) statusPoster() StatusPoster {
 	if d.poster != nil {
 		return d.poster
 	}
-	if tok := strings.TrimSpace(os.Getenv("SMALLCLOUD_GIT_TOKEN")); tok != "" {
-		return &githubStatusPoster{token: tok}
+	ts := d.tokenSource()
+	if ts.TokenFor(context.Background(), "") != "" || d.appMinter() != nil {
+		return &githubStatusPoster{tokens: ts}
 	}
 	return nil
 }
