@@ -140,7 +140,11 @@ func (s *Server) Handler() http.Handler {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "degraded", "error": "state persist failing"})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":        "ok",
+			"role":          map[bool]string{true: "reader", false: "writer"}[s.store.IsReadOnly()],
+			"state_version": s.store.StateVersion(),
+		})
 	})
 	mux.HandleFunc("POST /v1/accounts", s.handleCreateAccount)
 	mux.HandleFunc("POST /v1/orgs", s.handleCreateOrg)
@@ -209,6 +213,21 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /console/", s.handleConsole)
 	mux.HandleFunc("GET /v1/orgs", s.handleListOrgs)
 	mux.HandleFunc("POST /v1/billing/checkout", s.handleBillingCheckout)
+	if s.store.IsReadOnly() {
+		// Read replica (docs/designs/cp-read-replicas.md): GETs serve
+		// from the in-memory snapshot refreshed off the versioned
+		// backend; every mutation is refused so operators route writes
+		// and tunnel/webhook traffic to the writer at the LB.
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"control plane is a read replica — mutations require the writer","code":"CP_READ_ONLY"}` + "\n"))
+				return
+			}
+			mux.ServeHTTP(w, r)
+		})
+	}
 	return mux
 }
 

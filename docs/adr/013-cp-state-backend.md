@@ -62,3 +62,13 @@ was revisited once a real Postgres target existed to verify against
 (env-gated round-trip test: `SMALLCLOUD_CP_TEST_PG_DSN`). Writes remain
 serialized by `Store.mu` — Postgres buys shared-state durability and
 future CP replicas, not intra-process concurrency.
+
+## Update (2026-12-05)
+
+Read replicas landed on the same seam
+(`docs/designs/cp-read-replicas.md`): `SMALLCLOUD_CP_ROLE=reader` marks a
+Store that serves GETs from memory and refreshes via `Store.Refresh()`
+polling the `__version__` row that every `Save` bumps in-transaction.
+Reader+`json` is a startup error — file state cannot be shared. The
+"Postgres now" alternative below is now the multi-instance path: one
+writer + N readers on a shared Postgres (or Litestream-shipped SQLite).

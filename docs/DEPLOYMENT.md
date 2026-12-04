@@ -204,6 +204,8 @@ SMALLCLOUD_HOSTED_COMPUTE=true
 
 Accounts, orgs, daemon links, subscriptions, metering, buckets, and placements persist through either backend; tunnel long-poll waiters and the repo index stay in-memory by design (a CP restart drops in-flight polls — daemons reconnect).
 
+`SMALLCLOUD_CP_ROLE=reader` runs a read replica ([design](designs/cp-read-replicas.md)): GETs serve from an in-memory snapshot refreshed off the versioned backend every `SMALLCLOUD_CP_REFRESH_MS` (default 2000); mutations get `503 CP_READ_ONLY`. Requires `sqlite` or `postgres` — `json` cannot be shared, so reader+json fails startup. Route mutations, `/v1/tunnel/*`, `/v1/relay/*`, and webhooks to the writer at the LB; `/healthz` reports `role` + `state_version` for lag observability.
+
 ### Replication & DR
 
 With `sqlite`, point [Litestream](https://litestream.io) at the derived `state.db` — the file is an ordinary SQLite database, so WAL shipping works unmodified. On restore, stop the CP, replace `state.db`, restart. With `json`, back up the `SMALLCLOUD_CP_STATE` file on the same schedule; it is rewritten atomically (tmp+rename) on every mutation.
