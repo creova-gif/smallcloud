@@ -170,19 +170,19 @@ moats:
       - daemon/edge_replica.go
       - pkg/config/config.go
     maturity: M2
-    maturity_note: "P1 serves reads locally with no traffic split; cost/latency benefit unmeasured."
+    maturity_note: "P1+P2 shipped: GET/HEAD routed to replicas behind lag guard; cost/latency benefit still unmeasured."
     evaluation:
       method: "edge_replica_test.go + pending P2 traffic-split benchmarks"
       baseline: "single primary serving all reads"
       acceptance_threshold: "GET/HEAD served from replica with lag guard; measured p95 read latency improvement"
-      latest_result: "P1 infrastructure only; no traffic yet routed to replicas"
+      latest_result: "P2 routes GET/HEAD via @reads matcher + 30s lag guard; unit-verified, no production measurement"
     evidence:
-      - "PR #17; docs/designs/edge-read-replicas.md"
+      - "PRs #17, #21; docs/designs/edge-read-replicas.md"
     commercial_value: "margin expansion + tier differentiator at scale"
     risks:
       - "Stale-read semantics must be opt-in and bounded (P2 lag guard)"
       - "Restore bandwidth cost may exceed savings for low-traffic apps"
-    next_milestone: "P2 Caddy GET/HEAD split with lag guard + lag metrics in console"
+    next_milestone: "P3 multi-edge placement/failover + replica lag metrics in console"
 
   - id: MOAT-NET-06
     name: GitHub-native workflow gravity
