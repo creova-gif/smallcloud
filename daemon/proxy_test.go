@@ -275,3 +275,61 @@ func TestRenderCaddyfileExactOutput(t *testing.T) {
 		t.Fatalf("canary mismatch:\ngot:\n%q\nwant:\n%q", canary, wantCanary)
 	}
 }
+
+func TestRenderCaddyfileReadReplicaSplit(t *testing.T) {
+	entry := RouteEntry{
+		Domain:         "api.acme.example",
+		ActiveUpstream: "127.0.0.1:9002",
+		ReadUpstream:   "127.0.0.1:19000",
+	}
+	out := RenderCaddyfile(entry, "/readyz")
+	if !strings.Contains(out, "\t@reads method GET HEAD\n") {
+		t.Fatalf("expected @reads method matcher, got:\n%s", out)
+	}
+	readsIdx := strings.Index(out, "reverse_proxy @reads 127.0.0.1:19000")
+	primaryIdx := strings.Index(out, "reverse_proxy 127.0.0.1:9002")
+	if readsIdx < 0 || primaryIdx < 0 || readsIdx > primaryIdx {
+		t.Fatalf("expected reads route before primary fallthrough, got:\n%s", out)
+	}
+	// Reads block carries its own health check against the replica.
+	if !strings.Contains(out, "reverse_proxy @reads 127.0.0.1:19000 {\n\t\thealth_uri /readyz") {
+		t.Fatalf("expected health_uri on replica route, got:\n%s", out)
+	}
+	// Without a replica upstream the output is byte-identical to before.
+	plain := RenderCaddyfile(RouteEntry{Domain: entry.Domain, ActiveUpstream: entry.ActiveUpstream}, "/readyz")
+	if strings.Contains(plain, "@reads") {
+		t.Fatalf("unexpected @reads without replica, got:\n%s", plain)
+	}
+}
+
+func TestCaddyRouterReadReplicaProvider(t *testing.T) {
+	applier := &stubApplier{}
+	router := NewCaddyRouterWithApplier(applier)
+	upstream := ""
+	router.SetReadReplicaProvider(func(_, _ string) (string, bool) {
+		if upstream == "" {
+			return "", false
+		}
+		return upstream, true
+	})
+	if _, err := router.SwapRoute("acme", "api", "api.acme.example", "v1", "127.0.0.1:9002"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(applier.lastCfg, "@reads") {
+		t.Fatal("reads route rendered while provider reports ineligible")
+	}
+	upstream = "127.0.0.1:19000"
+	if err := router.Reapply(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(applier.lastCfg, "reverse_proxy @reads 127.0.0.1:19000") {
+		t.Fatalf("expected reads route after provider goes eligible, got:\n%s", applier.lastCfg)
+	}
+	upstream = ""
+	if err := router.Reapply(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(applier.lastCfg, "@reads") {
+		t.Fatal("reads route persisted after provider went ineligible")
+	}
+}

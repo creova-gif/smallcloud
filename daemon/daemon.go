@@ -48,6 +48,9 @@ type AppMeta struct {
 	ReplicaURL    string            `json:"replica_url,omitempty"`
 	SyncMs        int               `json:"sync_ms,omitempty"`
 	ReadReplicas  bool              `json:"read_replicas,omitempty"`
+	// ReadReplicaMaxLagS bounds replica freshness for GET/HEAD routing
+	// (edge read replicas P2); 0 = default 30s.
+	ReadReplicaMaxLagS int `json:"read_replica_max_lag_s,omitempty"`
 	// Releases snapshots the container spec per release ID so restarting
 	// an older release (standby/rollback/recovery) uses the config it
 	// was deployed with, not whatever the newest deploy changed.
@@ -162,6 +165,9 @@ type Daemon struct {
 	tunnelCancel   atomic.Pointer[context.CancelFunc]
 	egress         atomic.Pointer[egressConfig]
 	edgeReps       atomic.Pointer[EdgeReplicaSupervisor]
+	edgeGuardOnce  sync.Once
+	edgeGuardMu    sync.Mutex
+	edgeRouteSig   string
 }
 
 // egressConfig is the daemon-level EdgeGate wiring (SMALLCLOUD_EGRESS=
@@ -218,6 +224,7 @@ func (d *Daemon) SetStateDir(dir string, maxUploadBytes int64) {
 	d.litestream.Store(NewLitestreamSupervisor(dir, func(e AuditEvent) { d.audit.Record(e) }))
 	d.edgeReps.Store(NewEdgeReplicaSupervisor(dir, d.storage.ReplicaDir(),
 		func(e AuditEvent) { d.audit.Record(e) }, d.releasePort))
+	d.startEdgeReplicaGuard()
 }
 
 // Sources returns the content-addressed source store, or nil until
@@ -923,6 +930,9 @@ func NewDaemon(cgroupRoot, replicaRoot string) *Daemon {
 		defer d.metaMu.RUnlock()
 		return d.appMeta[tenantKey(orgID, appName)].Visibility == "private"
 	})
+	d.router.SetReadReplicaProvider(func(orgID, appName string) (string, bool) {
+		return d.edgeReplicaReadUpstream(orgID, appName)
+	})
 	d.router.SetApplyErrorHandler(func(err error) {
 		d.audit.Record(AuditEvent{Type: "caddy_apply_failed", Detail: err.Error()})
 	})
@@ -1445,14 +1455,15 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 		replicaURL = d.managedReplicaURL(cfg.App.OrgID, cfg.App.Name)
 	}
 	d.appMeta[key] = AppMeta{
-		OrgID:        cfg.App.OrgID,
-		AppName:      cfg.App.Name,
-		Domain:       cfg.App.Domain,
-		Healthcheck:  cfg.App.Healthcheck,
-		SQLitePath:   cfg.Storage.SQLitePath,
-		ReplicaURL:   replicaURL,
-		SyncMs:       cfg.Storage.SyncMs,
-		ReadReplicas: cfg.Storage.ReadReplicas,
+		OrgID:              cfg.App.OrgID,
+		AppName:            cfg.App.Name,
+		Domain:             cfg.App.Domain,
+		Healthcheck:        cfg.App.Healthcheck,
+		SQLitePath:         cfg.Storage.SQLitePath,
+		ReplicaURL:         replicaURL,
+		SyncMs:             cfg.Storage.SyncMs,
+		ReadReplicas:       cfg.Storage.ReadReplicas,
+		ReadReplicaMaxLagS: cfg.Storage.ReadReplicaMaxLagS,
 		AppDir: func() string {
 			p, err := filepath.Abs(buildDir)
 			if err != nil {

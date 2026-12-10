@@ -4,6 +4,13 @@ All notable changes to SmallCloud are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Edge Read Replicas & GitHub App Credentials
+- **Edge Read Replicas P1**: Daemons opted in via `SMALLCLOUD_EDGE_READS=1` keep a `litestream restore` loop per app with `storage.read_replicas = true`, serving the release image against the restored SQLite mounted read-only (`SC_READ_REPLICA=1`, `-ro` release suffix). Declared states `syncing|serving|stale|missing_binary|no_replica|error` surface on app status.
+- **Edge Read Replicas P2**: Caddy renders a `@reads method GET HEAD` route to the replica upstream when the replica is `serving` and freshness lag is within `storage.read_replica_max_lag_s` (default 30s); all other methods fall through to the primary. A 5s daemon guard re-renders the route table only when the eligibility set changes — stale or unhealthy replicas drop out of routing automatically.
+- **GitHub App Credential Model (EXP-F P1)**: `SMALLCLOUD_GITHUB_APP_ID` + private key (inline or `_FILE`) mints RS256 app JWTs and exchanges them for per-installation tokens behind the gitops fetcher/status-poster seams; installation registry persists in `state.json` via webhook events. PAT (`SMALLCLOUD_GIT_TOKEN`) and unauthenticated fallbacks preserved.
+
 ## [v0.3.0] - 2026-12-03
 
 ### EXP-0 — Source Pipeline, Hosted Control Plane & Operator Surface
