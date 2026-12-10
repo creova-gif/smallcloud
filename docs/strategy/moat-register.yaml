@@ -1,0 +1,217 @@
+# smallcloud moat register — machine-readable source of truth.
+# Maturity scale: M0 hypothesis → M1 research → M2 prototype →
+# M3 verified (reproducible eval) → M4 commercial → M5 compounding → M6 durable.
+# Rules: never claim a level without an evidence reference; update on every
+# meaningful merge. See docs/strategy/COMPETITIVE_MOATS.md for narrative.
+version: 1
+updated: "2026-12-03"
+moats:
+  - id: MOAT-PROC-01
+    name: Deterministic deploy-and-verify pipeline
+    category: process-power
+    objective: >-
+      Deploys that are reproducible, budget-bounded, and end in a verified
+      outcome receipt — not a "hopefully it works" status.
+    hypothesis: >-
+      Competitors can copy the UI but not the accumulated correctness
+      machinery: schema-compat gating, source pipeline, rollback, and
+      measured RPO drills wired into one deterministic path.
+    capabilities:
+      - daemon/deploy pipeline with release IDs + atomic container swaps
+      - daemon/budget.go hard spend stop enforced before container start
+      - daemon/litestream.go WAL replication + restore lifecycle (EXP-E)
+      - cli eval-saas harness: deploy→mutate→rollback→verify WAL bytes
+      - daemon/edge_replica.go restore-loop + RO instance (edge P1)
+    code_locations:
+      - daemon/daemon.go
+      - daemon/budget.go
+      - daemon/litestream.go
+      - daemon/edge_replica.go
+      - cli/cli.go
+    maturity: M2
+    maturity_note: >-
+      Prototype verified by unit/race tests and the eval-saas harness;
+      no production telemetry or paying-customer evidence yet.
+    evaluation:
+      method: "cli eval-saas + go test -race ./daemon (EXP-E/expe_test.go, edge_replica_test.go)"
+      baseline: "manual docker run + sqlite backup scripts"
+      acceptance_threshold: "eval-saas verifies restored WAL payload byte-exact after rollback drill"
+      latest_result: "passing in CI (test job) as of 48d01ac"
+    evidence:
+      - "go test -race ./daemon — expe_test.go, edge_replica_test.go green"
+      - "PRs #7 (EXP-0), #9 (post-ship hardening), #17 (edge P1)"
+    commercial_value: "core paid tier justification; reduces support burden per tenant"
+    risks:
+      - "Litestream restore correctness under real network partitions unproven at scale"
+      - "Single-node edge replica; no multi-edge failover until P3"
+    next_milestone: "Edge replicas P2: Caddy GET/HEAD split + lag guard (docs/designs/edge-read-replicas.md)"
+
+  - id: MOAT-COMP-02
+    name: Hard-cap billing and sovereign edge footprint
+    category: counter-positioning
+    objective: >-
+      A billing model incumbents cannot match without breaking their
+      usage-based revenue: customers set a hard monthly cap and the platform
+      enforces it mechanically, plus fully self-hostable edge daemons.
+    hypothesis: >-
+      Usage-based clouds (Fly, Railway, Render) cannot offer a true hard cap
+      without cannibalizing overage revenue; smallcloud can because the edge
+      daemon owns enforcement locally.
+    capabilities:
+      - daemon/metering.go per-request metering (EXPG-2)
+      - daemon/budget.go cap enforcement + alerts
+      - self-hosted edge daemon: no platform account required to run apps
+      - docs/designs/hosted-control-plane.md + expb selfhost boundary
+    code_locations:
+      - daemon/metering.go
+      - daemon/budget.go
+      - daemon/alerts.go
+      - docs/designs/expb-selfhost-hosted-boundary.md
+    maturity: M2
+    maturity_note: "Enforcement implemented and unit-tested; no billing integration or customer evidence."
+    evaluation:
+      method: "metering_test.go, budget_test.go, expg2_test.go"
+      baseline: "incumbent usage-based billing (overage invoices)"
+      acceptance_threshold: "cap breach prevents new container starts; metered usage reconciles with audit log"
+      latest_result: "unit-verified; live billing loop not yet exercised"
+    evidence:
+      - "daemon/budget_test.go, daemon/metering_test.go green under -race"
+    commercial_value: "primary pricing differentiator for cost-sensitive micro-SaaS"
+    risks:
+      - "Metering accuracy under clock skew / daemon restart needs audit-trail reconciliation proof"
+      - "Hard-cap story incomplete until invoicing exists (no Stripe/billing code yet)"
+    next_milestone: "Wire metering ledger into hosted-CP invoice/export; publish cap-guarantee in pricing docs"
+
+  - id: MOAT-SWITCH-03
+    name: Compounding operational state (audit, snapshots, gitops bindings)
+    category: switching-costs
+    objective: >-
+      Each month of operation leaves structured, exportable, useful residue —
+      audit history, snapshot lineage, gitops bindings — that makes leaving
+      costlier than staying, without hostage-taking.
+    hypothesis: >-
+      The audit log + release history + litestream replica chain form an
+      operational record competitors' ephemeral platforms do not retain.
+    capabilities:
+      - daemon/audit.go append-only audit trail
+      - daemon/backup.go snapshots + restore
+      - daemon/gitops*.go GitHub webhook-driven deploy bindings (EXP-F P1)
+      - state.json persistence + boot reconcile (incl. edge replica flag)
+    code_locations:
+      - daemon/audit.go
+      - daemon/backup.go
+      - daemon/gitops.go
+      - daemon/gitops_triggers.go
+      - daemon/github_app.go
+    maturity: M1
+    maturity_note: "Components exist and are tested individually; the 'compounding value' claim is unverified — needs usage data."
+    evaluation:
+      method: "audit_test.go + qualitative review of export/offboarding path"
+      baseline: "ephemeral PaaS deploy logs (typically 7–30 day retention)"
+      acceptance_threshold: "customer can export full audit+snapshot history in one command"
+      latest_result: "not yet measured; export path incomplete"
+    evidence:
+      - "daemon/audit_test.go, daemon/backup_test.go"
+    commercial_value: "retention; reduces churn once operational history accumulates"
+    risks:
+      - "Retention without export = hostage-taking; must ship export before marketing this"
+      - "Maturity honestly M1 until offboarding UX exists"
+    next_milestone: "`smallcloud export` command: audit + snapshots + config bundle (data portability is also a trust moat)"
+
+  - id: MOAT-TRUST-04
+    name: Honest-state observability and verifiable claims
+    category: brand-trust
+    objective: >-
+      The product never claims capability it does not have: degraded states
+      are named (no_replica, missing_binary, stale), drills produce receipts,
+      and docs/THREAT_MODEL.md is maintained alongside code.
+    hypothesis: >-
+      DevOps buyers punish silent failure; a platform that surfaces 'replica
+      is stale' beats one that green-lights stale reads — trust compounds
+      faster than features.
+    capabilities:
+      - AppStatus.edge_replica declared states (syncing|serving|stale|missing_binary|no_replica|error)
+      - daemon/doctor.go environment diagnostics
+      - docs/THREAT_MODEL.md + docs/adr/* decision records
+      - docs/openapi.yaml contract surface
+    code_locations:
+      - daemon/edge_replica.go (status states)
+      - daemon/doctor.go
+      - docs/THREAT_MODEL.md
+      - docs/adr/
+    maturity: M2
+    maturity_note: "Honest degradation is implemented and tested; external trust (reviews, audits) requires customers."
+    evaluation:
+      method: "edge_replica_test.go state-transition coverage; THREAT_MODEL review per release"
+      baseline: "competitors that hide replica lag"
+      acceptance_threshold: "every degraded mode reachable in tests and surfaced in status API"
+      latest_result: "state machine covered by unit tests"
+    evidence:
+      - "daemon/edge_replica_test.go"
+      - "docs/THREAT_MODEL.md"
+    commercial_value: "enables enterprise/security-conscious segments; supports premium tier"
+    risks:
+      - "Trust moats are slow; cannot be claimed in marketing before external validation"
+    next_milestone: "Publish drill receipts (RPO measured, timestamped) in console + docs"
+
+  - id: MOAT-SCALE-05
+    name: Edge read replicas reducing origin load
+    category: scale-economies
+    objective: >-
+      Read traffic served from edge replicas cuts origin DB load and egress
+      cost per tenant, improving gross margin as adoption grows.
+    hypothesis: >-
+      Litestream replica + RO instance gives per-tenant read scaling that
+      PaaS competitors reserve for enterprise tiers.
+    capabilities:
+      - daemon/edge_replica.go P1 (restore loop + RO container)
+      - storage.read_replicas app config + SMALLCLOUD_EDGE_READS gate
+    code_locations:
+      - daemon/edge_replica.go
+      - pkg/config/config.go
+    maturity: M2
+    maturity_note: "P1 serves reads locally with no traffic split; cost/latency benefit unmeasured."
+    evaluation:
+      method: "edge_replica_test.go + pending P2 traffic-split benchmarks"
+      baseline: "single primary serving all reads"
+      acceptance_threshold: "GET/HEAD served from replica with lag guard; measured p95 read latency improvement"
+      latest_result: "P1 infrastructure only; no traffic yet routed to replicas"
+    evidence:
+      - "PR #17; docs/designs/edge-read-replicas.md"
+    commercial_value: "margin expansion + tier differentiator at scale"
+    risks:
+      - "Stale-read semantics must be opt-in and bounded (P2 lag guard)"
+      - "Restore bandwidth cost may exceed savings for low-traffic apps"
+    next_milestone: "P2 Caddy GET/HEAD split with lag guard + lag metrics in console"
+
+  - id: MOAT-NET-06
+    name: GitHub-native workflow gravity
+    category: network-effects
+    objective: >-
+      Apps deployed via gitops bindings accumulate repo→app relationships;
+      the GitHub App credential model (EXP-F) makes smallcloud the
+      path-of-least-resistance deploy target from GitHub.
+    hypothesis: >-
+      Distribution through GitHub (checks, webhooks, PR comments in P3)
+      creates a pull channel competitors must buy, not build.
+    capabilities:
+      - daemon/github_app.go App JWT → installation tokens (EXP-F P1)
+      - daemon/gitops*.go webhook-driven deploys + status posting
+      - installation registry persisted in state.json
+    code_locations:
+      - daemon/github_app.go
+      - daemon/gitops_triggers.go
+      - daemon/server.go (webhook handler)
+    maturity: M1
+    maturity_note: "Credential model shipped; no marketplace, no external installs, no network effect yet."
+    evaluation:
+      method: "github_app_test.go; future: installs count, PR-comment engagement"
+      baseline: "generic git push → CI → deploy flows"
+      acceptance_threshold: "external GitHub App installs driving deploys; measurable activation"
+      latest_result: "self-hosted credential path verified in tests only"
+    evidence:
+      - "PR #16; docs/designs/expfg-github-app.md"
+    commercial_value: "distribution; reduces CAC vs. outbound sales"
+    risks:
+      - "Premature — do not build marketplace/community features before demand signal (directive §3F)"
+    next_milestone: "EXP-F P2: hosted-CP installation registry sync so hosted tier needs no per-edge App creds"
