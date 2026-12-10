@@ -1,0 +1,114 @@
+# Edge read replicas — serving app reads off Litestream replicas
+
+Status: draft for review
+Gate: this doc precedes implementation (per-phase design-doc gate)
+Plan ref: next-wave EXP-E "edge reads" (deferred from EXP-E lifecycle
+scope to EXP-B, now unblocked — hosted CP + managed buckets shipped);
+roadmap item "Edge read replicas". Companion to
+`docs/designs/cp-read-replicas.md` (CP-side read replicas, shipped).
+
+## Problem
+
+Litestream already replicates every configured app's SQLite to
+`replica_url` (EXP-E supervisor, S3 CAS lease, RPO drills). But the
+replica only serves *disaster recovery* — `litestream restore` runs
+inside `Drill`. Reads still hit the single primary container on the
+primary daemon. For read-heavy apps the platform can do better: keep a
+restored copy on an edge node and route safe reads to it.
+
+The hard constraint, stated up front: **apps are arbitrary containers
+that own their read path.** The platform cannot intercept an app's SQL.
+What it *can* do is run a second instance of the same image against a
+restored replica database and steer traffic to it — which only works
+for apps that tolerate a read-only, slightly-stale database. That
+constraint shapes the whole design: edge reads are opt-in per app,
+lag-bounded, and degrade to the primary rather than serve wrong data.
+
+## Mechanism
+
+```
+primary daemon                          edge daemon (worker node)
+┌──────────────────────┐                ┌────────────────────────────┐
+│ app container        │  litestream    │ replica-sync loop          │
+│ SQLite /data/app.db  │ ─────────────► │   litestream restore -o …  │
+│ (reads+writes)       │   replica_url  │   (every sync_ms*10,       │
+│                      │                │    bounded backoff)        │
+│ Caddy :443           │                │ app container (same image) │
+│  GET/HEAD ──┬──► edge│◄── upstream ───│   DB = restored replica,   │
+│  other  ────┴──► primary             │   mounted read-only,       │
+└──────────────────────┘                │   SC_READ_REPLICA=1        │
+                                        └────────────────────────────┘
+```
+
+1. **Replica sync (edge).** A `ReplicaSyncLoop` per assigned app runs
+   `litestream restore -config <yml> -o <dir>` on an interval derived
+   from `sync_ms` (default 10× sync interval, floor 5s, cap 60s) with
+   the same bounded-backoff discipline as the replicate supervisor.
+   Restore is atomic (litestream writes to temp + rename); the app
+   container is (re)started only when the restored generation's
+   timestamp advances — no restart churn on identical replicas.
+   Credentials come from the same managed-bucket path the primary
+   uses (`managedCredsFor`), scoped per org/app.
+2. **Read-only instance.** The edge runs the app's *current release
+   image* with: replica DB bind-mounted read-only at the app's
+   `sqlite_path`, `SC_READ_REPLICA=1` env (templates learn to open the
+   DB `?mode=ro` / `PRAGMA query_only`), no litestream child, no
+   budget metering (reads don't accrue app spend — metering stays on
+   the primary), and a name suffix `-ro` so it can never collide with
+   a real app.
+3. **Traffic split (phase 2).** Caddy already renders
+   `weighted_round_robin` for canary. For read-split apps the route
+   gains a matcher: `method GET HEAD` → edge upstream, everything
+   else → primary. Lag guard: the edge publishes
+   `smallcloud_replica_lag_seconds` (now − replica generation
+   timestamp); Caddy can't read metrics, so the *daemon* decides —
+   when lag > `read_replica_max_lag_s` (default 30s) or the replica is
+   unhealthy, it removes the edge upstream from the rendered config
+   and traffic falls back to primary automatically.
+4. **Placement.** `WorkerPool`/`SelectNode` already register and pick
+   nodes; CP `Placement` gains `read_replicas: [{daemon_id, lag}]`.
+   v1 keeps it daemon-local: `SMALLCLOUD_EDGE_READS=1` on a daemon
+   makes it eligible to host replicas for apps whose config sets
+   `read_replicas = true`. Cross-node restore is the same litestream
+   path — the edge needs only the replica_url + creds, not the primary
+   DB.
+
+## Phasing
+
+- **Phase 1 (this design's first implementation):** replica-sync loop
+  + read-only instance lifecycle + status/metrics surface
+  (`ReplicaStatus`-style declared states: `syncing|serving|stale|
+  missing_binary|no_replica`). Traffic is *not* split yet — operators
+  reach the replica at its own hostname for validation. Ships the
+  risky moving part (continuous restore correctness) behind a flag.
+- **Phase 2:** `read_replicas = true` config + Caddy GET/HEAD split +
+  lag-guard fallback + console surface.
+- **Phase 3:** CP-driven multi-edge placement, per-region replicas,
+  replica-aware failover (edge promotes to primary on primary loss —
+  pairs with the existing Drill machinery).
+
+## Failure modes (declared, not silent)
+
+| Condition | Behavior |
+|---|---|
+| No `replica_url` / `read_replicas` off | no replica proc; status `no_replica`, deploy unaffected |
+| litestream binary missing | status `missing_binary`; primary unaffected |
+| Restore fails / replica stale | edge keeps last good generation, marks `stale`; phase-2 lag guard drops it from routing |
+| Replica generation older than primary | expected — that's the point; lag metric makes it visible |
+| App writes through RO mount | app's problem — contract is `SC_READ_REPLICA=1` ⇒ read-only; templates honor it, arbitrary apps must opt in knowingly |
+| Primary down | phase 3 promotes; until then edge serves stale reads, writes fail as today |
+
+## Test seams
+
+Same pattern as EXP-E: `SetLitestreamBin` fake script that emits a
+fixture restore dir; sync-loop test proves restore→restart-only-on-new-
+generation; status test covers declared states. Caddy split test
+renders the route and asserts the method matcher (mesh_test pattern).
+
+## Non-goals
+
+- Write forwarding / read-your-writes — edge is strictly stale reads.
+- Apps without `replica_url` — nothing to restore from.
+- Cross-cloud replica types beyond what litestream already supports
+  (s3 lease shipped; GCS lease still deferred per EXP-E).
+- Replacing the primary — this is a cache tier, not multi-master.
