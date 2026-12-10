@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -75,7 +76,8 @@ type edgeReplica struct {
 	state      string
 	lastErr    string
 	restores   int
-	restoredAt time.Time
+	restoredAt time.Time // last content change
+	lastSyncAt time.Time // last successful restore (freshness signal)
 	lastHash   string
 	upstream   string
 	started    bool // RO container currently running
@@ -253,6 +255,7 @@ func (e *edgeReplica) syncOnce(ctx context.Context, bin string) {
 	_ = f.Close()
 	hash := hex.EncodeToString(sum.Sum(nil))
 
+	e.lastSyncAt = time.Now().UTC()
 	if hash == e.lastHash {
 		// Identical generation — keep serving, discard the temp file.
 		_ = os.Remove(tmp)
@@ -356,7 +359,16 @@ func (e *edgeReplica) status() EdgeReplicaStatus {
 	}
 	if !e.restoredAt.IsZero() {
 		st.RestoredAt = e.restoredAt.Format(time.RFC3339)
-		st.LagSeconds = time.Since(e.restoredAt).Seconds()
+	}
+	// Lag = time since the replica last confirmed freshness with the
+	// replica_url — NOT since the data last changed. An idle app whose
+	// replica is current must not look stale.
+	fresh := e.lastSyncAt
+	if fresh.IsZero() {
+		fresh = e.restoredAt
+	}
+	if !fresh.IsZero() {
+		st.LagSeconds = time.Since(fresh).Seconds()
 	}
 	return st
 }
@@ -521,6 +533,87 @@ func (d *Daemon) maybeStartEdgeReplica(cfg *config.Config, buildDir, releaseID s
 	if st.State == "missing_binary" || st.State == "error" {
 		d.audit.Record(AuditEvent{Type: "edge_replica_degraded", OrgID: cfg.App.OrgID,
 			AppName: cfg.App.Name, Detail: st.State + ": " + st.LastError})
+	}
+}
+
+// --- traffic split (P2) -------------------------------------------------
+
+// edgeReplicaReadUpstream reports the replica upstream when it is
+// eligible to serve GET/HEAD reads: state serving, container up, and
+// freshness lag within the app's bound (storage.read_replica_max_lag_s,
+// default 30s). Anything else falls back to the primary — the lag
+// guard is the daemon's decision, Caddy only renders what it's given.
+func (d *Daemon) edgeReplicaReadUpstream(orgID, appName string) (string, bool) {
+	st := d.edgeReplicaStatus(tenantKey(orgID, appName))
+	if st == nil || st.State != "serving" || st.Upstream == "" {
+		return "", false
+	}
+	maxLag := 30.0
+	d.metaMu.RLock()
+	if m, ok := d.appMeta[tenantKey(orgID, appName)]; ok && m.ReadReplicaMaxLagS > 0 {
+		maxLag = float64(m.ReadReplicaMaxLagS)
+	}
+	d.metaMu.RUnlock()
+	if st.LagSeconds > maxLag {
+		return "", false
+	}
+	return st.Upstream, true
+}
+
+// edgeReplicaRouteSignature renders the current read-routing decision
+// for every replica-enabled app; the guard loop reapplies Caddy only
+// when this signature changes.
+func (d *Daemon) edgeReplicaRouteSignature() string {
+	d.metaMu.RLock()
+	type ent struct{ org, app string }
+	var apps []ent
+	for _, m := range d.appMeta {
+		if m.ReadReplicas {
+			apps = append(apps, ent{m.OrgID, m.AppName})
+		}
+	}
+	d.metaMu.RUnlock()
+	sort.Slice(apps, func(i, j int) bool {
+		if apps[i].org != apps[j].org {
+			return apps[i].org < apps[j].org
+		}
+		return apps[i].app < apps[j].app
+	})
+	var b strings.Builder
+	for _, a := range apps {
+		up, ok := d.edgeReplicaReadUpstream(a.org, a.app)
+		fmt.Fprintf(&b, "%s/%s=%s:%t;", a.org, a.app, up, ok)
+	}
+	return b.String()
+}
+
+// startEdgeReplicaGuard launches the lag-guard re-render loop once.
+// Lag drifts continuously, so eligibility is re-evaluated on a tick and
+// the route table is only reapplied when the decision set changes.
+func (d *Daemon) startEdgeReplicaGuard() {
+	d.edgeGuardOnce.Do(func() {
+		go func() {
+			t := time.NewTicker(5 * time.Second)
+			defer t.Stop()
+			for range t.C {
+				d.refreshEdgeReplicaRoutes()
+			}
+		}()
+	})
+}
+
+func (d *Daemon) refreshEdgeReplicaRoutes() {
+	sig := d.edgeReplicaRouteSignature()
+	d.edgeGuardMu.Lock()
+	changed := sig != d.edgeRouteSig
+	if changed {
+		d.edgeRouteSig = sig
+	}
+	d.edgeGuardMu.Unlock()
+	if changed {
+		if err := d.router.Reapply(); err != nil {
+			d.audit.Record(AuditEvent{Type: "caddy_apply_failed", Detail: "edge replica lag guard: " + err.Error()})
+		}
 	}
 }
 

@@ -71,20 +71,25 @@ type ReleaseRecord struct {
 const maxReleaseHistory = 5
 
 type RouteEntry struct {
-	OrgID            string          `json:"org_id"`
-	AppName          string          `json:"app_name"`
-	Domain           string          `json:"domain"`
-	ActiveColor      ReleaseColor    `json:"active_color"`
-	ActiveReleaseID  string          `json:"active_release_id"`
-	ActiveUpstream   string          `json:"active_upstream"`
-	StandbyColor     ReleaseColor    `json:"standby_color"`
-	StandbyReleaseID string          `json:"standby_release_id"`
-	StandbyUpstream  string          `json:"standby_upstream"`
-	CanaryWeight     int             `json:"canary_weight,omitempty"`
-	Halted           bool            `json:"halted"`
-	Private          bool            `json:"private,omitempty"`
-	UpdatedAt        time.Time       `json:"updated_at"`
-	History          []ReleaseRecord `json:"history,omitempty"`
+	OrgID            string       `json:"org_id"`
+	AppName          string       `json:"app_name"`
+	Domain           string       `json:"domain"`
+	ActiveColor      ReleaseColor `json:"active_color"`
+	ActiveReleaseID  string       `json:"active_release_id"`
+	ActiveUpstream   string       `json:"active_upstream"`
+	StandbyColor     ReleaseColor `json:"standby_color"`
+	StandbyReleaseID string       `json:"standby_release_id"`
+	StandbyUpstream  string       `json:"standby_upstream"`
+	CanaryWeight     int          `json:"canary_weight,omitempty"`
+	// ReadUpstream is the edge read-replica upstream rendered into a
+	// GET/HEAD-only route (edge read replicas P2). Populated per-render
+	// by the read-replica provider — never persisted, since the replica
+	// port is re-allocated on every daemon boot.
+	ReadUpstream string          `json:"-"`
+	Halted       bool            `json:"halted"`
+	Private      bool            `json:"private,omitempty"`
+	UpdatedAt    time.Time       `json:"updated_at"`
+	History      []ReleaseRecord `json:"history,omitempty"`
 }
 
 func appendReleaseHistory(history []ReleaseRecord, rec ReleaseRecord) []ReleaseRecord {
@@ -109,15 +114,16 @@ func cloneRouteEntry(entry RouteEntry) RouteEntry {
 }
 
 type CaddyRouter struct {
-	mu           sync.RWMutex
-	routes       map[string]*RouteEntry
-	applier      ProxyApplier
-	healthPathFn func(orgID, appName string) string
-	privateFn    func(orgID, appName string) bool
-	gateAddr     string
-	lastGoodFn   func(caddyfile string)
-	applyErrFn   func(err error)
-	accessLogDir string
+	mu            sync.RWMutex
+	routes        map[string]*RouteEntry
+	applier       ProxyApplier
+	healthPathFn  func(orgID, appName string) string
+	privateFn     func(orgID, appName string) bool
+	readReplicaFn func(orgID, appName string) (upstream string, ok bool)
+	gateAddr      string
+	lastGoodFn    func(caddyfile string)
+	applyErrFn    func(err error)
+	accessLogDir  string
 }
 
 func NewCaddyRouter() *CaddyRouter {
@@ -170,6 +176,15 @@ func (r *CaddyRouter) SetGateAddr(addr string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.gateAddr = addr
+}
+
+// SetReadReplicaProvider supplies the edge read-replica upstream for an
+// app when its replica is eligible to serve reads (serving + within lag
+// bound). The daemon owns the lag decision; the router only renders.
+func (r *CaddyRouter) SetReadReplicaProvider(fn func(orgID, appName string) (string, bool)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.readReplicaFn = fn
 }
 
 func (r *CaddyRouter) SetLastGoodWriter(fn func(caddyfile string)) {
@@ -225,6 +240,11 @@ func (r *CaddyRouter) applyTableLocked() error {
 		}
 		if r.privateFn != nil && r.privateFn(e.OrgID, e.AppName) {
 			entries[len(entries)-1].Private = true
+		}
+		if r.readReplicaFn != nil {
+			if up, ok := r.readReplicaFn(e.OrgID, e.AppName); ok && up != "" {
+				entries[len(entries)-1].ReadUpstream = up
+			}
 		}
 	}
 	table := renderRouteTable(entries, healthPaths, r.accessLogDir, r.gateAddr)
@@ -564,7 +584,18 @@ func renderCaddyfile(entry RouteEntry, healthPath, accessLogDir, gateAddr string
 		}
 		b.WriteString("\n\t}\n")
 	}
-	b.WriteString("\tencode zstd gzip\n\treverse_proxy ")
+	b.WriteString("\tencode zstd gzip\n")
+	if entry.ReadUpstream != "" {
+		// Edge read replicas P2: GET/HEAD go to the read-only replica,
+		// everything else falls through to the primary route below.
+		// The daemon only sets ReadUpstream while lag is within bound.
+		b.WriteString("\t@reads method GET HEAD\n\treverse_proxy @reads ")
+		b.WriteString(entry.ReadUpstream)
+		b.WriteString(" {\n\t\thealth_uri ")
+		b.WriteString(healthPath)
+		b.WriteString("\n\t\thealth_interval 5s\n\t\tlb_try_duration 2s\n\t}\n")
+	}
+	b.WriteString("\treverse_proxy ")
 	b.WriteString(entry.ActiveUpstream)
 	if entry.CanaryWeight > 0 && entry.StandbyUpstream != "" {
 		activeWeight := 100 - entry.CanaryWeight

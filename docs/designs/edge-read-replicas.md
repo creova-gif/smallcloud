@@ -1,6 +1,7 @@
 # Edge read replicas — serving app reads off Litestream replicas
 
-Status: draft for review
+Status: P1 + P2 implemented (traffic split + lag guard shipped);
+P3 (multi-edge placement/failover) outstanding
 Gate: this doc precedes implementation (per-phase design-doc gate)
 Plan ref: next-wave EXP-E "edge reads" (deferred from EXP-E lifecycle
 scope to EXP-B, now unblocked — hosted CP + managed buckets shipped);

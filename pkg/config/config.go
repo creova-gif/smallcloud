@@ -60,10 +60,11 @@ type BudgetConfig struct {
 }
 
 type StorageConfig struct {
-	SQLitePath   string `json:"sqlite_path"`
-	ReplicaURL   string `json:"replica_url"`
-	SyncMs       int    `json:"sync_ms"`
-	ReadReplicas bool   `json:"read_replicas"`
+	SQLitePath         string `json:"sqlite_path"`
+	ReplicaURL         string `json:"replica_url"`
+	SyncMs             int    `json:"sync_ms"`
+	ReadReplicas       bool   `json:"read_replicas"`
+	ReadReplicaMaxLagS int    `json:"read_replica_max_lag_s"`
 }
 
 func LoadFile(path string) (*Config, error) {
@@ -275,6 +276,12 @@ func assignField(cfg *Config, section, key, rawVal string) error {
 			return fmt.Errorf("invalid bool %q: %w", rawVal, err)
 		}
 		cfg.Storage.ReadReplicas = val
+	case "storage.read_replica_max_lag_s", "read_replica_max_lag_s":
+		val, err := strconv.Atoi(rawVal)
+		if err != nil {
+			return fmt.Errorf("invalid integer %q: %w", rawVal, err)
+		}
+		cfg.Storage.ReadReplicaMaxLagS = val
 	default:
 		return fmt.Errorf("unknown configuration field %q", fullKey)
 	}
@@ -345,6 +352,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Storage.SyncMs < 50 || c.Storage.SyncMs > 60000 {
 		return fmt.Errorf("storage.sync_ms must be between 50 and 60000, got %d", c.Storage.SyncMs)
+	}
+	if c.Storage.ReadReplicaMaxLagS != 0 && (c.Storage.ReadReplicaMaxLagS < 5 || c.Storage.ReadReplicaMaxLagS > 300) {
+		return fmt.Errorf("storage.read_replica_max_lag_s must be between 5 and 300, got %d", c.Storage.ReadReplicaMaxLagS)
 	}
 	if err := ValidateEnvEntries(c.Env); err != nil {
 		return err

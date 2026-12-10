@@ -140,11 +140,73 @@ budget.max_monthly_usd = 10
 budget.alert_at_pct = 80
 budget.hard_stop = true
 storage.read_replicas = true
+storage.read_replica_max_lag_s = 45
 `))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !cfg.Storage.ReadReplicas {
 		t.Fatal("read_replicas not parsed")
+	}
+	if cfg.Storage.ReadReplicaMaxLagS != 45 {
+		t.Fatalf("read_replica_max_lag_s=%d", cfg.Storage.ReadReplicaMaxLagS)
+	}
+}
+
+func TestEdgeReplicaReadUpstreamLagGuard(t *testing.T) {
+	dir := t.TempDir()
+	d := NewDaemon(filepath.Join(dir, "cgroups"), filepath.Join(dir, "replicas"))
+	d.SetStateDir(dir, 1<<20)
+	defer d.edgeReplicas().Shutdown()
+
+	key := tenantKey("org", "app")
+	d.metaMu.Lock()
+	d.appMeta[key] = AppMeta{OrgID: "org", AppName: "app", ReadReplicas: true}
+	d.metaMu.Unlock()
+
+	sup := d.edgeReplicas()
+	// Fresh serving replica → eligible.
+	sup.mu.Lock()
+	sup.reps[key] = &edgeReplica{key: key, state: "serving",
+		upstream: "127.0.0.1:19000", lastSyncAt: time.Now()}
+	sup.mu.Unlock()
+	up, ok := d.edgeReplicaReadUpstream("org", "app")
+	if !ok || up != "127.0.0.1:19000" {
+		t.Fatalf("fresh replica not eligible: up=%q ok=%v", up, ok)
+	}
+
+	// Stale beyond default 30s bound → falls back to primary.
+	sup.mu.Lock()
+	sup.reps[key].lastSyncAt = time.Now().Add(-45 * time.Second)
+	sup.mu.Unlock()
+	if _, ok := d.edgeReplicaReadUpstream("org", "app"); ok {
+		t.Fatal("replica beyond max lag must not serve reads")
+	}
+
+	// App-level override widens the bound.
+	d.metaMu.Lock()
+	m := d.appMeta[key]
+	m.ReadReplicaMaxLagS = 120
+	d.appMeta[key] = m
+	d.metaMu.Unlock()
+	if _, ok := d.edgeReplicaReadUpstream("org", "app"); !ok {
+		t.Fatal("replica within app-configured lag bound should serve reads")
+	}
+
+	// Non-serving states never route reads, regardless of freshness.
+	for _, state := range []string{"syncing", "stale", "error", "missing_binary", "no_replica"} {
+		sup.mu.Lock()
+		sup.reps[key].state = state
+		sup.reps[key].lastSyncAt = time.Now()
+		sup.mu.Unlock()
+		if _, ok := d.edgeReplicaReadUpstream("org", "app"); ok {
+			t.Fatalf("state %s must not serve reads", state)
+		}
+	}
+
+	// Signature reflects eligibility for the re-render guard.
+	sig := d.edgeReplicaRouteSignature()
+	if !strings.Contains(sig, "org/app=127.0.0.1:19000:false") && !strings.Contains(sig, "org/app=:false") {
+		t.Fatalf("unexpected signature %q", sig)
 	}
 }
