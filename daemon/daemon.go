@@ -47,6 +47,7 @@ type AppMeta struct {
 	Preview       *PreviewMeta      `json:"preview,omitempty"`
 	ReplicaURL    string            `json:"replica_url,omitempty"`
 	SyncMs        int               `json:"sync_ms,omitempty"`
+	ReadReplicas  bool              `json:"read_replicas,omitempty"`
 	// Releases snapshots the container spec per release ID so restarting
 	// an older release (standby/rollback/recovery) uses the config it
 	// was deployed with, not whatever the newest deploy changed.
@@ -54,16 +55,17 @@ type AppMeta struct {
 }
 
 type AppStatus struct {
-	OrgID         string            `json:"org_id"`
-	AppName       string            `json:"app_name"`
-	Route         RouteEntry        `json:"route"`
-	Budget        AppBudgetState    `json:"budget"`
-	LastSnapshot  *SnapshotMetadata `json:"last_snapshot,omitempty"`
-	MeteringStale bool              `json:"metering_stale,omitempty"`
-	Litestream    *ReplicaStatus    `json:"litestream,omitempty"`
-	Usage         *AppUsage         `json:"usage,omitempty"`
-	Visibility    string            `json:"visibility,omitempty"`
-	SourceRef     string            `json:"source_ref,omitempty"`
+	OrgID         string             `json:"org_id"`
+	AppName       string             `json:"app_name"`
+	Route         RouteEntry         `json:"route"`
+	Budget        AppBudgetState     `json:"budget"`
+	LastSnapshot  *SnapshotMetadata  `json:"last_snapshot,omitempty"`
+	MeteringStale bool               `json:"metering_stale,omitempty"`
+	Litestream    *ReplicaStatus     `json:"litestream,omitempty"`
+	EdgeReplica   *EdgeReplicaStatus `json:"edge_replica,omitempty"`
+	Usage         *AppUsage          `json:"usage,omitempty"`
+	Visibility    string             `json:"visibility,omitempty"`
+	SourceRef     string             `json:"source_ref,omitempty"`
 }
 
 // AppUsage is the since-boot request/egress counter diagnostic surfaced
@@ -159,6 +161,7 @@ type Daemon struct {
 	tunnelRunning  atomic.Bool
 	tunnelCancel   atomic.Pointer[context.CancelFunc]
 	egress         atomic.Pointer[egressConfig]
+	edgeReps       atomic.Pointer[EdgeReplicaSupervisor]
 }
 
 // egressConfig is the daemon-level EdgeGate wiring (SMALLCLOUD_EGRESS=
@@ -213,6 +216,8 @@ func (d *Daemon) SetStateDir(dir string, maxUploadBytes int64) {
 	d.stateDir.Store(&dir)
 	d.sources = NewSourceStore(filepath.Join(dir, "builds"), maxUploadBytes)
 	d.litestream.Store(NewLitestreamSupervisor(dir, func(e AuditEvent) { d.audit.Record(e) }))
+	d.edgeReps.Store(NewEdgeReplicaSupervisor(dir, d.storage.ReplicaDir(),
+		func(e AuditEvent) { d.audit.Record(e) }, d.releasePort))
 }
 
 // Sources returns the content-addressed source store, or nil until
@@ -409,6 +414,9 @@ func (d *Daemon) ReconcileReplicas() {
 func (d *Daemon) ShutdownLitestream() {
 	if r := d.replicas(); r != nil {
 		r.Shutdown()
+	}
+	if s := d.edgeReplicas(); s != nil {
+		s.Shutdown()
 	}
 }
 
@@ -878,6 +886,12 @@ func (d *Daemon) ReconcileContainers(ctx context.Context) {
 					Detail:  err.Error(),
 				})
 			}
+		}
+		d.metaMu.RLock()
+		meta, hasMeta := d.appMeta[tenantKey(route.OrgID, route.AppName)]
+		d.metaMu.RUnlock()
+		if hasMeta && meta.ReadReplicas && route.ActiveReleaseID != "" {
+			d.restartEdgeReplica(route.OrgID, route.AppName, meta, route.ActiveReleaseID)
 		}
 	}
 }
@@ -1431,13 +1445,14 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 		replicaURL = d.managedReplicaURL(cfg.App.OrgID, cfg.App.Name)
 	}
 	d.appMeta[key] = AppMeta{
-		OrgID:       cfg.App.OrgID,
-		AppName:     cfg.App.Name,
-		Domain:      cfg.App.Domain,
-		Healthcheck: cfg.App.Healthcheck,
-		SQLitePath:  cfg.Storage.SQLitePath,
-		ReplicaURL:  replicaURL,
-		SyncMs:      cfg.Storage.SyncMs,
+		OrgID:        cfg.App.OrgID,
+		AppName:      cfg.App.Name,
+		Domain:       cfg.App.Domain,
+		Healthcheck:  cfg.App.Healthcheck,
+		SQLitePath:   cfg.Storage.SQLitePath,
+		ReplicaURL:   replicaURL,
+		SyncMs:       cfg.Storage.SyncMs,
+		ReadReplicas: cfg.Storage.ReadReplicas,
 		AppDir: func() string {
 			p, err := filepath.Abs(buildDir)
 			if err != nil {
@@ -1598,6 +1613,7 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 	})
 	d.persistNow()
 	d.startReplica(cfg)
+	d.maybeStartEdgeReplica(cfg, buildDir, releaseID)
 
 	return &DeploymentResult{
 		OrgID:        cfg.App.OrgID,
@@ -1868,6 +1884,7 @@ func (d *Daemon) DeleteApp(orgID, appName string) error {
 		ReleaseID: route.ActiveReleaseID,
 	})
 	d.stopReplica(orgID, appName)
+	d.stopEdgeReplica(orgID, appName)
 	d.persistNow()
 
 	return nil
@@ -1910,6 +1927,7 @@ func (d *Daemon) Status(orgID, appName string) (AppStatus, error) {
 		MeteringStale: d.MeteringStale(),
 		LastSnapshot:  snapCopy,
 		Litestream:    d.replicaStatus(tenantKey(orgID, appName)),
+		EdgeReplica:   d.edgeReplicaStatus(tenantKey(orgID, appName)),
 		Usage:         d.usageFor(orgID, appName),
 		Visibility:    visibility,
 		SourceRef:     sourceRef,
