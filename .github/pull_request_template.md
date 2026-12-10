@@ -7,6 +7,12 @@ Describe the changes in this pull request and link any related issues or ADRs.
 - [ ] Documentation / templates
 - [ ] Refactor / chore
 
+## Moat Check (see docs/strategy/moat-register.yaml)
+- [ ] This change strengthens a registered moat (name it), OR
+- [ ] It is necessary infrastructure/usability/security work that does not weaken any moat
+- [ ] If it changes a moat's capabilities/maturity, `docs/strategy/moat-register.yaml` is updated in this PR
+- [ ] No verified claim is made without evidence (tests, eval harness, or docs)
+
 ## Verification Checklist
 - [ ] `test -z "$(gofmt -l .)"` passes
 - [ ] `go vet ./...` passes
