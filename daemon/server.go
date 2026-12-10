@@ -1383,6 +1383,25 @@ func (d *Daemon) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		out := d.handlePREvent(ev, delivery)
 		writeHTTPJSON(w, http.StatusAccepted, out)
+	case "installation", "installation_repositories":
+		inst, repos, action, ok := parseGitHubInstallationEvent(eventType, body)
+		if !ok {
+			writeHTTPJSON(w, http.StatusAccepted, webhookOutcome{Deploy: false, Reason: "event_ignored"})
+			return
+		}
+		switch action {
+		case "deleted":
+			d.upsertInstallation(inst, nil, true)
+		case "repos_added", "repos_removed":
+			d.mergeInstallationRepos(inst, repos, action == "repos_added")
+		default:
+			d.upsertInstallation(inst, repos, false)
+		}
+		d.Audit().Record(AuditEvent{
+			Type:   "github_app_install",
+			Detail: fmt.Sprintf("installation=%d account=%s action=%s", inst.ID, inst.AccountLogin, action),
+		})
+		writeHTTPJSON(w, http.StatusAccepted, webhookOutcome{Deploy: false, Reason: "installation_" + action})
 	default:
 		writeHTTPJSON(w, http.StatusAccepted, webhookOutcome{Deploy: false, Reason: "event_ignored"})
 	}
