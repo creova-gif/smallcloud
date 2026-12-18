@@ -8,3 +8,17 @@
 3. **Testing & Verification:** Every PR must include deterministic unit tests. Never claim benchmarks without running them.
 4. **Security:** Never commit `.env` files, API keys, or PII/PHI fixtures.
 5. **Moat-Driven Engineering:** smallcloud's competitive advantages are tracked in `docs/strategy/moat-register.yaml` (narrative: `docs/strategy/COMPETITIVE_MOATS.md`). Every significant PR must state which moat it strengthens (or why the change is necessary for usability/reliability/security). Never claim a moat maturity level (M0–M6) without an evidence reference in the register; never weaken an existing moat (e.g. honest degraded states, budget hard-stops, audit trail) without an explicit ADR. Update the register in the same PR when a change alters a moat's capabilities, maturity, or next milestone.
+
+
+## Moat-Driven Product Engineering Policy (Permanent Directive)
+
+Every engineering task, architecture decision, and pull request in this repository MUST treat competitive defensibility as a first-class engineering requirement:
+
+1. **Build Product + Moats Together:** Never ship easily replicated CRUD wrappers or defer defensibility to post-launch.
+2. **Seven-Moat Evaluation:** Evaluate significant features against the seven moats — **Process Power**, **Proprietary Resources**, **Switching Costs** (value-driven, never data hostage), **Counter-Positioning**, **Brand Trust**, **Network Effects** (only where genuinely applicable), and **Scale Economies** — prioritizing the 2–3 primary moats documented in `docs/strategy/moat-register.yaml`.
+3. **Honest Moat Maturity Gates (M0–M6):**
+   - `M0` Hypothesis → `M1` Research → `M2` Prototype → `M3` Verified (reproducible benchmark) → `M4` Commercial (paying customer validation) → `M5` Compounding → `M6` Durable.
+   - Never classify a documented plan as an implemented moat or a prototype as a proven durable advantage.
+4. **Replication Challenge:** Before major milestones, test what a competitor with frontier AI coding agents could clone in 24h / 1 week / 3 months and harden the multi-year defensible core.
+5. **Lawful Data Rights & Portability:** Never train on or reuse customer data without explicit authorization. Keep customer data exportable and portable.
+6. **Living Moat Register:** Update `docs/strategy/moat-register.yaml` whenever capabilities, benchmarks, or maturity gates advance.
