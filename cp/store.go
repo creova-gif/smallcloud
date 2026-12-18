@@ -194,6 +194,10 @@ type Store struct {
 	// placements records where each org/app was last deployed —
 	// the CP-3 "App.placement" equivalent until CP grows app records.
 	placements map[string]Placement
+	// githubApps is the per-org GitHub App registry (EXP-F P2): the
+	// App credentials from the manifest flow plus the installation
+	// records that resolve repo→installation for token vending.
+	githubApps map[string]OrgGitHubApp
 
 	// loadErr records a backend Load failure. Durable state that cannot
 	// be read must never be silently replaced by an empty snapshot —
@@ -227,6 +231,7 @@ type persisted struct {
 	Metering        []MeteredSpend               `json:"metering"`
 	Buckets         map[string]ManagedBucket     `json:"buckets"`
 	Placements      map[string]Placement         `json:"placements"`
+	GitHubApps      map[string]OrgGitHubApp      `json:"github_apps,omitempty"`
 }
 
 func NewStore(path string) *Store {
@@ -314,6 +319,7 @@ func newStoreWithBackend(b stateBackend) *Store {
 		subs:            make(map[string]Subscription),
 		buckets:         make(map[string]ManagedBucket),
 		placements:      make(map[string]Placement),
+		githubApps:      make(map[string]OrgGitHubApp),
 	}
 	s.load()
 	return s
@@ -396,6 +402,9 @@ func (s *Store) applyPersisted(p *persisted) {
 	if p.Placements != nil {
 		s.placements = p.Placements
 	}
+	if p.GitHubApps != nil {
+		s.githubApps = p.GitHubApps
+	}
 }
 
 // persistLocked writes the durable snapshot. Caller holds s.mu. Unlike the
@@ -409,6 +418,7 @@ func (s *Store) persistLocked() error {
 		RepoVerified: s.repoVerified, RepoClaimProofs: s.repoClaimProofs,
 		Subs:     s.subs,
 		Metering: s.metering, Buckets: s.buckets, Placements: s.placements,
+		GitHubApps: s.githubApps,
 	})
 	if err != nil {
 		s.lastPersistErr = err

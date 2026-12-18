@@ -15,6 +15,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/creova-gif/smallcloud/cp"
+	"github.com/creova-gif/smallcloud/pkg/githubapp"
 )
 
 func testAppKey(t *testing.T) *rsa.PrivateKey {
@@ -28,8 +31,8 @@ func testAppKey(t *testing.T) *rsa.PrivateKey {
 
 func TestMintAppJWTVerifies(t *testing.T) {
 	key := testAppKey(t)
-	creds := &appCredentials{appID: 42, key: key}
-	jwt, err := creds.mintAppJWT(time.Now())
+	creds := &githubapp.Credentials{AppID: 42, Key: key}
+	jwt, err := creds.MintJWT(time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,10 +68,10 @@ func TestAppCredentialsFromEnv(t *testing.T) {
 	t.Setenv("SMALLCLOUD_GITHUB_APP_ID", "99")
 	t.Setenv("SMALLCLOUD_GITHUB_APP_PRIVATE_KEY", string(pemBytes))
 	c := appCredentialsFromEnv()
-	if c == nil || c.appID != 99 {
+	if c == nil || c.AppID != 99 {
 		t.Fatalf("creds=%+v", c)
 	}
-	if _, err := c.mintAppJWT(time.Now()); err != nil {
+	if _, err := c.MintJWT(time.Now()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -92,11 +95,11 @@ func TestAppMinterTokenForCaches(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	m := newGitHubAppMinter(&appCredentials{appID: 1, key: key})
-	m.apiBase = srv.URL
+	m := newGitHubAppMinter(&githubapp.Credentials{AppID: 1, Key: key})
+	m.APIBase = srv.URL
 	ctx := context.Background()
 	for i := 0; i < 3; i++ {
-		tok, err := m.tokenFor(ctx, 7)
+		tok, _, err := m.TokenFor(ctx, 7)
 		if err != nil || tok != "ghs_inst" {
 			t.Fatalf("tok=%q err=%v", tok, err)
 		}
@@ -118,8 +121,8 @@ func TestGitTokenSourceFallback(t *testing.T) {
 		})
 	}))
 	defer srv.Close()
-	m := newGitHubAppMinter(&appCredentials{appID: 1, key: key})
-	m.apiBase = srv.URL
+	m := newGitHubAppMinter(&githubapp.Credentials{AppID: 1, Key: key})
+	m.APIBase = srv.URL
 
 	ts := &gitTokenSource{
 		pat:    "ghp_pat",
@@ -141,8 +144,8 @@ func TestGitTokenSourceFallback(t *testing.T) {
 		t.Fatalf("mints=%d", calls)
 	}
 	// Mint failure degrades to PAT, not an error.
-	m2 := newGitHubAppMinter(&appCredentials{appID: 1, key: key})
-	m2.apiBase = "http://127.0.0.1:1"
+	m2 := newGitHubAppMinter(&githubapp.Credentials{AppID: 1, Key: key})
+	m2.APIBase = "http://127.0.0.1:1"
 	ts.minter = m2
 	if got := ts.TokenFor(context.Background(), "acme/app"); got != "ghp_pat" {
 		t.Fatalf("degraded=%q", got)
@@ -164,6 +167,83 @@ func TestInstallationForRepo(t *testing.T) {
 	}
 	if _, ok := d.installationForRepo("dead/x"); ok {
 		t.Fatal("suspended install must not resolve")
+	}
+}
+
+// TestCloudGitTokenVending exercises the EXP-F P2 end-to-end path: a
+// linked daemon with no local App creds pulls a repo-scoped
+// installation token from the hosted CP, which mints against the App
+// private key it alone holds.
+func TestCloudGitTokenVending(t *testing.T) {
+	key := testAppKey(t)
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+
+	var mintCalls int
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/app/installations/55/access_tokens" && r.Method == http.MethodPost {
+			mintCalls++
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"token":      "ghs_vended",
+				"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			})
+			return
+		}
+		t.Errorf("unexpected github call %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer gh.Close()
+
+	store := cp.NewStore(t.TempDir() + "/cp-state.json")
+	cpSrv := cp.NewServer(store)
+	cpSrv.SetGitHubAppConfig(cp.GitHubAppConfig{
+		APIBase: gh.URL, PublicURL: "http://cp.local",
+		ClientID: "id", ClientSecret: "sec",
+	})
+	cpHTTP := httptest.NewServer(cpSrv.Handler())
+	defer cpHTTP.Close()
+
+	acct, _ := store.CreateAccount("dev@x.io")
+	org, err := store.CreateOrg(acct.ID, "acme", "linked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := store.CreateLink(org.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetGitHubApp(cp.OrgGitHubApp{
+		OrgID: org.ID, AppID: 777, Slug: "smallcloud-acme",
+		PEM: string(pemBytes),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertGitHubInstallation(org.ID, githubapp.Installation{
+		ID: 55, AppID: 777, AccountLogin: "acme", RepositorySelection: "selected",
+	}, []string{"acme/api"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	if _, err := d.CloudRegister(context.Background(), cpHTTP.URL, link.Code, "box"); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	ts := d.tokenSource()
+	ctx := context.Background()
+
+	if got := ts.TokenFor(ctx, "acme/api"); got != "ghs_vended" {
+		t.Fatalf("vended token=%q", got)
+	}
+	// Cached — second fetch for the same repo doesn't re-mint at CP or GitHub.
+	if got := ts.TokenFor(ctx, "acme/api"); got != "ghs_vended" {
+		t.Fatalf("cached token=%q", got)
+	}
+	if mintCalls != 1 {
+		t.Fatalf("mint calls=%d", mintCalls)
+	}
+	// Uncovered repo → CP 404 → negative-cached → falls through to "".
+	if got := ts.TokenFor(ctx, "other/repo"); got != "" {
+		t.Fatalf("uncovered repo token=%q", got)
 	}
 }
 

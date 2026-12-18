@@ -149,6 +149,8 @@ type Daemon struct {
 	appMu          sync.Mutex
 	appMinterInit  bool
 	appMinterCache *githubAppMinter
+	gitTokMu       sync.Mutex
+	gitTokCache    map[string]gitTokenCacheEntry
 	deliveriesMu   sync.Mutex
 	deliveries     map[string]time.Time
 	gitopsSem      chan struct{}
