@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/creova-gif/smallcloud/pkg/githubapp"
 )
 
 const (
@@ -91,6 +93,19 @@ type Server struct {
 	whMu   sync.Mutex
 	whHits map[string]int
 	whWin  time.Time
+
+	// GitHub App flow (EXP-F P2, cp/githubapp.go): API base, public
+	// URL for manifest redirects, the CP's OAuth app credentials for
+	// code conversion, plus per-org token minters and in-flight
+	// manifest/install nonces.
+	ghMu           sync.Mutex
+	githubAPI      string
+	githubPublic   string
+	ghClientID     string
+	ghClientSecret string
+	githubHTTP     *http.Client
+	minters        map[string]*githubapp.Minter
+	pending        map[string]pendingFlow
 }
 
 type regAttempt struct {
@@ -205,6 +220,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/subscription", s.handleGetSubscription)
 	mux.HandleFunc("GET /v1/metering", s.handleMetering)
 	mux.HandleFunc("GET /v1/daemons/bucket", s.handleDaemonBucket)
+	mux.HandleFunc("GET /v1/daemons/github-token", s.handleDaemonGitHubToken)
+	// EXP-F P2: hosted GitHub App manifest → install → token vending.
+	mux.HandleFunc("GET /v1/github-app/manifest", s.handleGitHubAppManifest)
+	mux.HandleFunc("GET /v1/github-app/callback", s.handleGitHubAppCallback)
+	mux.HandleFunc("GET /v1/github-app/install", s.handleGitHubAppInstall)
+	mux.HandleFunc("GET /v1/github-app/install/callback", s.handleGitHubAppInstallCallback)
 	// CP-3: hosted worker provisioning + placement surface.
 	mux.HandleFunc("POST /v1/orgs/{id}/worker-link", s.handleWorkerLink)
 	mux.HandleFunc("GET /v1/placement", s.handlePlacement)
@@ -1520,6 +1541,14 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	body, ok := readTaskBody(w, r)
 	if !ok {
+		return
+	}
+	// Installation-lifecycle events feed the hosted GitHub App registry
+	// (EXP-F P2) before repo routing — they carry app_id, not a
+	// repository binding, so they would otherwise fall through to
+	// unbound_repo.
+	if s.applyGitHubAppEvent(r.Header.Get("X-GitHub-Event"), body) {
+		writeJSON(w, http.StatusAccepted, map[string]string{"outcome": "registry_updated"})
 		return
 	}
 	var peek struct {

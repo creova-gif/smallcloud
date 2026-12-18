@@ -8,7 +8,9 @@
 //	SMALLCLOUD_CP_STORE       state backend: json (default) | sqlite[:path] | postgres://dsn
 //	SMALLCLOUD_STRIPE_WEBHOOK_SECRET  whsec_ for /v1/webhooks/stripe
 //	STRIPE_SECRET_KEY / STRIPE_PRICE_ID   subscription checkout (POST /v1/billing/checkout)
-//	SMALLCLOUD_CP_PUBLIC_URL  base URL for checkout redirects (default http://addr)
+//	SMALLCLOUD_CP_PUBLIC_URL  base URL for checkout redirects + github-app manifest flow (default http://addr)
+//	SMALLCLOUD_GITHUB_OAUTH_CLIENT_ID / _SECRET  CP's GitHub OAuth app creds — enable the EXP-F hosted GitHub App flow
+//	SMALLCLOUD_GITHUB_API     GitHub API base override (tests/GHE; default https://api.github.com)
 //	SMALLCLOUD_HOSTED_COMPUTE "true" flips the THREAT_MODEL §4.2 hosted gate —
 //	                        only set once compute isolation actually exists
 //	SMALLCLOUD_TLS_CERT / SMALLCLOUD_TLS_KEY  serve TLS (pair, or neither)
@@ -123,6 +125,27 @@ func run() int {
 		}
 	} else {
 		fmt.Fprintln(os.Stderr, "smallcloud-cp: managed replica storage disabled (set SMALLCLOUD_S3_BUCKET/ACCESS_KEY/SECRET_KEY to enable)")
+	}
+
+	// EXP-F P2: hosted GitHub App flow — per-org Apps created via the
+	// manifest flow, OAuth install redirects, and CP-side installation
+	// token vending so hosted daemons never hold the App private key.
+	// Requires the CP's own GitHub OAuth app credentials (used only to
+	// authenticate /app-manifests/{code}/conversions).
+	ghPub := strings.TrimSpace(os.Getenv("SMALLCLOUD_CP_PUBLIC_URL"))
+	if ghPub == "" {
+		ghPub = "http://" + addr
+	}
+	srv.SetGitHubAppConfig(cp.GitHubAppConfig{
+		APIBase:      strings.TrimSpace(os.Getenv("SMALLCLOUD_GITHUB_API")),
+		PublicURL:    ghPub,
+		ClientID:     strings.TrimSpace(os.Getenv("SMALLCLOUD_GITHUB_OAUTH_CLIENT_ID")),
+		ClientSecret: strings.TrimSpace(os.Getenv("SMALLCLOUD_GITHUB_OAUTH_CLIENT_SECRET")),
+	})
+	if strings.TrimSpace(os.Getenv("SMALLCLOUD_GITHUB_OAUTH_CLIENT_ID")) != "" {
+		fmt.Fprintln(os.Stderr, "smallcloud-cp: github app flow enabled (/v1/github-app/*)")
+	} else {
+		fmt.Fprintln(os.Stderr, "smallcloud-cp: github app flow disabled (set SMALLCLOUD_GITHUB_OAUTH_CLIENT_ID/SECRET to enable)")
 	}
 
 	tlsCert := strings.TrimSpace(os.Getenv("SMALLCLOUD_TLS_CERT"))
