@@ -1,6 +1,8 @@
 # EXP-F completion — installable GitHub App credentials
 
-Status: draft for review
+Status: implemented through P2 (daemon P1 in #16; hosted CP P2 adds
+pkg/githubapp shared client, cp/githubapp.go registry + manifest/install
+flow, /v1/daemons/github-token vending, daemon cloudGitToken pull)
 Gate: this doc precedes implementation (per-phase design-doc gate)
 Plan ref: next-wave EXP-F — "installable GitHub App — per-installation
 creds"; completes `docs/designs/expf-github-webhooks.md`'s deferred
@@ -122,7 +124,15 @@ App's secret anyway, but the check is cheap defense-in-depth).
   install redirect for customer orgs, per-org installation records in
   `cp_state`, CP-side token minting so hosted daemons never see the
   App private key (they receive short-lived installation tokens via
-  the existing managed-bucket-style credential pull).
+  the existing managed-bucket-style credential pull). **Shipped:**
+  `pkg/githubapp` shared client (JWT, token mint/cache, manifest
+  exchange, webhook parse, repo resolution), `cp/githubapp.go`
+  (`OrgGitHubApp` in `cp_state`, manifest/callback/install routes,
+  `GET /v1/daemons/github-token`, `applyGitHubAppEvent` webhook hook),
+  daemon `cloudGitToken` pull in the `TokenSource` chain
+  (local App → CP-vended → PAT). Enabled by
+  `SMALLCLOUD_GITHUB_OAUTH_CLIENT_ID/SECRET` +
+  `SMALLCLOUD_CP_PUBLIC_URL`.
 - **P3:** PR review comments via installation token (the deferred
   item from expf doc), fine-grained permission audit, token-usage
   metrics.
