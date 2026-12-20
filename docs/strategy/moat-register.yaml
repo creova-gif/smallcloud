@@ -132,6 +132,7 @@ moats:
     evidence:
       - "daemon/audit_test.go, daemon/backup_test.go, daemon/export_test.go"
       - "cli/cli_test.go TestCLIExportOrgBundle"
+      - "cp/console/index.html exportOrg() — export surfaced in-product (PR #37)"
     commercial_value: "retention; reduces churn once operational history accumulates; export is also a trust signal that lowers switching anxiety"
     risks:
       - "CP export covers the org's serving daemon (orgs are single-primary today); a hypothetical multi-primary org would need per-daemon bundles merged — documented gap"
