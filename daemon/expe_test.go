@@ -147,6 +147,8 @@ func TestDrillNoReplica(t *testing.T) {
 
 func TestDrillEmitsReceipt(t *testing.T) {
 	d := NewDaemon(t.TempDir(), t.TempDir())
+	stateDir := t.TempDir()
+	d.SetStateDir(stateDir, 1<<20)
 	d.SetRuntime(&stubContainerRuntime{upstream: "127.0.0.1:18001"})
 	cfg := sampleConfig()
 	cfg.Storage.ReplicaURL = "s3://bucket/micro-crm"
@@ -179,6 +181,26 @@ func TestDrillEmitsReceipt(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("expected litestream_drill audit")
+	}
+
+	// The receipt is queryable state, not just a log line: /v1/status
+	// exposes it and it survives a state reload (MOAT-TRUST-04).
+	st, err := d.Status(cfg.App.OrgID, cfg.App.Name)
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if st.LastDrill == nil || st.LastDrill.RPOBoundMs != rec.RPOBoundMs ||
+		st.LastDrill.DrillAt != rec.DrillAt || st.LastDrill.RestoredRunning != rec.RestoredRunning {
+		t.Fatalf("status last_drill = %+v, want %+v", st.LastDrill, rec)
+	}
+
+	d2 := NewDaemon(t.TempDir(), t.TempDir())
+	if err := d2.LoadState(filepath.Join(stateDir, "state.json")); err != nil {
+		t.Fatalf("reload state: %v", err)
+	}
+	meta := d2.appMeta[tenantKey(cfg.App.OrgID, cfg.App.Name)]
+	if meta.LastDrill == nil || meta.LastDrill.RPOBoundMs != rec.RPOBoundMs {
+		t.Fatalf("persisted last_drill = %+v, want rpo_bound_ms=%d", meta.LastDrill, rec.RPOBoundMs)
 	}
 }
 

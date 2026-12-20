@@ -58,6 +58,10 @@ type AppMeta struct {
 	// twin hosted on this daemon for another node's app. Never owns a
 	// route, budget entry, or domain.
 	Shadow bool `json:"shadow,omitempty"`
+	// LastDrill is the most recent failover-drill receipt (EXP-E) —
+	// persisted so the measured RPO survives restarts and surfaces in
+	// status/console (MOAT-TRUST-04).
+	LastDrill *DrillReceipt `json:"last_drill,omitempty"`
 	// Releases snapshots the container spec per release ID so restarting
 	// an older release (standby/rollback/recovery) uses the config it
 	// was deployed with, not whatever the newest deploy changed.
@@ -77,6 +81,7 @@ type AppStatus struct {
 	Visibility    string             `json:"visibility,omitempty"`
 	SourceRef     string             `json:"source_ref,omitempty"`
 	Shadow        bool               `json:"shadow,omitempty"`
+	LastDrill     *DrillReceipt      `json:"last_drill,omitempty"`
 }
 
 // AppUsage is the since-boot request/egress counter diagnostic surfaced
@@ -506,6 +511,16 @@ func (d *Daemon) Drill(ctx context.Context, orgID, appName string) (*DrillReceip
 		Detail: fmt.Sprintf("rpo_bound_ms=%d lag_ms=%d restored=%v",
 			receipt.RPOBoundMs, receipt.ReplicaLagMs, receipt.RestoredRunning),
 	})
+	// Persist the receipt on the app meta so the measured RPO is
+	// visible in /v1/status and survives restarts — the audit event
+	// alone is a log line, not a queryable claim.
+	d.metaMu.Lock()
+	if m, ok := d.appMeta[tenantKey(orgID, appName)]; ok {
+		m.LastDrill = receipt
+		d.appMeta[tenantKey(orgID, appName)] = m
+	}
+	d.metaMu.Unlock()
+	d.persistNow()
 	return receipt, nil
 }
 
@@ -1931,6 +1946,11 @@ func (d *Daemon) Status(orgID, appName string) (AppStatus, error) {
 	visibility := meta.Visibility
 	sourceRef := meta.SourceRef
 	shadow := meta.Shadow
+	var lastDrill *DrillReceipt
+	if meta.LastDrill != nil {
+		r := *meta.LastDrill
+		lastDrill = &r
+	}
 	d.metaMu.RUnlock()
 
 	// Shadow replicas (edge P3a) have no route or budget — report
@@ -1963,6 +1983,7 @@ func (d *Daemon) Status(orgID, appName string) (AppStatus, error) {
 		Usage:         d.usageFor(orgID, appName),
 		Visibility:    visibility,
 		SourceRef:     sourceRef,
+		LastDrill:     lastDrill,
 	}, nil
 }
 
@@ -2031,6 +2052,11 @@ func (d *Daemon) ListApps() []AppStatus {
 			snap = &cp
 		}
 
+		var lastDrill *DrillReceipt
+		if meta.LastDrill != nil {
+			r := *meta.LastDrill
+			lastDrill = &r
+		}
 		apps = append(apps, AppStatus{
 			OrgID:        orgID,
 			AppName:      appName,
@@ -2039,6 +2065,7 @@ func (d *Daemon) ListApps() []AppStatus {
 			LastSnapshot: snap,
 			Visibility:   meta.Visibility,
 			SourceRef:    meta.SourceRef,
+			LastDrill:    lastDrill,
 		})
 	}
 
