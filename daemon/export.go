@@ -4,10 +4,12 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,6 +18,61 @@ import (
 
 	"github.com/creova-gif/smallcloud/pkg/config"
 )
+
+// cloudExportUploadHeader is set by the CP on a relayed /v1/export task
+// (ADR-015): its value is a single-use upload token. When present, the
+// daemon streams the finished bundle to the CP's export-upload endpoint
+// instead of returning it through the size-capped tunnel.
+const cloudExportUploadHeader = "X-Smallcloud-Export-Upload"
+
+// exportUploadClient bounds the daemon→CP bundle push. Exports are
+// rare and can be GiB-scale on slow links — 30min is deliberately
+// generous; the CP side caps the body at 4GiB regardless.
+var exportUploadClient = &http.Client{Timeout: 30 * time.Minute}
+
+// uploadExportBundle streams a finished export bundle to the CP's
+// /v1/tunnel/export-upload endpoint, authenticated with this daemon's
+// tunnel credential plus the single-use token the CP minted for this
+// export request.
+func (d *Daemon) uploadExportBundle(ctx context.Context, srcPath, token string) (int64, error) {
+	link := d.cloudLinkSnapshot()
+	if link == nil || strings.TrimSpace(link.CPURL) == "" {
+		return 0, errors.New("daemon is not linked to a control plane")
+	}
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return 0, fmt.Errorf("open export bundle: %w", err)
+	}
+	defer f.Close()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		strings.TrimRight(link.CPURL, "/")+"/v1/tunnel/export-upload", f)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+link.DaemonID+":"+link.Secret)
+	req.Header.Set("X-Export-Token", token)
+	req.Header.Set("Content-Type", "application/gzip")
+
+	resp, err := exportUploadClient.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("upload to control plane: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return 0, fmt.Errorf("control plane rejected upload (%d): %s",
+			resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	var out struct {
+		Stored bool  `json:"stored"`
+		Bytes  int64 `json:"bytes"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || !out.Stored {
+		return 0, fmt.Errorf("bad upload response: %v", err)
+	}
+	return out.Bytes, nil
+}
 
 // Org export (MOAT-SWITCH-03): one-command offboarding bundle —
 // audit history, snapshot lineage, app configs (incl. env — the

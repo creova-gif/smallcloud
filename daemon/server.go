@@ -1596,6 +1596,22 @@ func (d *Daemon) handleExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Hosted path (ADR-015): when the CP relays this request it attaches
+	// a single-use upload token — stream the bundle straight to the CP
+	// instead of returning it through the size-capped tunnel. The task
+	// result is then a small JSON receipt.
+	if token := strings.TrimSpace(r.Header.Get(cloudExportUploadHeader)); token != "" {
+		n, err := d.uploadExportBundle(r.Context(), tmpPath, token)
+		if err != nil {
+			writeHTTPError(w, http.StatusBadGateway, "export upload failed: "+err.Error())
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, map[string]any{
+			"uploaded": true, "bytes": n, "org_id": orgID,
+		})
+		return
+	}
+
 	f, err := os.Open(tmpPath)
 	if err != nil {
 		writeHTTPError(w, http.StatusInternalServerError, err.Error())

@@ -107,6 +107,7 @@ moats:
       - daemon/backup.go snapshots + restore
       - daemon/export.go org export bundle (audit + snapshots + configs + bindings)
       - daemon/server.go GET /v1/export + cli `smallcloud export` (local + remote)
+      - cp/export.go CP-side GET /v1/export + daemon push-upload (ADR-015, bypasses tunnel cap)
       - daemon/server.go /metrics smallcloud_exports_total usage counter
       - daemon/gitops*.go GitHub webhook-driven deploy bindings (EXP-F P1)
       - state.json persistence + boot reconcile (incl. edge replica flag)
@@ -132,9 +133,9 @@ moats:
       - "cli/cli_test.go TestCLIExportOrgBundle"
     commercial_value: "retention; reduces churn once operational history accumulates; export is also a trust signal that lowers switching anxiety"
     risks:
-      - "Export covers one daemon's view of an org; multi-daemon orgs need per-node exports or CP aggregation (documented gap)"
+      - "CP export covers the org's serving daemon (orgs are single-primary today); a hypothetical multi-primary org would need per-daemon bundles merged — documented gap"
       - "Maturity honestly M2 until offboarding is exercised by real usage"
-    next_milestone: "CP-side org export aggregation across linked daemons (hosted path, blocked on chunked tunnel protocol); export usage now measurable via smallcloud_exports_total — awaiting production scrape data"
+    next_milestone: "CP-side org export shipped via daemon push-upload (ADR-015): single-serving-daemon orgs fully covered; true multi-primary-daemon merge remains future work. Export usage measurable via smallcloud_exports_total — awaiting production scrape data"
 
   - id: MOAT-TRUST-04
     name: Honest-state observability and verifiable claims

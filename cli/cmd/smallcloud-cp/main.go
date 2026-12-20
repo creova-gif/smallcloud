@@ -127,6 +127,11 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "smallcloud-cp: managed replica storage disabled (set SMALLCLOUD_S3_BUCKET/ACCESS_KEY/SECRET_KEY to enable)")
 	}
 
+	if exportDir := strings.TrimSpace(os.Getenv("SMALLCLOUD_EXPORT_DIR")); exportDir != "" {
+		srv.SetExportDir(exportDir)
+		fmt.Fprintf(os.Stderr, "smallcloud-cp: export staging dir %s\n", exportDir)
+	}
+
 	// EXP-F P2: hosted GitHub App flow — per-org Apps created via the
 	// manifest flow, OAuth install redirects, and CP-side installation
 	// token vending so hosted daemons never hold the App private key.

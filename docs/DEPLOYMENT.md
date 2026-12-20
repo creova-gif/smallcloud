@@ -168,6 +168,8 @@ smallcloud status ./my-app
 
 Export everything smallcloud holds for one org — the complete audit trail (`audit.jsonl`), repo bindings (`bindings.json`), per-app deploy configs including env (`apps/<app>/app.json`), and each app's snapshot lineage in the same verifiable layout `backup` produces (`apps/<app>/backup/`). This is the data-portability path: a customer can leave with their full operational history in one command. When `SMALLCLOUD_DAEMON_URL` is set the bundle is downloaded from `GET /v1/export?org_id=` and verified locally; scoped `sc_*` tokens may export only their own org.
 
+On the hosted control plane, `smallcloud export` works the same way with `SMALLCLOUD_CP_URL` + `SMALLCLOUD_CP_TOKEN` (account token): `GET /v1/export?org_id=` on the CP relays to the org's linked daemon, which streams the bundle to a single-use upload endpoint rather than through the size-capped tunnel (ADR-015). The CP stages bundles under `SMALLCLOUD_EXPORT_DIR` (default `$TMPDIR/smallcloud-exports`, `0700`), caps uploads at 4 GiB, and deletes each bundle after it is served.
+
 ```bash
 smallcloud export acme /var/backups/smallcloud/acme-export-$(date -u +%Y%m%dT%H%M%SZ).tar.gz
 ```
