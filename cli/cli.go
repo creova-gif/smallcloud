@@ -908,7 +908,7 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 
 func Run(args []string, stateDir string, stdout io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: smallcloud <init|doctor|package|deploy|rollback|status|budget|org-quota|meter|rollover|list|destroy|events|logs|canary|canary-reconcile|previews|preview-delete|bind|unbind|bindings|alerts|alert-add|alert-del|alert-channel|alert-channel-set|alert-channel-del|drill|restore|token|cloud|prune|verify-snapshot|backup|restore-bundle|nodes|serve|open|costs|config|completion|version|eval> [args]")
+		return errors.New("usage: smallcloud <init|doctor|package|deploy|rollback|status|budget|org-quota|meter|rollover|list|destroy|events|logs|canary|canary-reconcile|previews|preview-delete|bind|unbind|bindings|alerts|alert-add|alert-del|alert-channel|alert-channel-set|alert-channel-del|drill|restore|token|cloud|prune|verify-snapshot|backup|restore-bundle|export|nodes|serve|open|costs|config|completion|version|eval> [args]")
 	}
 
 	cmd := args[0]
@@ -993,7 +993,7 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 	var d *daemon.Daemon
 	var client *DaemonClient
 	statePath := filepath.Join(stateDir, "state.json")
-	if daemonURL := strings.TrimSpace(os.Getenv("SMALLCLOUD_DAEMON_URL")); daemonURL != "" && (cmd == "deploy" || cmd == "rollback" || cmd == "status" || cmd == "budget" || cmd == "org-quota" || cmd == "meter" || cmd == "rollover" || cmd == "list" || cmd == "ps" || cmd == "destroy" || cmd == "events" || cmd == "logs" || cmd == "canary" || cmd == "canary-reconcile" || cmd == "prune" || cmd == "backup" || cmd == "restore-bundle" || cmd == "nodes" || cmd == "costs" || cmd == "bind" || cmd == "unbind" || cmd == "bindings" || cmd == "previews" || cmd == "preview-delete" || cmd == "token" || cmd == "drill" || cmd == "restore" || cmd == "cloud" || cmd == "alerts" || cmd == "alert-add" || cmd == "alert-del" || cmd == "alert-channel" || cmd == "alert-channel-set" || cmd == "alert-channel-del" || cmd == "env") {
+	if daemonURL := strings.TrimSpace(os.Getenv("SMALLCLOUD_DAEMON_URL")); daemonURL != "" && (cmd == "deploy" || cmd == "rollback" || cmd == "status" || cmd == "budget" || cmd == "org-quota" || cmd == "meter" || cmd == "rollover" || cmd == "list" || cmd == "ps" || cmd == "destroy" || cmd == "events" || cmd == "logs" || cmd == "canary" || cmd == "canary-reconcile" || cmd == "prune" || cmd == "backup" || cmd == "restore-bundle" || cmd == "export" || cmd == "nodes" || cmd == "costs" || cmd == "bind" || cmd == "unbind" || cmd == "bindings" || cmd == "previews" || cmd == "preview-delete" || cmd == "token" || cmd == "drill" || cmd == "restore" || cmd == "cloud" || cmd == "alerts" || cmd == "alert-add" || cmd == "alert-del" || cmd == "alert-channel" || cmd == "alert-channel-set" || cmd == "alert-channel-del" || cmd == "env") {
 		client = NewDaemonClient(daemonURL, os.Getenv("SMALLCLOUD_API_TOKEN"))
 	} else {
 		d = daemon.NewDaemon(filepath.Join(stateDir, "cgroups"), filepath.Join(stateDir, "replicas"))
@@ -2104,6 +2104,33 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 			return writeJSON(stdout, manifest)
 		}
 		manifest, err := daemon.ExportBackupBundle(d, cfg.App.OrgID, cfg.App.Name, destPath)
+		if err != nil {
+			return err
+		}
+		return writeJSON(stdout, manifest)
+
+	case "export":
+		// Org-level offboarding bundle (MOAT-SWITCH-03): audit history,
+		// snapshot lineage, app configs, bindings — one tar.gz.
+		if len(args) < 2 {
+			return errors.New("usage: smallcloud export <org_id> [dest.tar.gz]")
+		}
+		orgID := args[1]
+		destPath := orgID + "-export.tar.gz"
+		if len(args) >= 3 {
+			destPath = args[2]
+		}
+		if client != nil {
+			if err := client.DownloadExport(context.Background(), orgID, destPath); err != nil {
+				return err
+			}
+			manifest, err := daemon.VerifyExportBundle(destPath)
+			if err != nil {
+				return err
+			}
+			return writeJSON(stdout, manifest)
+		}
+		manifest, err := daemon.ExportOrgBundle(d, orgID, destPath)
 		if err != nil {
 			return err
 		}

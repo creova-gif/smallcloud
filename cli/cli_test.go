@@ -1175,6 +1175,49 @@ func TestCLIBackupAndRestoreBundle(t *testing.T) {
 	}
 }
 
+func TestCLIExportOrgBundle(t *testing.T) {
+	templateDir := filepath.Join("..", "templates", "fastapi-sqlite")
+	stateDir := t.TempDir()
+
+	if err := Run([]string{"deploy", templateDir, "v1.0.0"}, stateDir, &bytes.Buffer{}); err != nil {
+		t.Fatalf("deploy failed: %v", err)
+	}
+
+	if err := Run([]string{"export"}, stateDir, &bytes.Buffer{}); err == nil {
+		t.Fatal("expected export with missing args to fail")
+	}
+
+	bundlePath := filepath.Join(t.TempDir(), "org-export.tar.gz")
+	var out bytes.Buffer
+	if err := Run([]string{"export", "org-indie-default", bundlePath}, stateDir, &out); err != nil {
+		t.Fatalf("export failed: %v", err)
+	}
+	var manifest daemon.ExportManifest
+	if err := json.Unmarshal(out.Bytes(), &manifest); err != nil {
+		t.Fatalf("unmarshal export manifest: %v", err)
+	}
+	if manifest.OrgID != "org-indie-default" || len(manifest.Apps) != 1 {
+		t.Fatalf("unexpected export manifest: %+v", manifest)
+	}
+	if _, err := daemon.VerifyExportBundle(bundlePath); err != nil {
+		t.Fatalf("VerifyExportBundle: %v", err)
+	}
+
+	// A foreign org exports an empty-but-valid bundle.
+	otherPath := filepath.Join(t.TempDir(), "other-export.tar.gz")
+	var otherOut bytes.Buffer
+	if err := Run([]string{"export", "org-other", otherPath}, stateDir, &otherOut); err != nil {
+		t.Fatalf("export foreign org failed: %v", err)
+	}
+	var otherManifest daemon.ExportManifest
+	if err := json.Unmarshal(otherOut.Bytes(), &otherManifest); err != nil {
+		t.Fatalf("unmarshal other manifest: %v", err)
+	}
+	if len(otherManifest.Apps) != 0 {
+		t.Fatalf("foreign org export leaked apps: %+v", otherManifest.Apps)
+	}
+}
+
 func TestCLIVersion(t *testing.T) {
 	for _, arg := range []string{"version", "--version"} {
 		var out bytes.Buffer

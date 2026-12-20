@@ -1706,6 +1706,39 @@ paths:
         "500":
           $ref: "#/components/responses/InternalServerError"
 
+  /v1/export:
+    get:
+      summary: Export an org offboarding bundle (audit, snapshots, configs, bindings)
+      operationId: exportOrg
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Export archive (`tar.gz`)
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/gzip:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
   /v1/restore:
     post:
       summary: Restore an application from a backup archive

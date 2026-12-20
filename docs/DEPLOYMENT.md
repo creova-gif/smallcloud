@@ -164,6 +164,16 @@ smallcloud verify-snapshot ./my-app
 smallcloud status ./my-app
 ```
 
+### Export an Org Offboarding Bundle (`export`)
+
+Export everything smallcloud holds for one org — the complete audit trail (`audit.jsonl`), repo bindings (`bindings.json`), per-app deploy configs including env (`apps/<app>/app.json`), and each app's snapshot lineage in the same verifiable layout `backup` produces (`apps/<app>/backup/`). This is the data-portability path: a customer can leave with their full operational history in one command. When `SMALLCLOUD_DAEMON_URL` is set the bundle is downloaded from `GET /v1/export?org_id=` and verified locally; scoped `sc_*` tokens may export only their own org.
+
+```bash
+smallcloud export acme /var/backups/smallcloud/acme-export-$(date -u +%Y%m%dT%H%M%SZ).tar.gz
+```
+
+The bundle is a `tar.gz` with `manifest.json` at the root; `VerifyExportBundle` (run automatically after download) checks the manifest, tenant slugs, and that every declared app directory is present.
+
 ## 7. Hosted Control Plane (`smallcloud-cp`)
 
 The account/org control plane is a separate binary (`cli/cmd/smallcloud-cp`). It terminates account auth, org links, tunnels to daemons, billing, and the operator console. Deploy it beside — not inside — the workload daemon.

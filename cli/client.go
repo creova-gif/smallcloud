@@ -711,7 +711,30 @@ func (c *DaemonClient) DownloadBackup(ctx context.Context, orgID, appName, destP
 	q.Set("org_id", orgID)
 	q.Set("app", appName)
 	path := "/v1/backup?" + q.Encode()
+	return c.getToFile(ctx, path, destPath, "backup")
+}
 
+// DownloadExport fetches the org export bundle (audit + snapshots +
+// configs + bindings — the offboarding path, MOAT-SWITCH-03).
+func (c *DaemonClient) DownloadExport(ctx context.Context, orgID, destPath string) error {
+	base := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
+	if base == "" {
+		return errors.New("daemon base URL is empty")
+	}
+	if strings.TrimSpace(destPath) == "" {
+		return errors.New("destPath is required")
+	}
+
+	q := url.Values{}
+	q.Set("org_id", orgID)
+	path := "/v1/export?" + q.Encode()
+	return c.getToFile(ctx, path, destPath, "export")
+}
+
+// getToFile issues an authenticated GET and streams a 200 response to
+// destPath atomically. kind labels error messages ("backup"/"export").
+func (c *DaemonClient) getToFile(ctx context.Context, path, destPath, kind string) error {
+	base := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
 	if err != nil {
 		return fmt.Errorf("build GET %s request: %w", path, err)
@@ -719,7 +742,6 @@ func (c *DaemonClient) DownloadBackup(ctx context.Context, orgID, appName, destP
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
-
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return fmt.Errorf("GET %s: %w", path, err)
@@ -727,7 +749,12 @@ func (c *DaemonClient) DownloadBackup(ctx context.Context, orgID, appName, destP
 	defer func() {
 		_ = resp.Body.Close()
 	}()
+	return writeDaemonFile(resp, path, destPath, kind)
+}
 
+// writeDaemonFile streams a successful daemon GET response into
+// destPath via temp+rename; non-200 becomes a typed error.
+func writeDaemonFile(resp *http.Response, path, destPath, kind string) error {
 	if resp.StatusCode != http.StatusOK {
 		rawResp, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		var errPayload struct {
@@ -748,9 +775,9 @@ func (c *DaemonClient) DownloadBackup(ctx context.Context, orgID, appName, destP
 	if err := os.MkdirAll(destDir, 0o750); err != nil {
 		return fmt.Errorf("mkdir %q: %w", destDir, err)
 	}
-	tmpFile, err := os.CreateTemp(destDir, ".smallcloud-backup-*.tar.gz")
+	tmpFile, err := os.CreateTemp(destDir, ".smallcloud-"+kind+"-*.tar.gz")
 	if err != nil {
-		return fmt.Errorf("create temp backup file: %w", err)
+		return fmt.Errorf("create temp %s file: %w", kind, err)
 	}
 	tmpPath := tmpFile.Name()
 	cleanup := true
@@ -762,17 +789,17 @@ func (c *DaemonClient) DownloadBackup(ctx context.Context, orgID, appName, destP
 
 	if _, err := io.Copy(tmpFile, resp.Body); err != nil {
 		_ = tmpFile.Close()
-		return fmt.Errorf("write backup archive: %w", err)
+		return fmt.Errorf("write %s archive: %w", kind, err)
 	}
 	if err := tmpFile.Chmod(0o600); err != nil {
 		_ = tmpFile.Close()
-		return fmt.Errorf("chmod backup archive: %w", err)
+		return fmt.Errorf("chmod %s archive: %w", kind, err)
 	}
 	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close backup archive: %w", err)
+		return fmt.Errorf("close %s archive: %w", kind, err)
 	}
 	if err := os.Rename(tmpPath, destPath); err != nil {
-		return fmt.Errorf("rename backup archive %q: %w", destPath, err)
+		return fmt.Errorf("rename %s archive %q: %w", kind, destPath, err)
 	}
 	cleanup = false
 	return nil

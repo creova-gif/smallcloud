@@ -129,6 +129,7 @@ docker compose up -d
 | `verify-snapshot` | Verify the integrity and SHA-256 checksum of the latest local WAL snapshot | `smallcloud verify-snapshot ./templates/fastapi-sqlite` |
 | `backup` | Export an application's state and SQLite replica into a `.tar.gz` backup bundle | `smallcloud backup ./templates/fastapi-sqlite ./backup.tar.gz` |
 | `restore-bundle` | Restore an application's state and SQLite replica from a `.tar.gz` backup bundle | `smallcloud restore-bundle ./backup.tar.gz` |
+| `export` | Export an org's full offboarding bundle — audit history, snapshots, app configs, and repo bindings — into one `.tar.gz` | `smallcloud export acme ./acme-export.tar.gz` |
 | `destroy` | Tear down an application, remove Caddy routes, and stop containers | `smallcloud destroy ./templates/fastapi-sqlite` |
 | `nodes` | Manage multi-node worker pool registration and edge routing status | `smallcloud nodes` |
 | `serve` | Start the HTTP control-plane daemon, API, `/metrics`, and Web UI | `smallcloud serve --addr 127.0.0.1:7420` |

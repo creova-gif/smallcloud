@@ -140,6 +140,7 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 	mux.HandleFunc("GET /v1/nodes/select", d.handleSelectNode)
 	mux.HandleFunc("DELETE /v1/nodes", d.handleDeleteNode)
 	mux.HandleFunc("GET /v1/backup", d.handleBackup)
+	mux.HandleFunc("GET /v1/export", d.handleExport)
 	mux.HandleFunc("POST /v1/restore", d.handleRestore)
 	mux.HandleFunc("POST /webhooks/github", d.handleGitHubWebhook)
 	if h := d.mcpHandler.Load(); h != nil {
@@ -1548,6 +1549,45 @@ func (d *Daemon) handleBackup(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s-backup.tar.gz"`, orgID, appName))
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, f)
+}
+
+// handleExport streams the org export bundle (audit + snapshots +
+// configs + bindings) — the offboarding path (MOAT-SWITCH-03).
+func (d *Daemon) handleExport(w http.ResponseWriter, r *http.Request) {
+	orgID := r.URL.Query().Get("org_id")
+	if orgID == "" {
+		orgID = r.URL.Query().Get("org")
+	}
+	if !config.IsValidSlug(orgID) {
+		writeHTTPError(w, http.StatusBadRequest, "valid org_id required")
+		return
+	}
+
+	tmpFile, err := os.CreateTemp(os.TempDir(), "smallcloud-export-*.tar.gz")
+	if err != nil {
+		writeHTTPError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	tmpPath := tmpFile.Name()
+	_ = tmpFile.Close()
+	defer os.Remove(tmpPath)
+
+	if _, err := ExportOrgBundle(d, orgID, tmpPath); err != nil {
+		writeHTTPError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	f, err := os.Open(tmpPath)
+	if err != nil {
+		writeHTTPError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer f.Close()
+
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-export.tar.gz"`, orgID))
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, f)
 }
