@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Security &amp; trust — SmallCloud</title>
-<meta name="description" content="What we do, what we don't, and what we haven't finished. Controls, open gaps, and the audits we're pursuing — with dates, not vibes.">
+<meta name="description" content="What we do, what we don't, and what we haven't finished. Verified controls, open gaps, and how to report a vulnerability.">
 <link rel="icon" type="image/svg+xml" href="assets/logo-mark.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -36,44 +36,42 @@
   <!-- Paper 15g / Security & trust -->
   <div class="eyebrow eyebrow-lt">SECURITY &amp; TRUST</div>
   <h1>What we do, what we don't, and what<br><span class="serif-i">we haven't finished</span>.</h1>
-  <p class="lede">Trust is built by saying the quiet part out loud. This page lists controls, open gaps, and the
-    audits we're pursuing — with dates, not vibes.</p>
+  <p class="lede">Trust is built by saying the quiet part out loud. This page lists verified controls and open
+    gaps — everything on it is checkable in the repo.</p>
 
   <div class="sec-grid">
     <div class="sec-card">
       <div class="sl"><span class="g ok">●</span> IN PLACE TODAY</div>
       <ul>
         <li><span class="g ok">●</span>TLS everywhere — Caddy auto-certificates per app</li>
-        <li><span class="g ok">●</span>cgroups v2 isolation per container; no shared kernel state</li>
-        <li><span class="g ok">●</span>Env secrets stored on your node, never on our control plane</li>
-        <li><span class="g ok">●</span>Webhook payloads signed (HMAC-SHA256)</li>
-        <li><span class="g ok">●</span>Full data export before account delete (72h hold)</li>
+        <li><span class="g ok">●</span>cgroups v2 CPU/memory limits + per-app container isolation</li>
+        <li><span class="g ok">●</span>Env secrets live on your node — sealed at rest when SMALLCLOUD_STATE_KEY is set</li>
+        <li><span class="g ok">●</span>Webhooks signed both directions (HMAC-SHA256); signed release attestations</li>
+        <li><span class="g ok">●</span>One-command org export — manifest, audit log, configs, snapshot checksums</li>
       </ul>
     </div>
     <div class="sec-card wip">
-      <div class="sl"><span class="g wip">▲</span> IN PROGRESS — NOT PROMISED</div>
+      <div class="sl"><span class="g wip">▲</span> NOT YET — NO DATES PROMISED</div>
       <ul>
-        <li><span class="g wip">▲</span>SOC 2 Type I — in audit, report expected Q3</li>
-        <li><span class="g wip">▲</span>MFA for console — shipping next release</li>
-        <li><span class="g wip">▲</span>SAML/SSO — designed, not started</li>
-        <li><span class="g wip">▲</span>External uptime probe — currently self-reported</li>
-        <li><span class="g wip">▲</span>Secrets at-rest encryption — plain files w/ 0600 perms today</li>
+        <li><span class="g wip">▲</span>MFA for console sign-in — not available today</li>
+        <li><span class="g wip">▲</span>SSO / SAML — not available today</li>
+        <li><span class="g wip">▲</span>External uptime probe — node health is self-reported</li>
+        <li><span class="g wip">▲</span>Managed nodes — you bring the metal, we don't host yours</li>
       </ul>
     </div>
     <div class="sec-card">
       <div class="sl"><span class="g you">○</span> YOUR RESPONSIBILITY</div>
       <ul>
-        <li><span class="g you">○</span>OS patching on your node (docs: hardening guide)</li>
-        <li><span class="g you">○</span>SSH key hygiene; we never store node credentials</li>
-        <li><span class="g you">○</span>App-level vulns — we isolate, we don't scan</li>
-        <li><span class="g you">○</span>Off-site backup of your SQLite store if it matters</li>
+        <li><span class="g you">○</span>OS patching and SSH key hygiene on your node</li>
+        <li><span class="g you">○</span>App-level vulns — we isolate, we don't scan your code</li>
+        <li><span class="g you">○</span>Off-site SQLite replicas — set storage.replica_url if it matters</li>
       </ul>
     </div>
   </div>
 
   <div class="sec-strip">
-    <p>Found something? <span class="mono" style="color:var(--ink)">security@smallcloud.dev</span> — PGP key published, 48h response SLA, hall-of-fame for accepted reports.</p>
-    <span class="mono">POLICY v1.2 · REVIEWED MAR</span>
+    <p>Found something? Report privately via <a href="https://github.com/creova-gif/smallcloud/security/advisories" style="color:var(--ink);text-decoration:underline">GitHub Security Advisories</a> — acknowledged within 48h per <a href="https://github.com/creova-gif/smallcloud/blob/main/SECURITY.md" style="color:var(--ink);text-decoration:underline">SECURITY.md</a>.</p>
+    <span class="mono">POLICY = SECURITY.md · THREAT_MODEL.md IN REPO</span>
   </div>
 </main>
 

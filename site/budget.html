@@ -63,17 +63,17 @@
     <div class="bp-card">
       <div class="sl">AT 0–79%</div>
       <h3>Normal operation</h3>
-      <p>Spend accrues per container-second. Live counter in console and <span class="mono">smallcloud status</span>.</p>
+      <p>Spend meters per app-hour of runtime plus requests and egress. Live counter in console and <span class="mono">smallcloud status</span>.</p>
     </div>
     <div class="bp-card warn">
       <div class="sl" style="color:var(--amber-deep)">AT 80%</div>
       <h3>Warn, loudly</h3>
-      <p>Email + webhook fire; banner pins in console. Traffic unaffected. Alert repeats daily until resolved.</p>
+      <p>A signed webhook alert fires; banner pins in console. Traffic unaffected.</p>
     </div>
     <div class="bp-card halt">
       <div class="sl" style="color:var(--red-deep)">AT 100%</div>
       <h3>Halt, honestly</h3>
-      <p>Route removed, container stops, metering ends. Recovery: raise the cap with an authorized confirm, or wait for rollover.</p>
+      <p>Traffic stops at the route, the container stops, metering ends. Recovery: raise the cap or wait for the monthly rollover.</p>
     </div>
   </div>
 </main>
