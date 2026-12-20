@@ -94,6 +94,14 @@ type Server struct {
 	whHits map[string]int
 	whWin  time.Time
 
+	// exportTokens tracks in-flight CP-side org exports (ADR-015):
+	// single-use upload capabilities minted per GET /v1/export and the
+	// temp files their bundles land in. In-memory only — a CP restart
+	// just fails the in-flight export, which the customer can retry.
+	exportMu     sync.Mutex
+	exportTokens map[string]*exportToken
+	exportDir    string
+
 	// GitHub App flow (EXP-F P2, cp/githubapp.go): API base, public
 	// URL for manifest redirects, the CP's OAuth app credentials for
 	// code conversion, plus per-org token minters and in-flight
@@ -114,8 +122,14 @@ type regAttempt struct {
 }
 
 func NewServer(store *Store) *Server {
-	return &Server{store: store, regFails: make(map[string]*regAttempt), regMaxFail: 10, regLockFor: time.Minute}
+	return &Server{store: store, regFails: make(map[string]*regAttempt), regMaxFail: 10,
+		regLockFor: time.Minute, exportTokens: make(map[string]*exportToken)}
 }
+
+// SetExportDir overrides where daemon-pushed export bundles are staged
+// (default: $TMPDIR/smallcloud-exports). Bundles contain customer data —
+// point this at encrypted/scratch storage in production.
+func (s *Server) SetExportDir(dir string) { s.exportDir = dir }
 
 // SetStripeSecret configures the Stripe webhook endpoint secret.
 func (s *Server) SetStripeSecret(secret string) { s.stripeSecret = secret }
@@ -172,6 +186,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/daemons/{id}", s.handleDeleteDaemon)
 	mux.HandleFunc("GET /v1/tunnel/poll", s.handleTunnelPoll)
 	mux.HandleFunc("POST /v1/tunnel/respond", s.handleTunnelRespond)
+	mux.HandleFunc("POST /v1/tunnel/export-upload", s.handleExportUpload)
 	// Relay: any CP client request forwarded to a linked daemon over the
 	// tunnel. Path is /v1/relay/{daemonID}/<daemon path>.
 	mux.HandleFunc("/v1/relay/", s.handleRelay)
@@ -223,6 +238,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/subscription", s.handleGetSubscription)
 	mux.HandleFunc("GET /v1/metering", s.handleMetering)
 	mux.HandleFunc("GET /v1/invoice", s.handleInvoice)
+	mux.HandleFunc("GET /v1/export", s.handleExport)
 	mux.HandleFunc("GET /v1/daemons/bucket", s.handleDaemonBucket)
 	mux.HandleFunc("GET /v1/daemons/github-token", s.handleDaemonGitHubToken)
 	// Edge replicas P3a (ADR-014): wants report + assignment poll.

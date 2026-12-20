@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -2130,6 +2131,20 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 			}
 			return writeJSON(stdout, manifest)
 		}
+		// Hosted path (ADR-015): CP relays to the org's daemon and the
+		// daemon push-uploads the bundle — bundles can exceed the tunnel
+		// cap, so this streams the CP response straight to disk.
+		if strings.TrimSpace(os.Getenv("SMALLCLOUD_CP_URL")) != "" &&
+			strings.TrimSpace(os.Getenv("SMALLCLOUD_CP_TOKEN")) != "" {
+			if err := cloudExportBundle(context.Background(), orgID, destPath); err != nil {
+				return err
+			}
+			manifest, err := daemon.VerifyExportBundle(destPath)
+			if err != nil {
+				return err
+			}
+			return writeJSON(stdout, manifest)
+		}
 		manifest, err := daemon.ExportOrgBundle(d, orgID, destPath)
 		if err != nil {
 			return err
@@ -2211,6 +2226,51 @@ func cloudDo(ctx context.Context) (func(method, path, contentType string, body [
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		return b, resp.StatusCode, nil
 	}, nil
+}
+
+// cloudExportBundle downloads an org export through the control plane
+// (ADR-015). The CP streams the daemon-pushed bundle back verbatim —
+// written via temp+rename so a failed download never leaves a
+// half-written archive at destPath.
+func cloudExportBundle(ctx context.Context, orgID, destPath string) error {
+	cpURL := strings.TrimRight(strings.TrimSpace(os.Getenv("SMALLCLOUD_CP_URL")), "/")
+	cpToken := strings.TrimSpace(os.Getenv("SMALLCLOUD_CP_TOKEN"))
+	if cpURL == "" || cpToken == "" {
+		return errors.New("cloud export requires SMALLCLOUD_CP_URL and SMALLCLOUD_CP_TOKEN")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		cpURL+"/v1/export?org_id="+url.QueryEscape(orgID), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+cpToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("control plane export: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return fmt.Errorf("control plane export failed (%d): %s",
+			resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(destPath), ".export-*.tar.gz")
+	if err != nil {
+		return fmt.Errorf("create export temp file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := io.Copy(tmp, resp.Body); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write export bundle: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close export bundle: %w", err)
+	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		return fmt.Errorf("rename export bundle %q: %w", destPath, err)
+	}
+	return nil
 }
 
 // cloudUploadSource pushes the tar through CP relay and returns the

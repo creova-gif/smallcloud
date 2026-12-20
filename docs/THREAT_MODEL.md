@@ -123,6 +123,7 @@ This document describes SmallCloud's security assets, trust boundaries, STRIDE t
 | Source-pipeline resource exhaustion | `maxChunkSessions` (8 per app) bounds concurrent uploads, `maxSourceNamespaces` (1024) bounds store-wide app roots, `PutChunk` writes are serialized per index, and failed uploads remove their staging dirs so they cannot leak quota. | `daemon/source.go` |
 | Preview-environment sprawl | Previews carry a persisted TTL (default 24h, max 7d) reaped on schedule and a per-app live cap (`SMALLCLOUD_PREVIEW_MAX_PER_APP`); preview spend shares the app cap and parent spend breaching the aggregate cap halts preview children. | `daemon/preview.go`, `daemon/budget.go` |
 | Tunnel and CP request flooding | Webhook deliveries and account creation are throttled per client IP; tunnel task execution is concurrency-bounded; CP request bodies are size-capped; relayed task responses are buffered only up to `maxTaskResponseBytes` (8 MiB). | `cp/server.go`, `daemon/cloudlink.go` |
+| Export-bundle exfiltration or staging abuse | CP-side `GET /v1/export` mints a single-use upload token bound to `(daemon, org, 10min TTL)`; the daemon→CP upload endpoint requires the daemon tunnel credential plus that token, caps bodies at 4 GiB, stages to a `0700` temp dir via `.part`+rename, and deletes the file after serving (1h sweeper for orphans). | `cp/export.go`, `daemon/export.go` (`uploadExportBundle`), ADR-015 |
 
 ## 4. Residual Risks & Operational Guidance
 

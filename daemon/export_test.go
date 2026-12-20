@@ -326,3 +326,85 @@ func TestExportEndpointScopedToken(t *testing.T) {
 		t.Fatalf("invalid org_id: expected 400, got %d", rec.Code)
 	}
 }
+
+// TestExportUploadToControlPlane covers the hosted path (ADR-015): a
+// relayed /v1/export carrying X-Smallcloud-Export-Upload must stream the
+// bundle to the CP's upload endpoint with the daemon's tunnel credential
+// and return a small JSON receipt — not the bundle itself.
+func TestExportUploadToControlPlane(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	cfg := sampleConfig()
+	if _, err := d.Deploy(cfg, "v1"); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+
+	var gotAuth, gotToken string
+	var gotBody []byte
+	cpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/tunnel/export-upload" {
+			t.Errorf("unexpected upload path %q", r.URL.Path)
+		}
+		gotAuth = r.Header.Get("Authorization")
+		gotToken = r.Header.Get("X-Export-Token")
+		gotBody, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"stored":true,"bytes":42}`))
+	}))
+	defer cpSrv.Close()
+
+	d.cloudLink = &CloudLink{CPURL: cpSrv.URL, DaemonID: "daemon_x", Secret: "sec"}
+
+	h := d.HandlerWithAuth("admin-token")
+	req := httptest.NewRequest(http.MethodGet, "/v1/export?org_id=org-alpha", nil)
+	req.Header.Set("Authorization", "Bearer admin-token")
+	req.Header.Set("X-Smallcloud-Export-Upload", "exp_tok_1")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("export upload: %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"uploaded":true`) {
+		t.Fatalf("expected upload receipt, got %s", rec.Body.String())
+	}
+	if gotAuth != "Bearer daemon_x:sec" {
+		t.Fatalf("upload auth = %q", gotAuth)
+	}
+	if gotToken != "exp_tok_1" {
+		t.Fatalf("upload token = %q", gotToken)
+	}
+	// The pushed body must be a real gzip bundle, not a receipt.
+	if len(gotBody) < 2 || gotBody[0] != 0x1f || gotBody[1] != 0x8b {
+		t.Fatalf("uploaded body is not gzip (%d bytes)", len(gotBody))
+	}
+	if _, err := VerifyExportBundle(writeTempBundle(t, gotBody)); err != nil {
+		t.Fatalf("uploaded bundle does not verify: %v", err)
+	}
+}
+
+func writeTempBundle(t *testing.T, data []byte) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "export.tar.gz")
+	if err := os.WriteFile(p, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// Without a cloud link the upload header must fail loudly — silently
+// falling back to the in-band bundle would overflow the tunnel cap.
+func TestExportUploadRequiresCloudLink(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	cfg := sampleConfig()
+	if _, err := d.Deploy(cfg, "v1"); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	h := d.HandlerWithAuth("admin-token")
+	req := httptest.NewRequest(http.MethodGet, "/v1/export?org_id=org-alpha", nil)
+	req.Header.Set("Authorization", "Bearer admin-token")
+	req.Header.Set("X-Smallcloud-Export-Upload", "exp_tok_1")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("unlinked upload: expected 502, got %d (%s)", rec.Code, rec.Body.String())
+	}
+}
