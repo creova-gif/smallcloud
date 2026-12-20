@@ -213,10 +213,10 @@ moats:
       method: "github_app_test.go + pr_comments_test.go (daemon + cp); future: installs count, PR-comment engagement"
       baseline: "generic git push → CI → deploy flows"
       acceptance_threshold: "external GitHub App installs driving deploys; measurable activation"
-      latest_result: "BYO + CP-vended credential paths verified in tests; PR comment upsert verified against fake GitHub API; manifest flow untested against live GitHub"
+      latest_result: "credential paths, PR comment upsert, least-privilege manifest permissions, and token mint/vend metrics all verified in tests; manifest flow untested against live GitHub"
     evidence:
       - "PRs #16, EXP-F P2/P3; docs/designs/expfg-github-app.md"
     commercial_value: "distribution; reduces CAC vs. outbound sales"
     risks:
       - "Premature — do not build marketplace/community features before demand signal (directive §3F)"
-    next_milestone: "EXP-F tail: fine-grained permission audit + token-usage metrics; first external GitHub App install"
+    next_milestone: "first external GitHub App install; marketplace listing only after demand signal"

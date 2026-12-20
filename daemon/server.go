@@ -1018,6 +1018,14 @@ func (d *Daemon) writeMetrics(w http.ResponseWriter, metrics *HTTPMetrics, start
 	fmt.Fprintf(&buf, "# TYPE smallcloud_budget_exceeded_total counter\n")
 	fmt.Fprintf(&buf, "smallcloud_budget_exceeded_total %d\n", budgetExceededTotal)
 
+	if m := d.appMinter(); m != nil {
+		mints, hits := m.Stats()
+		fmt.Fprintf(&buf, "# TYPE smallcloud_githubapp_token_mints_total counter\n")
+		fmt.Fprintf(&buf, "smallcloud_githubapp_token_mints_total %d\n", mints)
+		fmt.Fprintf(&buf, "# TYPE smallcloud_githubapp_token_cache_hits_total counter\n")
+		fmt.Fprintf(&buf, "smallcloud_githubapp_token_cache_hits_total %d\n", hits)
+	}
+
 	fmt.Fprintf(&buf, "# TYPE smallcloud_daemon_uptime_seconds gauge\n")
 	fmt.Fprintf(&buf, "smallcloud_daemon_uptime_seconds %s\n", strconv.FormatFloat(uptimeSeconds, 'f', -1, 64))
 

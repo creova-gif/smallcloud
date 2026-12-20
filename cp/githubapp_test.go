@@ -96,6 +96,22 @@ func TestGitHubAppManifestAndCallback(t *testing.T) {
 	if hook["url"] != "https://cp.example.com/v1/webhooks/github" {
 		t.Fatalf("hook url=%v", hook["url"])
 	}
+	// Least-privilege permission audit (EXP-F tail): comments need
+	// issues:write, tarball fetch needs only contents:read, and
+	// pull_requests perms must not creep back in unused.
+	perms := m["default_permissions"].(map[string]any)
+	want := map[string]string{
+		"contents": "read", "statuses": "write",
+		"issues": "write", "metadata": "read",
+	}
+	if len(perms) != len(want) {
+		t.Fatalf("permissions=%v", perms)
+	}
+	for k, v := range want {
+		if perms[k] != v {
+			t.Fatalf("permission %s=%v want %s", k, perms[k], v)
+		}
+	}
 	redirect := m["redirect_url"].(string)
 	u, err := url.Parse(redirect)
 	if err != nil || !strings.HasPrefix(u.Path, "/v1/github-app/callback") {
