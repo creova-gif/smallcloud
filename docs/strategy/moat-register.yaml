@@ -22,11 +22,14 @@ moats:
       - daemon/litestream.go WAL replication + restore lifecycle (EXP-E)
       - cli eval-saas harness: deploy→mutate→rollback→verify WAL bytes
       - daemon/edge_replica.go restore-loop + RO instance (edge P1)
+      - daemon/edge_shadow.go CP-driven shadow replica placement (edge P3a, ADR-014)
+      - pkg/githubapp + daemon gitops deploy path (EXP-F P1–P3)
     code_locations:
       - daemon/daemon.go
       - daemon/budget.go
       - daemon/litestream.go
       - daemon/edge_replica.go
+      - daemon/edge_shadow.go
       - cli/cli.go
     maturity: M2
     maturity_note: >-
@@ -39,12 +42,12 @@ moats:
       latest_result: "passing in CI (test job) as of 48d01ac"
     evidence:
       - "go test -race ./daemon — expe_test.go, edge_replica_test.go green"
-      - "PRs #7 (EXP-0), #9 (post-ship hardening), #17 (edge P1)"
+      - "PRs #7 (EXP-0), #9 (post-ship hardening), #17 (edge P1), #21 (edge P2), #30 (edge P3a)"
     commercial_value: "core paid tier justification; reduces support burden per tenant"
     risks:
       - "Litestream restore correctness under real network partitions unproven at scale"
-      - "Single-node edge replica; no multi-edge failover until P3"
-    next_milestone: "Edge replicas P2: Caddy GET/HEAD split + lag guard (docs/designs/edge-read-replicas.md)"
+      - "Shadow replicas placed but unreachable by traffic; fenced failover (P3b) unbuilt pending soak"
+    next_milestone: "P3a production soak → P3b fenced failover drill + traffic steering to edge replicas"
 
   - id: MOAT-COMP-02
     name: Hard-cap billing and sovereign edge footprint
