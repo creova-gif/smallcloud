@@ -224,6 +224,21 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
   .setcard{padding:14px 16px}
   table{font-size:11px}
 }
+/* ---------- mobile bottom tab bar (≤480px) ---------- */
+#tabbar{display:none}
+@media (max-width:480px){
+  aside{display:none}
+  main{padding:14px 12px 96px;max-width:100%}
+  #modal .dlg{max-width:94vw}
+  #tabbar{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:40;background:var(--forest);
+    padding:5px 4px calc(5px + env(safe-area-inset-bottom));box-shadow:0 -2px 12px rgba(18,37,31,.25)}
+  #tabbar nav{display:flex;width:100%}
+  #tabbar a{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;margin:0;padding:7px 0;
+    color:#A9BFAE;text-decoration:none;font-size:9px;letter-spacing:.02em;border-radius:8px}
+  #tabbar a .g{font-size:16px;line-height:1}
+  #tabbar a.active{color:var(--ink);background:var(--mint)}
+  #tabbar a .badge{float:none;background:var(--amber);color:var(--forest);border-radius:8px;font-size:9px;font-weight:700;padding:0 5px;margin-left:3px}
+}
 </style>
 </head>
 <body>
@@ -367,6 +382,15 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
     <div id="set-list"></div>
   </div>
 </main>
+<div id="tabbar"><nav>
+  <a href="#" data-p="overview" class="active" onclick="show('overview');return false"><span class="g">◩</span>Overview</a>
+  <a href="#" data-p="apps" onclick="show('apps');return false"><span class="g">⧉</span>Apps</a>
+  <a href="#" data-p="deploy" onclick="show('deploy');return false"><span class="g">⇧</span>Deploy</a>
+  <a href="#" data-p="obs" onclick="show('obs');return false"><span class="g">⌕</span>Observe</a>
+  <a href="#" data-p="infra" onclick="show('infra');return false"><span class="g">⛁</span>Nodes</a>
+  <a href="#" data-p="budget" onclick="show('budget');return false"><span class="g">◔</span>Budget<span class="badge" id="budget-badge-m" style="display:none"></span></a>
+  <a href="#" data-p="settings" onclick="show('settings');return false"><span class="g">⛭</span>Settings</a>
+</nav></div>
 <div id="modal"></div>
 </div>
 <script>
@@ -559,8 +583,11 @@ async function render(){
           </div></div>`);
       }
     }
-    const badge=document.getElementById('budget-badge');
-    if(approaching){badge.style.display='';badge.textContent=approaching}else badge.style.display='none';
+    const badge=document.getElementById('budget-badge'), badgeM=document.getElementById('budget-badge-m');
+    if(approaching){
+      badge.style.display=''; badge.textContent=approaching;
+      if(badgeM){badgeM.style.display=''; badgeM.textContent=approaching}
+    }else{ badge.style.display='none'; if(badgeM)badgeM.style.display='none'; }
     document.getElementById('bg-list').innerHTML=bgh.join('')||'<div class="empty">No billing state.</div>';
 
     // nodes page
@@ -826,8 +853,10 @@ async function revealEnv(){
   const j=await appApi('POST','/env/reveal',{});
   if(j&&j.env){ APPENVVALS=j.env; renderAppDetail(); }
 }
-async function runDeploy(){
-  const st=document.getElementById('dep-status'), btn=document.getElementById('dep-go');
+// ---------- deploy preflight review — summarize before shipping ----------
+let DEPLOY_DRAFT=null;
+function runDeploy(){
+  const st=document.getElementById('dep-status');
   const org=document.getElementById('dep-org').value.trim(),
         app=(document.getElementById('dep-app').value||'').trim().toLowerCase(),
         port=parseInt(document.getElementById('dep-port').value||'0',10),
@@ -845,6 +874,31 @@ async function runDeploy(){
   if(!(port>0&&port<65536)){ st.textContent='port required'; return; }
   if(!(cap>0)){ st.textContent='budget cap required'; return; }
   const file=document.getElementById('dep-src').files[0];
+  DEPLOY_DRAFT={org,app,port,domain,cap,cpu,mem,env,file};
+  const envN=Object.keys(env).length;
+  document.getElementById('modal').innerHTML=`<div class="overlay" onclick="if(event.target===this)closeModal()">
+   <div class="dlg"><h3>Review deployment — ${esc(app)}</h3>
+    <p>Preflight — this config ships to <b>${esc(org)}</b> on confirm.</p>
+    ${kv('Org',esc(org))}
+    ${kv('App','<span class="mono-s">'+esc(app)+'</span>')}
+    ${kv('Domain','<span class="mono-s">'+esc(domain||(app+'.smallcloud.dev'))+'</span>'+(domain?'':' (auto)'))}
+    ${kv('Port',String(port))}
+    ${kv('CPU',cpu+' millicores')}
+    ${kv('Memory',mem+' MB')}
+    ${kv('Monthly cap',usd(cap)+' · alert at 80%')}
+    ${kv('Env vars',envN?envN+' key'+(envN===1?'':'s'):'none')}
+    ${kv('Source',file?'<span class="mono-s">'+esc(file.name)+'</span>':'reuse staged source')}
+    <p style="margin:10px 0 0">App traffic <b>halts</b> when metered spend reaches the cap — the alert fires at 80%.</p>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
+     <button class="btn ghost sm" onclick="closeModal()">Back</button>
+     <button class="btn sm" onclick="doDeploy()">Deploy</button></div></div></div>`;
+}
+async function doDeploy(){
+  const d=DEPLOY_DRAFT; DEPLOY_DRAFT=null;
+  if(!d){ closeModal(); return; }
+  closeModal();
+  const st=document.getElementById('dep-status'), btn=document.getElementById('dep-go');
+  const {org,app,port,domain,cap,cpu,mem,env,file}=d;
   btn.disabled=true;
   try{
     let source_ref='';
@@ -1265,12 +1319,43 @@ async function loadSettings(){
       <div class="mono-s" style="margin-top:8px">Tokens are shown once at creation; only name, scope and created date persist.</div>
      </div>
      <div style="margin-top:14px;border-top:1px solid var(--cloud);padding-top:12px">
+      <b style="font-size:12px;letter-spacing:.06em;color:var(--ink-secondary)">DATA EXPORT</b>
+      <div class="mono-s" style="margin:6px 0 8px">Full offboarding bundle (.tar.gz): manifest, audit log, app configs, repo bindings, and snapshot manifests with checksums — everything needed to move off SmallCloud.</div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+       <button class="btn ghost sm" id="exp-btn-${esc(o.name)}" onclick="exportOrg('${esc(o.name)}')">Download org export</button>
+       <span class="mono-s" id="exp-status-${esc(o.name)}"></span></div>
+     </div>
+     <div style="margin-top:14px;border-top:1px solid var(--cloud);padding-top:12px">
       <b style="font-size:12px;letter-spacing:.06em;color:var(--ink-secondary)">SECRETS — ENV VARS</b>
       <div class="mono-s" style="margin:6px 0 4px">Values are masked by design — set them in smallcloud.toml and redeploy; sealed at rest on the node when SMALLCLOUD_STATE_KEY is configured.</div>
       ${envHTML||'<div class="mono-s">No applications in this org.</div>'}
      </div></div>`;
   }
   el.innerHTML=html||'<div class="empty">No organizations.</div>';
+}
+// Org offboarding bundle — streams /v1/export as a tar.gz download. Bearer
+// auth means a plain link can't fetch it, so we blob + programmatic click.
+async function exportOrg(org, stId, btnId){
+  const st=document.getElementById(stId||('exp-status-'+org));
+  const btn=document.getElementById(btnId||('exp-btn-'+org));
+  if(btn)btn.disabled=true;
+  if(st)st.textContent='preparing…';
+  try{
+    const r=await fetch('/v1/export?org_id='+encodeURIComponent(org),
+      {headers:{Authorization:'Bearer '+T.get()}});
+    if(r.status===401){ logout(); return; }
+    if(!r.ok) throw new Error((await r.text())||('HTTP '+r.status));
+    const cd=r.headers.get('Content-Disposition')||'';
+    const fm=cd.match(/filename="?([^";]+)/);
+    const fname=fm?fm[1]:org+'-export.tar.gz';
+    const url=URL.createObjectURL(await r.blob());
+    const a=document.createElement('a');
+    a.href=url; a.download=fname;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),15000);
+    if(st)st.textContent='downloaded '+fname;
+  }catch(e){ if(st)st.textContent='export failed: '+e.message; }
+  finally{ if(btn)btn.disabled=false; }
 }
 async function mintToken(org){
   const label=prompt('Token label (e.g. ci-deploy):'); if(!label)return;
@@ -1351,7 +1436,13 @@ function delApp(){
   document.getElementById('modal').innerHTML=`<div class="overlay" onclick="if(event.target===this)closeModal()">
    <div class="dlg"><h3>Delete ${esc(app)}</h3>
     <p>This stops metering immediately and removes the route at the edge.</p>
+    <div style="border:1px solid var(--mist);border-radius:10px;padding:12px 14px;margin-bottom:12px">
+     <div class="mono-s" style="margin-bottom:8px">EXPORT FIRST — grab the org bundle before deleting: manifest, audit log, app configs, repo bindings, snapshot manifests + checksums.</div>
+     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <button class="btn ghost sm" id="del-exp-btn" onclick="exportOrg('${esc(CUR.org)}','del-exp-status','del-exp-btn')">Download org export</button>
+      <span class="mono-s" id="del-exp-status"></span></div></div>
     <ul><li>Running containers are stopped</li><li>The Caddy route is removed</li><li>Release history and snapshots are removed</li><li>Metered spend for the period is retained</li></ul>
+    <div class="mono-s" style="margin-bottom:12px">t+0 route removed, containers stop · snapshots and release history removed · audit log retained 90 days</div>
     <div class="mono-s">Type <b>${esc(app)}</b> to confirm</div>
     <input id="del-confirm" placeholder="${esc(app)}" autocomplete="off"
      oninput="document.getElementById('del-go').disabled=this.value!==${JSON.stringify(app)}">
