@@ -1,0 +1,96 @@
+# SmallCloud staging stack — hosted CP + one workload daemon + edge Caddy.
+#
+# Topology (two Caddies are required — the daemon's /load replaces the whole
+# Caddy config, so it cannot share an instance with the CP site):
+#
+#   internet ──80/443──> caddy-cp ──> smallcloud-cp:9100   (console + API + tunnel)
+#   internet ──8080────> caddy-apps <── admin /load ── smallcloud (daemon)
+#                          ▲
+#            app routes rendered by the daemon (HTTP-only site addresses)
+#
+# Prereqs: see README.md. Set CP_DOMAIN (and optionally APPS_DOMAIN) in
+# deploy/staging/.env — compose refuses to start without CP_DOMAIN.
+
+services:
+  caddy-cp:
+    image: caddy:2-alpine
+    ports:
+      - "${CP_HTTP_PORT:-80}:80"
+      - "${CP_HTTPS_PORT:-443}:443"
+    environment:
+      CP_DOMAIN: ${CP_DOMAIN:?set CP_DOMAIN in deploy/staging/.env}
+    volumes:
+      - ./Caddyfile.cp:/etc/caddy/Caddyfile:ro
+      - caddy_cp_data:/data
+      - caddy_cp_config:/config
+    restart: unless-stopped
+
+  smallcloud-cp:
+    image: golang:1.26-alpine
+    working_dir: /app
+    command: ["go", "run", "./cli/cmd/smallcloud-cp"]
+    environment:
+      SMALLCLOUD_CP_ADDR: 0.0.0.0:9100
+      SMALLCLOUD_CP_STATE: /data/state.json
+      SMALLCLOUD_CP_STORE: json
+      SMALLCLOUD_CP_PUBLIC_URL: https://${CP_DOMAIN}
+      SMALLCLOUD_EXPORT_DIR: /data/exports
+      # Uncomment to exercise the hosted-compute gate (THREAT_MODEL §4.2)
+      # and enable replica auto-assignment for managed-bucket apps.
+      # SMALLCLOUD_HOSTED_COMPUTE: "true"
+      # Stripe rehearsal — test-mode keys only on staging.
+      # STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      # STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
+      # SMALLCLOUD_STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+    volumes:
+      - ../..:/app
+      - cp_state:/data
+    restart: unless-stopped
+
+  caddy-apps:
+    image: caddy:2-alpine
+    depends_on:
+      smallcloud:
+        condition: service_healthy
+    ports:
+      # HTTP-only edge for app domains on staging — app deploys must use
+      # `http://<app>.<APPS_DOMAIN>` site addresses (see README). Port 443 is
+      # owned by caddy-cp, so apps cannot get publicly-trusted certs here.
+      - "${APPS_HTTP_PORT:-8080}:80"
+    volumes:
+      - caddy_apps_data:/data
+      - caddy_apps_config:/config
+    restart: unless-stopped
+
+  smallcloud:
+    image: golang:1.26-alpine
+    working_dir: /app
+    command: ["go", "run", "./cli/cmd/smallcloud", "serve", "--addr", "0.0.0.0:7420"]
+    environment:
+      SMALLCLOUD_STATE_DIR: /var/lib/smallcloud
+      SMALLCLOUD_API_TOKEN: ${DAEMON_API_TOKEN:?set DAEMON_API_TOKEN in deploy/staging/.env}
+      SMALLCLOUD_CADDY_ADMIN_URL: http://caddy-apps:2019
+      SMALLCLOUD_RUNTIME: docker
+      # Uncomment for managed-bucket replica assignments (needs S3 creds on CP too)
+      # SMALLCLOUD_HOSTED_COMPUTE: "true"
+    ports:
+      - "127.0.0.1:7420:7420"
+    volumes:
+      - ../..:/app
+      - smallcloud_state:/var/lib/smallcloud
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:7420/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+volumes:
+  cp_state:
+  smallcloud_state:
+  caddy_cp_data:
+  caddy_cp_config:
+  caddy_apps_data:
+  caddy_apps_config:

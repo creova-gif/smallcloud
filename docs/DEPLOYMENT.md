@@ -247,3 +247,5 @@ WantedBy=multi-user.target
 ```
 
 Verify with `curl -fsS https://cp.example.com/healthz` and the console at `https://cp.example.com/`.
+
+For a full soak environment (CP + workload daemon + edge proxies on one host), see [`deploy/staging/README.md`](../deploy/staging/README.md).

@@ -24,6 +24,7 @@ moats:
       - daemon/edge_replica.go restore-loop + RO instance (edge P1)
       - daemon/edge_shadow.go CP-driven shadow replica placement (edge P3a, ADR-014)
       - pkg/githubapp + daemon gitops deploy path (EXP-F P1–P3)
+      - deploy/staging compose stack — hosted CP + workload daemon + dual-Caddy edges for soak
     code_locations:
       - daemon/daemon.go
       - daemon/budget.go
@@ -47,7 +48,7 @@ moats:
     risks:
       - "Litestream restore correctness under real network partitions unproven at scale"
       - "Shadow replicas placed but unreachable by traffic; fenced failover (P3b) unbuilt pending soak"
-    next_milestone: "P3a production soak → P3b fenced failover drill + traffic steering to edge replicas"
+    next_milestone: "P3a soak on deploy/staging (or production) → P3b fenced failover drill + traffic steering to edge replicas"
 
   - id: MOAT-COMP-02
     name: Hard-cap billing and sovereign edge footprint
