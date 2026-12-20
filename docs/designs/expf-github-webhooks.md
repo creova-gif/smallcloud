@@ -15,8 +15,10 @@ the **pull source transport**, and **PR→preview** wiring (D13's hook).
 Outbound GitHub API calls: **commit statuses shipped** — `SMALLCLOUD_GIT_TOKEN`
 posts `smallcloud/deploy` / `smallcloud/preview` statuses (success carries the
 preview URL as `target_url`) through `StatusPoster`, same fixed-host allowlist
-discipline as the codeload fetcher. **PR comments remain deferred** — comment
-threading (upsert-vs-create, identity) wants a real App credential model.
+discipline as the codeload fetcher. **PR comments shipped (EXP-F P3)** —
+`daemon/pr_comments.go` upserts one managed comment per PR on preview
+ready/failed/closed and fork-skip, keyed on an HTML marker so `synchronize`
+pushes update in place.
 
 ## Binding registry (spoof fix)
 

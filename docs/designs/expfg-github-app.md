@@ -135,7 +135,15 @@ App's secret anyway, but the check is cheap defense-in-depth).
   `SMALLCLOUD_CP_PUBLIC_URL`.
 - **P3:** PR review comments via installation token (the deferred
   item from expf doc), fine-grained permission audit, token-usage
-  metrics.
+  metrics. **Shipped (comments):** `daemon/pr_comments.go` —
+  `PRCommenter`/`githubPRCommenter` upserts one managed comment per
+  PR (marker `<!-- smallcloud-preview -->`, GET→PATCH-or-POST on the
+  issue-comments API) on preview ready / failed / closed and on the
+  fork-skip path; tokens resolve through the same `TokenSource` chain
+  as the status poster (App → CP-vended → PAT), commenter enabled
+  whenever any forge credential path exists. Failures audit as
+  `gitops_comment_failed`, never propagate. Remaining in P3:
+  fine-grained permission audit + token-usage metrics.
 
 ## Failure modes
 
