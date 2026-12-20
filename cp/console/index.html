@@ -164,6 +164,20 @@ td{padding:9px 10px;border-bottom:1px solid var(--cloud)}
 .wizfoot .ghostlink{background:none;border:0;color:var(--ink-secondary);font-size:12.5px;cursor:pointer;padding:0}
 .wizfoot .ghostlink:hover{color:var(--ink)}
 .deploylog{background:#10140f;color:#cfe3c8;border-radius:10px;padding:14px 16px;font-family:"JetBrains Mono",monospace;font-size:11px;line-height:1.7;min-height:120px;white-space:pre-wrap}
+/* ---------- command palette (Paper 07b) ---------- */
+#palette{position:fixed;inset:0;background:rgba(18,37,31,.5);display:none;align-items:flex-start;justify-content:center;z-index:60;padding-top:11vh}
+#palette.open{display:flex}
+#palette .pal{background:var(--forest);border-radius:14px;width:580px;max-width:92vw;box-shadow:0 18px 50px rgba(0,0,0,.35);overflow:hidden}
+#palette .pal input{width:100%;background:transparent;border:0;border-bottom:1px solid var(--pine);padding:15px 18px;color:#E9F3E4;font-family:"JetBrains Mono",monospace;font-size:13px;outline:none;box-sizing:border-box}
+#palette .pal input::placeholder{color:var(--sage)}
+#palette .pl{max-height:46vh;overflow-y:auto;padding:8px}
+#palette .pg{font-size:9.5px;letter-spacing:.09em;color:var(--sage);text-transform:uppercase;padding:10px 12px 4px}
+#palette .pi{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:9px 12px;border-radius:8px;cursor:pointer;font-size:12.5px;color:#E9F3E4}
+#palette .pi .hint{font-family:"JetBrains Mono",monospace;font-size:10.5px;color:var(--sage);flex-shrink:0}
+#palette .pi.sel{background:var(--pine)}
+#palette .pi.sel .hint{color:#cfe3c8}
+#palette .pal-foot{padding:8px 14px;border-top:1px solid var(--pine);font-family:"JetBrains Mono",monospace;font-size:10px;color:var(--sage);display:flex;gap:16px}
+#palette .pal-empty{padding:26px 18px;font-size:12px;color:var(--sage);text-align:center}
 .setcard{background:#fff;border:1px solid var(--mist);border-radius:12px;padding:18px 20px;margin-bottom:14px}
 .setcard h3{font-family:"Space Grotesk",sans-serif;font-size:15px;margin-bottom:4px}
 .setcard .sub2{font-size:12px;color:var(--ink-secondary);margin-bottom:14px}
@@ -299,7 +313,7 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
 <main>
   <div class="topbar">
     <div class="crumbs">Workspace &nbsp;/&nbsp; <b id="crumb">Overview</b></div>
-    <div class="search">⌕ <input id="q" placeholder="Search apps, nodes…" oninput="render()"><span class="mono">⌘K</span></div>
+    <div class="search" onclick="palOpen()">⌕ <input id="q" placeholder="Search apps, nodes…" oninput="render()" onfocus="this.blur();palOpen()"><span class="mono">⌘K</span></div>
     <div class="avatar">SC</div>
   </div>
 
@@ -480,6 +494,14 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
   <a href="#" data-p="budget" onclick="show('budget');return false"><span class="g">◔</span>Budget<span class="badge" id="budget-badge-m" style="display:none"></span></a>
   <a href="#" data-p="settings" onclick="show('settings');return false"><span class="g">⛭</span>Settings</a>
 </nav></div>
+<div id="palette" onclick="if(event.target===this)palClose()">
+  <div class="pal">
+    <input id="pal-q" placeholder="Jump to page, open app, run action…" autocomplete="off"
+      oninput="palRender()" onkeydown="palKey(event)">
+    <div class="pl" id="pal-list"></div>
+    <div class="pal-foot"><span>↑↓ navigate</span><span>⏎ open</span><span>esc close</span><span style="flex:1"></span><span>⌘K</span></div>
+  </div>
+</div>
 <div id="modal"></div>
 </div>
 <script>
@@ -1634,6 +1656,58 @@ function delApp(){
   setTimeout(()=>{const i=document.getElementById('del-confirm');if(i)i.focus()},50);
 }
 function closeModal(){ document.getElementById('modal').innerHTML=''; }
+// ---------- command palette (Paper 07b): ⌘K jump-to + onboarding resurface ----------
+let PAL_SEL=0, PAL_FLAT=[];
+function palItems(){
+  const items=[];
+  const nav=[['overview','Overview'],['apps','Applications'],['deploy','New deployment'],['obs','Observability'],['infra','Nodes'],['budget','Budget'],['settings','Settings']];
+  for(const n of nav){ const p=n[0]; items.push({g:'Navigate',l:'Go to '+n[1],h:p,run:()=>show(p)}); }
+  for(const a of APPS){ const org=a.org, app=a.app_name; items.push({g:'Applications',l:'Open '+app,h:org,run:()=>openApp(org,app)}); }
+  if(APPS.length===0) items.push({g:'Getting started',l:'First-deploy checklist — resurfaces here until live',h:'onboarding',run:()=>show('overview')});
+  for(const o of ORGS){ const nm=o.name; items.push({g:'Actions',l:'Export '+nm+' org bundle',h:'.tar.gz',run:()=>exportOrg(nm)}); }
+  items.push({g:'Actions',l:'Create API token',h:'settings',run:()=>show('settings')});
+  return items;
+}
+function palOpen(){
+  document.getElementById('palette').classList.add('open');
+  const q=document.getElementById('pal-q'); q.value=''; PAL_SEL=0;
+  palRender(); setTimeout(()=>q.focus(),0);
+}
+function palClose(){ document.getElementById('palette').classList.remove('open'); }
+function palFiltered(){
+  const q=document.getElementById('pal-q').value.trim().toLowerCase(), all=palItems();
+  return q?all.filter(i=>(i.g+' '+i.l+' '+(i.h||'')).toLowerCase().includes(q)):all;
+}
+function palRender(){
+  PAL_FLAT=palFiltered();
+  if(PAL_SEL>=PAL_FLAT.length) PAL_SEL=Math.max(0,PAL_FLAT.length-1);
+  const el=document.getElementById('pal-list');
+  if(!PAL_FLAT.length){ el.innerHTML='<div class="pal-empty">no matches</div>'; return; }
+  let html='',lastG='';
+  PAL_FLAT.forEach((it,i)=>{
+    if(it.g!==lastG){ lastG=it.g; html+=`<div class="pg">${esc(it.g)}</div>`; }
+    html+=`<div class="pi ${i===PAL_SEL?'sel':''}" data-i="${i}"
+      onmousemove="PAL_SEL=${i};palHighlight()" onclick="palPick(${i})">
+      <span>${esc(it.l)}</span><span class="hint">${esc(it.h||'')}</span></div>`;
+  });
+  el.innerHTML=html;
+}
+function palHighlight(){
+  document.querySelectorAll('#pal-list .pi').forEach(n=>n.classList.toggle('sel',+n.dataset.i===PAL_SEL));
+  const n=document.querySelector(`#pal-list .pi[data-i="${PAL_SEL}"]`); if(n)n.scrollIntoView({block:'nearest'});
+}
+function palKey(e){
+  if(e.key==='ArrowDown'){ e.preventDefault(); PAL_SEL=Math.min(PAL_FLAT.length-1,PAL_SEL+1); palHighlight(); }
+  else if(e.key==='ArrowUp'){ e.preventDefault(); PAL_SEL=Math.max(0,PAL_SEL-1); palHighlight(); }
+  else if(e.key==='Enter'){ e.preventDefault(); palPick(PAL_SEL); }
+  else if(e.key==='Escape'){ palClose(); }
+}
+function palPick(i){ const it=PAL_FLAT[i]; palClose(); if(it)it.run(); }
+document.addEventListener('keydown',e=>{
+  const open=document.getElementById('palette').classList.contains('open');
+  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){ e.preventDefault(); open?palClose():palOpen(); }
+  else if(e.key==='Escape'&&open) palClose();
+});
 function confirmDelete(){
   const v=document.getElementById('del-confirm').value;
   if(!CUR||v!==CUR.app)return;
