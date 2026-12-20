@@ -3,8 +3,11 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -192,6 +195,25 @@ func TestDrillEmitsReceipt(t *testing.T) {
 	if st.LastDrill == nil || st.LastDrill.RPOBoundMs != rec.RPOBoundMs ||
 		st.LastDrill.DrillAt != rec.DrillAt || st.LastDrill.RestoredRunning != rec.RestoredRunning {
 		t.Fatalf("status last_drill = %+v, want %+v", st.LastDrill, rec)
+	}
+
+	// Drill usage and the measured RPO bound are scrapeable counters/gauges.
+	h := d.HandlerWithAuth("secret")
+	mreq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	mreq.Header.Set("Authorization", "Bearer secret")
+	mrec := httptest.NewRecorder()
+	h.ServeHTTP(mrec, mreq)
+	if mrec.Code != http.StatusOK {
+		t.Fatalf("metrics status: %d", mrec.Code)
+	}
+	body := mrec.Body.String()
+	for _, want := range []string{
+		"smallcloud_drills_total 1\n",
+		`smallcloud_app_last_drill_rpo_bound_ms{org_id="org-alpha",app="micro-crm"}`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected %q in /metrics, got:\n%s", want, body)
+		}
 	}
 
 	d2 := NewDaemon(t.TempDir(), t.TempDir())

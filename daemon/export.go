@@ -163,6 +163,7 @@ func ExportOrgBundle(d *Daemon, orgID, destPath string) (ExportManifest, error) 
 			len(manifest.Apps), manifest.AuditEvents, manifest.Bindings),
 	})
 	d.persistNow()
+	d.exportCount.Add(1)
 	return manifest, nil
 }
 

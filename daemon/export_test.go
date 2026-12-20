@@ -153,6 +153,20 @@ func TestExportOrgBundleRoundtrip(t *testing.T) {
 	if meta.OrgID != cfg.App.OrgID || meta.AppName != cfg.App.Name {
 		t.Fatalf("app.json tenant = %s/%s", meta.OrgID, meta.AppName)
 	}
+
+	// Export usage is scrapeable — the register's "measure export usage"
+	// evidence for MOAT-SWITCH-03.
+	h := d.HandlerWithAuth("secret")
+	mreq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	mreq.Header.Set("Authorization", "Bearer secret")
+	mrec := httptest.NewRecorder()
+	h.ServeHTTP(mrec, mreq)
+	if mrec.Code != http.StatusOK {
+		t.Fatalf("metrics status: %d", mrec.Code)
+	}
+	if !strings.Contains(mrec.Body.String(), "smallcloud_exports_total 1\n") {
+		t.Fatalf("expected smallcloud_exports_total 1, got:\n%s", mrec.Body.String())
+	}
 }
 
 func TestExportOrgBundleOrgIsolation(t *testing.T) {

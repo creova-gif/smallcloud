@@ -168,6 +168,8 @@ type Daemon struct {
 	deliveriesMu   sync.Mutex
 	deliveries     map[string]time.Time
 	gitopsSem      chan struct{}
+	exportCount    atomic.Uint64
+	drillCount     atomic.Uint64
 	litestream     atomic.Pointer[LitestreamSupervisor]
 	tokensMu       sync.RWMutex
 	tokens         map[string]TokenRecord
@@ -521,6 +523,7 @@ func (d *Daemon) Drill(ctx context.Context, orgID, appName string) (*DrillReceip
 	}
 	d.metaMu.Unlock()
 	d.persistNow()
+	d.drillCount.Add(1)
 	return receipt, nil
 }
 
