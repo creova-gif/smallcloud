@@ -405,7 +405,8 @@ function pill(s){
     healthy:'healthy',canary:'canary',past_due:'warn',incomplete:'warn',canceled:'fail',unpaid:'fail',
     stopped:'off',offline:'off',halted:'halt','traffic halted':'halt',
     warning:'warn',failed:'fail','hard_stop':'halt','hard stop':'halt',
-    firing:'fail',armed:'canary',disabled:'off'};
+    firing:'fail',armed:'canary',disabled:'off',
+    serving:'healthy',syncing:'canary',stale:'warn',error:'fail'};
   return `<span class="pill ${m[String(s).toLowerCase()]||'off'}">${esc(s||'—')}</span>`;
 }
 function liveClass(ts){ return ts && (Date.now()-new Date(ts).getTime()) < 90e3 ? 'online' : 'offline'; }
@@ -498,12 +499,15 @@ async function render(){
         const note = halted ? ' · cap reached' : (s.metering_stale ? ' · metering stale' : '');
         const u=s.usage||{};
         const errPct=(u.requests>0)?(100*u.errors/u.requests).toFixed(1)+'% err':'—';
+        const er=s.edge_replica;
+        const erTxt=er&&er.state&&er.state!=='no_replica'
+          ?` · replica ${esc(er.state)}${er.lag_seconds>0?' '+Math.round(er.lag_seconds)+'s':''}`:'';
         const cap=b.max_monthly_usd||0, cur=b.current_usd||0;
         const bp=cap>0?Math.min(100,Math.round(100*cur/cap)):0;
         appRows.push(`<tr style="cursor:pointer" onclick='openApp(${JSON.stringify(o.name)},${JSON.stringify(n)})'>
           <td><b>${esc(n)}</b>${p.visibility==='private'||s.visibility==='private'?' <span class="pill off" style="margin-left:4px">private</span>':''}<div class="meta mono">${esc(o.name)}${p.daemon_id?' · '+esc(p.daemon_id):''}</div></td>
           <td>${pill(status)}</td>
-          <td class="mono">${rel?relTxt+traffic+note:'no releases yet'}<div class="meta" style="font-size:11px;color:var(--ink-secondary)">${esc(errPct)}${u.requests?` · ${u.requests} req since boot`:''}</div></td>
+          <td class="mono">${rel?relTxt+traffic+note:'no releases yet'}<div class="meta" style="font-size:11px;color:var(--ink-secondary)">${esc(errPct)}${u.requests?` · ${u.requests} req since boot`:''}${erTxt}</div></td>
           <td>${cap>0?`${bar(bp,bp>=100?'over':bp>=80?'warn':'')}<span class="mono" style="font-size:11px">${bp}%</span>`:'<span class="mono" style="color:var(--ink-secondary);font-size:11px">uncapped</span>'}</td>
           <td class="mono">${cap>0?`${usd(cur)} / ${usd(cap)}`:'—'}</td></tr>`);
       }
@@ -1033,6 +1037,10 @@ function renderAppDetail(){
        ${kv('Bytes out (boot)', u.bytes_out!=null?(u.bytes_out/1048576).toFixed(1)+' MiB':'—')}
        ${kv('Snapshot', APPST.last_snapshot?APPST.last_snapshot.generation+' · '+(APPST.last_snapshot.size_bytes/1048576).toFixed(1)+' MiB':'none')}
        ${kv('Litestream', (APPST.litestream&&APPST.litestream.state)||'—')}
+       ${(()=>{const er=APPST.edge_replica;
+         return er&&er.state&&er.state!=='no_replica'
+           ?kv('Edge replica', pill(er.state)+(er.lag_seconds>0?' · '+Math.round(er.lag_seconds)+'s lag':''))
+           :''})()}
        ${(()=>{const pm=parseMetrics();return pm.req!=null?
          kv('Node HTTP requests', pm.req.toLocaleString())+kv('Node HTTP errors', (pm.err||0).toLocaleString())+
          (pm.budgetExceeded?kv('Budget halts (node)', pm.budgetExceeded):'')+
@@ -1103,7 +1111,7 @@ function renderAppDetail(){
       <div class="mono-s" style="margin-top:10px">Custom domains map onto this route via Caddy on the node — set the domain in smallcloud.toml and redeploy.</div>
      </div></div></div>`;
   }else if(APPTAB==='storage'){
-    const ls=APPST.litestream||{}, sn=APPST.last_snapshot;
+    const ls=APPST.litestream||{}, sn=APPST.last_snapshot, er=APPST.edge_replica||{};
     body.innerHTML=`<div class="detail-grid"><div>
      <div class="card" style="margin-bottom:12px"><div class="lab">Litestream replica</div>
       ${kv('State', pill(ls.state||'no_replica'))}
@@ -1111,7 +1119,17 @@ function renderAppDetail(){
       ${ls.replica_url?kv('Replica', '<span class="mono-s">'+esc(ls.replica_url)+'</span>'):''}
       ${ls.last_error?kv('Last error', '<span style="color:var(--red-deep)">'+esc(ls.last_error)+'</span>'):''}
       ${ls.started_at?kv('Started', esc(ls.started_at.slice(0,19).replace('T',' '))):''}
-     </div></div>
+     </div>
+     ${er.state&&er.state!=='no_replica'?`<div class="card" style="margin-bottom:12px"><div class="lab">Edge read replica</div>
+      ${kv('State', pill(er.state))}
+      ${kv('Lag', er.lag_seconds>0?Math.round(er.lag_seconds)+'s':'fresh')}
+      ${kv('Restores', er.restores!=null?er.restores:'—')}
+      ${er.restored_at?kv('Last data', esc(er.restored_at.slice(0,19).replace('T',' '))):''}
+      ${er.upstream?kv('Upstream', '<span class="mono-s">'+esc(er.upstream)+'</span>'):''}
+      ${er.last_error?kv('Last error', '<span style="color:var(--red-deep)">'+esc(er.last_error)+'</span>'):''}
+      <div class="mono-s" style="margin-top:8px">GET/HEAD traffic routes here while lag stays under the app's threshold; writes always hit the primary.</div>
+     </div>`:''}
+     </div>
      <div><div class="card"><div class="lab">Last snapshot</div>
       ${sn?`${kv('Generation', sn.generation)}${kv('Size', (sn.size_bytes/1048576).toFixed(2)+' MiB')}${kv('SHA-256', '<span class="mono-s">'+esc((sn.sha256||'').slice(0,16))+'…</span>')}${kv('Synced', esc((sn.synced_at||'').slice(0,19).replace('T',' ')))}`
         :'<div class="empty" style="border:0;padding:16px">No snapshot yet — snapshots run on the litestream schedule after deploy.</div>'}
