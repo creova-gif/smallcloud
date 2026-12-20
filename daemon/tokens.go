@@ -279,7 +279,8 @@ var scopedOrgRoutes = map[string]bool{
 	"GET /v1/alerts": true, "POST /v1/alerts": true, "DELETE /v1/alerts": true,
 	"GET /v1/alert-channels": true, "PUT /v1/alert-channels": true, "DELETE /v1/alert-channels": true,
 	"GET /v1/bindings": true, "PUT /v1/bindings": true, "DELETE /v1/bindings": true,
-	"GET /v1/tokens": true, "PUT /v1/tokens": true, "DELETE /v1/tokens": true,
+	"GET /v1/internal/deploy-spec": true, // CP relay → edge replica spec (ADR-014)
+	"GET /v1/tokens":               true, "PUT /v1/tokens": true, "DELETE /v1/tokens": true,
 }
 
 // authorize enforces a resolved scope against the request's target.

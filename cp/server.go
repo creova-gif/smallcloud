@@ -123,7 +123,10 @@ func (s *Server) SetStripeSecret(secret string) { s.stripeSecret = secret }
 // SetHostedEnabled flips the CP-3 hosted-compute gate. Hard prerequisite
 // per THREAT_MODEL §4.2: do not enable without compute isolation
 // (rootless builds / microVM) — linked mode is unaffected.
-func (s *Server) SetHostedEnabled(on bool) { s.hostedEnabled = on }
+func (s *Server) SetHostedEnabled(on bool) {
+	s.hostedEnabled = on
+	s.store.setHostedEnabled(on)
+}
 
 // SetManagedStorage configures the real object-storage backend behind
 // managed replica buckets. Without it, /v1/daemons/bucket reports
@@ -221,6 +224,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/metering", s.handleMetering)
 	mux.HandleFunc("GET /v1/daemons/bucket", s.handleDaemonBucket)
 	mux.HandleFunc("GET /v1/daemons/github-token", s.handleDaemonGitHubToken)
+	// Edge replicas P3a (ADR-014): wants report + assignment poll.
+	mux.HandleFunc("POST /v1/daemons/replica-wants", s.handleDaemonReplicaWants)
+	mux.HandleFunc("GET /v1/daemons/replica-assignments", s.handleDaemonReplicaAssignments)
 	// EXP-F P2: hosted GitHub App manifest → install → token vending.
 	mux.HandleFunc("GET /v1/github-app/manifest", s.handleGitHubAppManifest)
 	mux.HandleFunc("GET /v1/github-app/callback", s.handleGitHubAppCallback)

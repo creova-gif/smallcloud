@@ -166,23 +166,29 @@ moats:
     capabilities:
       - daemon/edge_replica.go P1 (restore loop + RO container)
       - storage.read_replicas app config + SMALLCLOUD_EDGE_READS gate
+      - P2 GET/HEAD split + lag guard (Caddy @reads matcher)
+      - P3a CP-driven shadow placement (ADR-014): replica_wants/assignments,
+        daemon-authed spec pull, managed-bucket-only, routeless RO twin
     code_locations:
       - daemon/edge_replica.go
+      - daemon/edge_shadow.go
+      - cp/replica.go
       - pkg/config/config.go
     maturity: M2
-    maturity_note: "P1+P2 shipped: GET/HEAD routed to replicas behind lag guard; cost/latency benefit still unmeasured."
+    maturity_note: "P1+P2+P3a shipped: same-node replicas serve GET/HEAD; CP can now place shadow replicas on other edge daemons. Placement is unit-verified end-to-end (fake tunnel); no production measurement, P3b failover gated."
     evaluation:
-      method: "edge_replica_test.go + pending P2 traffic-split benchmarks"
+      method: "edge_replica_test.go + edge_shadow_test.go + cp/replica_test.go; pending production latency/cost measurement"
       baseline: "single primary serving all reads"
       acceptance_threshold: "GET/HEAD served from replica with lag guard; measured p95 read latency improvement"
-      latest_result: "P2 routes GET/HEAD via @reads matcher + 30s lag guard; unit-verified, no production measurement"
+      latest_result: "P3a: wants→auto-assign→deploy-spec relay→shadow deploy verified in cp/replica_test.go (incl. spec cache, withdrawal, status reports); daemon-side guards unit-tested"
     evidence:
-      - "PRs #17, #21; docs/designs/edge-read-replicas.md"
+      - "PRs #17, #21, #28; docs/designs/edge-read-replicas.md; docs/adr/014-edge-replica-shadow-deploy.md"
     commercial_value: "margin expansion + tier differentiator at scale"
     risks:
       - "Stale-read semantics must be opt-in and bounded (P2 lag guard)"
       - "Restore bandwidth cost may exceed savings for low-traffic apps"
-    next_milestone: "P3 multi-edge placement/failover + replica lag metrics in console"
+      - "P3a replicas are reachable but not yet traffic-steered — value is placement readiness + health visibility, not served reads"
+    next_milestone: "P3b fenced failover (drill-first) + traffic steering to edge replicas + production cost/latency measurement"
 
   - id: MOAT-NET-06
     name: GitHub-native workflow gravity

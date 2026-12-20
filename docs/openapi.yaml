@@ -2415,6 +2415,48 @@ paths:
         "502":
           $ref: "#/components/responses/BadGateway"
 
+  /v1/internal/deploy-spec:
+    get:
+      summary: Deploy-shaped app spec for CP relay to an edge replica (ADR-014)
+      description: >-
+        Internal endpoint: returns the deploy-shaped config reconstructed
+        from AppMeta so the control plane can relay it inside a shadow
+        replica assignment. Read-only; env values transit transiently.
+        Scoped tokens may call it for their org; shadow apps return 404.
+      operationId: getDeploySpec
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: org_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: app_name
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Deploy spec for the app
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deploy_spec:
+                    type: object
+                    description: AppMeta serialized — the same shape a deploy payload carries
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
   /v1/cloud/link:
     get:
       summary: Cloud-link status (secret-free; admin credential required)

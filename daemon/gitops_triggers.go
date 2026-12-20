@@ -532,6 +532,7 @@ func (d *Daemon) deployFromPush(ev GitPushEvent, b RepoBinding, meta AppMeta, de
 		ReleaseID: releaseID,
 		Detail:    fmt.Sprintf("repo=%s sha=%s ref=%s", b.Repo, ev.CommitSHA[:7], ref),
 	})
+	d.noteCommitSHA(b.OrgID, b.AppName, ev.CommitSHA)
 	d.postCommitStatus(b.OrgID, b.AppName, b.Repo, ev.CommitSHA, "success", "smallcloud/deploy", "deployed "+releaseID, "")
 }
 

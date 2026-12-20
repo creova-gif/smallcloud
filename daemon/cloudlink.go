@@ -319,6 +319,8 @@ func (d *Daemon) tunnelLoop(ctx context.Context) {
 	taskSem := make(chan struct{}, 4)
 	go d.resyncBindingsLoop(inner)
 	go d.fetchManagedBucketLoop(inner)
+	go d.replicaReportLoop(inner)
+	go d.fetchReplicaAssignmentsLoop(inner)
 
 	for {
 		if inner.Err() != nil {
