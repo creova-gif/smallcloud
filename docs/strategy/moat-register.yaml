@@ -95,28 +95,35 @@ moats:
     capabilities:
       - daemon/audit.go append-only audit trail
       - daemon/backup.go snapshots + restore
+      - daemon/export.go org export bundle (audit + snapshots + configs + bindings)
+      - daemon/server.go GET /v1/export + cli `smallcloud export` (local + remote)
       - daemon/gitops*.go GitHub webhook-driven deploy bindings (EXP-F P1)
       - state.json persistence + boot reconcile (incl. edge replica flag)
     code_locations:
       - daemon/audit.go
       - daemon/backup.go
+      - daemon/export.go
       - daemon/gitops.go
       - daemon/gitops_triggers.go
       - daemon/github_app.go
-    maturity: M1
-    maturity_note: "Components exist and are tested individually; the 'compounding value' claim is unverified — needs usage data."
+    maturity: M2
+    maturity_note: >-
+      Offboarding path shipped and tested (export bundle + scoped-token
+      isolation + archive verification). The 'compounding value' claim is
+      still unverified — needs usage data and customer validation (M4).
     evaluation:
-      method: "audit_test.go + qualitative review of export/offboarding path"
+      method: "audit_test.go + export_test.go + cli_test.go roundtrip; export endpoint scoped-token tests"
       baseline: "ephemeral PaaS deploy logs (typically 7–30 day retention)"
       acceptance_threshold: "customer can export full audit+snapshot history in one command"
-      latest_result: "not yet measured; export path incomplete"
+      latest_result: "met mechanically: `smallcloud export <org>` produces a verified tar.gz of audit+snapshots+configs+bindings in one command (local and via SMALLCLOUD_DAEMON_URL); not yet exercised by a real customer"
     evidence:
-      - "daemon/audit_test.go, daemon/backup_test.go"
-    commercial_value: "retention; reduces churn once operational history accumulates"
+      - "daemon/audit_test.go, daemon/backup_test.go, daemon/export_test.go"
+      - "cli/cli_test.go TestCLIExportOrgBundle"
+    commercial_value: "retention; reduces churn once operational history accumulates; export is also a trust signal that lowers switching anxiety"
     risks:
-      - "Retention without export = hostage-taking; must ship export before marketing this"
-      - "Maturity honestly M1 until offboarding UX exists"
-    next_milestone: "`smallcloud export` command: audit + snapshots + config bundle (data portability is also a trust moat)"
+      - "Export covers one daemon's view of an org; multi-daemon orgs need per-node exports or CP aggregation (documented gap)"
+      - "Maturity honestly M2 until offboarding is exercised by real usage"
+    next_milestone: "CP-side org export aggregation across linked daemons (hosted path); then measure export usage as a trust metric"
 
   - id: MOAT-TRUST-04
     name: Honest-state observability and verifiable claims
