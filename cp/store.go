@@ -198,6 +198,21 @@ type Store struct {
 	// App credentials from the manifest flow plus the installation
 	// records that resolve repo→installation for token vending.
 	githubApps map[string]OrgGitHubApp
+	// Edge replica placement (P3a, ADR-014): wants are the primary
+	// daemon's replication desires; assignments are the CP-issued
+	// edge placements. Both keyed org/app (org *name*, app name).
+	replicaWants       map[string]ReplicaWant
+	replicaAssignments map[string]ReplicaAssignment
+	// edgeReads records daemonID → last edge_reads capability
+	// assertion (unix ts). In-memory: re-asserted every assignments
+	// poll, so a restart costs one eligibility cycle.
+	edgeReads map[string]int64
+	// replicaSpecs caches relayed deploy specs in memory only — they
+	// carry sealed app env and must never reach the durable snapshot.
+	replicaSpecs map[string]cachedReplicaSpec
+	// hostedEnabled mirrors Server.SetHostedEnabled for store-level
+	// gates (replica auto-assign) that can't see the Server.
+	hostedEnabled bool
 
 	// loadErr records a backend Load failure. Durable state that cannot
 	// be read must never be silently replaced by an empty snapshot —
@@ -232,6 +247,8 @@ type persisted struct {
 	Buckets         map[string]ManagedBucket     `json:"buckets"`
 	Placements      map[string]Placement         `json:"placements"`
 	GitHubApps      map[string]OrgGitHubApp      `json:"github_apps,omitempty"`
+	ReplicaWants    map[string]ReplicaWant       `json:"replica_wants,omitempty"`
+	ReplicaAssigns  map[string]ReplicaAssignment `json:"replica_assignments,omitempty"`
 }
 
 func NewStore(path string) *Store {
@@ -320,6 +337,8 @@ func newStoreWithBackend(b stateBackend) *Store {
 		buckets:         make(map[string]ManagedBucket),
 		placements:      make(map[string]Placement),
 		githubApps:      make(map[string]OrgGitHubApp),
+		edgeReads:       make(map[string]int64),
+		replicaSpecs:    make(map[string]cachedReplicaSpec),
 	}
 	s.load()
 	return s
@@ -405,6 +424,12 @@ func (s *Store) applyPersisted(p *persisted) {
 	if p.GitHubApps != nil {
 		s.githubApps = p.GitHubApps
 	}
+	if p.ReplicaWants != nil {
+		s.replicaWants = p.ReplicaWants
+	}
+	if p.ReplicaAssigns != nil {
+		s.replicaAssignments = p.ReplicaAssigns
+	}
 }
 
 // persistLocked writes the durable snapshot. Caller holds s.mu. Unlike the
@@ -418,7 +443,8 @@ func (s *Store) persistLocked() error {
 		RepoVerified: s.repoVerified, RepoClaimProofs: s.repoClaimProofs,
 		Subs:     s.subs,
 		Metering: s.metering, Buckets: s.buckets, Placements: s.placements,
-		GitHubApps: s.githubApps,
+		GitHubApps:   s.githubApps,
+		ReplicaWants: s.replicaWants, ReplicaAssigns: s.replicaAssignments,
 	})
 	if err != nil {
 		s.lastPersistErr = err

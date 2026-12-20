@@ -51,6 +51,13 @@ type AppMeta struct {
 	// ReadReplicaMaxLagS bounds replica freshness for GET/HEAD routing
 	// (edge read replicas P2); 0 = default 30s.
 	ReadReplicaMaxLagS int `json:"read_replica_max_lag_s,omitempty"`
+	// CommitSHA is the gitops head SHA for push-deployed apps — the
+	// fetchable ref edge replicas (P3a) use to rebuild identical source.
+	CommitSHA string `json:"commit_sha,omitempty"`
+	// Shadow marks a CP-assigned read replica (ADR-014): routeless RO
+	// twin hosted on this daemon for another node's app. Never owns a
+	// route, budget entry, or domain.
+	Shadow bool `json:"shadow,omitempty"`
 	// Releases snapshots the container spec per release ID so restarting
 	// an older release (standby/rollback/recovery) uses the config it
 	// was deployed with, not whatever the newest deploy changed.
@@ -69,6 +76,7 @@ type AppStatus struct {
 	Usage         *AppUsage          `json:"usage,omitempty"`
 	Visibility    string             `json:"visibility,omitempty"`
 	SourceRef     string             `json:"source_ref,omitempty"`
+	Shadow        bool               `json:"shadow,omitempty"`
 }
 
 // AppUsage is the since-boot request/egress counter diagnostic surfaced
@@ -1912,15 +1920,6 @@ func (d *Daemon) Status(orgID, appName string) (AppStatus, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	budgetState, ok := d.budget.State(orgID, appName)
-	if !ok {
-		return AppStatus{}, fmt.Errorf("%w for %s/%s", ErrNoRouteFound, orgID, appName)
-	}
-	route, ok := d.router.GetRoute(orgID, appName)
-	if !ok {
-		return AppStatus{}, fmt.Errorf("%w for %s/%s", ErrNoRouteFound, orgID, appName)
-	}
-
 	d.metaMu.RLock()
 	meta := d.appMeta[tenantKey(orgID, appName)]
 	snap := d.snapshots[tenantKey(orgID, appName)]
@@ -1931,7 +1930,26 @@ func (d *Daemon) Status(orgID, appName string) (AppStatus, error) {
 	}
 	visibility := meta.Visibility
 	sourceRef := meta.SourceRef
+	shadow := meta.Shadow
 	d.metaMu.RUnlock()
+
+	// Shadow replicas (edge P3a) have no route or budget — report
+	// their replica state honestly instead of ErrNoRouteFound.
+	if shadow {
+		return AppStatus{
+			OrgID: orgID, AppName: appName, Shadow: true,
+			EdgeReplica: d.edgeReplicaStatus(tenantKey(orgID, appName)),
+		}, nil
+	}
+
+	budgetState, ok := d.budget.State(orgID, appName)
+	if !ok {
+		return AppStatus{}, fmt.Errorf("%w for %s/%s", ErrNoRouteFound, orgID, appName)
+	}
+	route, ok := d.router.GetRoute(orgID, appName)
+	if !ok {
+		return AppStatus{}, fmt.Errorf("%w for %s/%s", ErrNoRouteFound, orgID, appName)
+	}
 
 	return AppStatus{
 		OrgID:         orgID,

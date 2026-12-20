@@ -1,0 +1,420 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+)
+
+// Edge read replicas P3a (docs/adr/014-edge-replica-shadow-deploy.md):
+// CP-driven placement of read replicas on *other* daemons. A shadow
+// replica is a routeless twin — same build inputs as the primary,
+// RO container + restore loop, no Caddy route, no budget, no domain.
+//
+// Daemon side of the contract:
+//   - replica wants: apps this daemon hosts with read_replicas=true
+//     are reported to CP (repo binding + commit SHA + replica URL).
+//   - assignments poll: CP returns {org, app, repo, sha, replica_url,
+//     deploy_spec} rows; each becomes a shadow deploy via the gitops
+//     fetch path (SHA-pinned, so the replica builds identical source).
+//   - replica status: shadow states + lag ride the wants report so CP
+//     can show per-node health.
+
+// replicaWant is one app's replication desire as reported to CP.
+type replicaWant struct {
+	App         string `json:"app"`
+	ReadReplica bool   `json:"read_replicas"`
+	ReplicaURL  string `json:"replica_url,omitempty"`
+	Repo        string `json:"repo,omitempty"`
+	SHA         string `json:"sha,omitempty"`
+	Managed     bool   `json:"managed_bucket,omitempty"`
+}
+
+// replicaAppStatus is this daemon's live shadow-replica state for one
+// assigned app, reported back on the wants channel.
+type replicaAppStatus struct {
+	Org        string  `json:"org"`
+	App        string  `json:"app"`
+	State      string  `json:"state"`
+	LagSeconds float64 `json:"lag_seconds"`
+}
+
+// repoForApp reverse-looks a repo binding for an app name.
+func (d *Daemon) repoForApp(appName string) string {
+	d.bindingsMu.RLock()
+	defer d.bindingsMu.RUnlock()
+	for repo, b := range d.bindings {
+		if b.AppName == appName {
+			return repo
+		}
+	}
+	return ""
+}
+
+// replicaWantsSnapshot builds the wants + live shadow-status payload
+// from appMeta. Shadow entries are excluded from wants (a replica node
+// doesn't re-advertise the app it shadows).
+func (d *Daemon) replicaWantsSnapshot() (wants []replicaWant, statuses []replicaAppStatus) {
+	d.metaMu.RLock()
+	metas := make([]AppMeta, 0, len(d.appMeta))
+	for _, m := range d.appMeta {
+		metas = append(metas, m)
+	}
+	d.metaMu.RUnlock()
+	for _, m := range metas {
+		if m.Preview != nil {
+			continue
+		}
+		if m.Shadow {
+			st := EdgeReplicaStatus{}
+			if s := d.edgeReplicas(); s != nil {
+				if v := s.Status(tenantKey(m.OrgID, m.AppName)); v != nil {
+					st = *v
+				}
+			}
+			statuses = append(statuses, replicaAppStatus{
+				Org: m.OrgID, App: m.AppName, State: st.State, LagSeconds: st.LagSeconds,
+			})
+			continue
+		}
+		if !m.ReadReplicas {
+			continue
+		}
+		managed := m.ReplicaURL != "" && m.ReplicaURL == d.managedReplicaURL(m.OrgID, m.AppName)
+		wants = append(wants, replicaWant{
+			App: m.AppName, ReadReplica: true,
+			ReplicaURL: m.ReplicaURL,
+			Repo:       d.repoForApp(m.AppName),
+			SHA:        m.CommitSHA,
+			Managed:    managed,
+		})
+	}
+	return wants, statuses
+}
+
+// replicaReportLoop posts wants + shadow statuses to CP on tunnel
+// start and every replicaReportInterval. Daemon-authed like the
+// github-token pull; skipped entirely when unlinked.
+func (d *Daemon) replicaReportLoop(ctx context.Context) {
+	// Always post when linked: an empty snapshot is meaningful — it
+	// tells CP this daemon's wants/shadows are gone, so stale
+	// assignments get reconciled instead of lingering forever.
+	report := func() {
+		wants, statuses := d.replicaWantsSnapshot()
+		d.postReplicaReport(wants, statuses)
+	}
+	report()
+	ticker := time.NewTicker(replicaReportInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			report()
+		}
+	}
+}
+
+const replicaReportInterval = 2 * time.Minute
+
+func (d *Daemon) postReplicaReport(wants []replicaWant, statuses []replicaAppStatus) {
+	d.cloudMu.Lock()
+	link := d.cloudLink
+	d.cloudMu.Unlock()
+	if link == nil {
+		return
+	}
+	body, _ := json.Marshal(map[string]any{
+		"wants": wants, "replicas": statuses,
+	})
+	req, err := http.NewRequest(http.MethodPost, link.CPURL+"/v1/daemons/replica-wants", bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+link.DaemonID+":"+link.Secret)
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err == nil {
+		resp.Body.Close()
+	}
+}
+
+// --- assignments ---------------------------------------------------------
+
+// cpReplicaAssignment is one CP-issued placement row.
+type cpReplicaAssignment struct {
+	Org        string          `json:"org"`
+	App        string          `json:"app"`
+	Repo       string          `json:"repo"`
+	SHA        string          `json:"sha"`
+	ReplicaURL string          `json:"replica_url"`
+	Managed    bool            `json:"managed_bucket"`
+	DeploySpec json.RawMessage `json:"deploy_spec,omitempty"`
+}
+
+// fetchReplicaAssignmentsLoop polls CP for this daemon's assignments
+// and shadow-deploys each. Runs only when the daemon advertises
+// edge_reads capability (SMALLCLOUD_EDGE_READS) — CP may still send
+// rows; we just never ask.
+func (d *Daemon) fetchReplicaAssignmentsLoop(ctx context.Context) {
+	if !edgeReadsEnabled() {
+		return
+	}
+	for {
+		d.syncReplicaAssignments(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(replicaAssignInterval):
+		}
+	}
+}
+
+const replicaAssignInterval = 30 * time.Second
+
+func (d *Daemon) syncReplicaAssignments(ctx context.Context) {
+	d.cloudMu.Lock()
+	link := d.cloudLink
+	d.cloudMu.Unlock()
+	if link == nil {
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		link.CPURL+"/v1/daemons/replica-assignments?caps=edge_reads", nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+link.DaemonID+":"+link.Secret)
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+	var out struct {
+		Assignments []cpReplicaAssignment `json:"assignments"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+		return
+	}
+	assigned := make(map[string]bool)
+	for _, a := range out.Assignments {
+		assigned[tenantKey(a.Org, a.App)] = true
+		d.applyReplicaAssignment(ctx, a)
+	}
+	// A successful poll is authoritative: any local shadow not in the
+	// assignment set lost its placement (want gone, app deleted, or
+	// reassigned) — tear it down.
+	d.metaMu.RLock()
+	shadows := make([]string, 0)
+	for key, m := range d.appMeta {
+		if m.Shadow {
+			shadows = append(shadows, key)
+		}
+	}
+	d.metaMu.RUnlock()
+	for _, key := range shadows {
+		if !assigned[key] {
+			d.removeShadow(key)
+		}
+	}
+}
+
+// removeShadow tears down a shadow replica: stops the supervisor
+// entry (container + restore loop + port), drops the routeless meta,
+// and persists. Staged source is left for GC like other app dirs.
+func (d *Daemon) removeShadow(key string) {
+	if s := d.edgeReplicas(); s != nil {
+		s.Remove(key)
+	}
+	var orgID, appName string
+	d.metaMu.Lock()
+	if m, ok := d.appMeta[key]; ok && m.Shadow {
+		orgID, appName = m.OrgID, m.AppName
+		delete(d.appMeta, key)
+	}
+	d.metaMu.Unlock()
+	d.audit.Record(AuditEvent{Type: "edge_shadow_removed", OrgID: orgID, AppName: appName,
+		Detail: "assignment withdrawn"})
+	d.persistNow()
+}
+
+// applyReplicaAssignment shadow-deploys one assignment. Idempotent:
+// a live shadow with the same SHA is left alone; a newer SHA
+// restage+restarts via the supervisor's generation check.
+func (d *Daemon) applyReplicaAssignment(ctx context.Context, a cpReplicaAssignment) {
+	if a.Org == "" || a.App == "" {
+		return
+	}
+	key := tenantKey(a.Org, a.App)
+	d.metaMu.RLock()
+	meta, exists := d.appMeta[key]
+	d.metaMu.RUnlock()
+	if exists && meta.Shadow && meta.CommitSHA == a.SHA && meta.SourceRef != "" {
+		// Idempotent only while the supervisor still holds a live
+		// entry — after a daemon restart the meta survives but the
+		// replica doesn't, so fall through and redeploy.
+		if s := d.edgeReplicas(); s != nil && s.Status(key) != nil {
+			return
+		}
+	}
+	if len(a.DeploySpec) == 0 {
+		return // CP hasn't relayed the deploy spec yet — next poll
+	}
+	var spec AppMeta
+	if err := json.Unmarshal(a.DeploySpec, &spec); err != nil {
+		d.audit.Record(AuditEvent{Type: "edge_shadow_failed", OrgID: a.Org, AppName: a.App,
+			Detail: "deploy_spec decode: " + err.Error()})
+		return
+	}
+	if a.Repo == "" || a.SHA == "" {
+		d.audit.Record(AuditEvent{Type: "edge_shadow_skipped", OrgID: a.Org, AppName: a.App,
+			Detail: "no gitops source (repo/sha)"})
+		return
+	}
+	d.shadowDeploy(ctx, a, spec)
+}
+
+// shadowDeploy fetches the SHA-pinned source, stages it, and starts
+// the RO replica container + restore loop. Mirrors previewFromPR's
+// fetch+stage half; the deploy half is the edge-replica supervisor,
+// which owns the container lifecycle.
+func (d *Daemon) shadowDeploy(ctx context.Context, a cpReplicaAssignment, spec AppMeta) {
+	fail := func(stage string, err error) {
+		d.audit.Record(AuditEvent{Type: "edge_shadow_failed", OrgID: a.Org, AppName: a.App,
+			Detail: fmt.Sprintf("%s: %v", stage, err)})
+	}
+	rc, err := d.sourceFetcher().FetchTarball(ctx, a.Repo, a.SHA)
+	if err != nil {
+		fail("fetch", err)
+		return
+	}
+	defer rc.Close()
+	sources := d.Sources()
+	if sources == nil {
+		fail("stage", fmt.Errorf("no state dir bound"))
+		return
+	}
+	ref, _, err := sources.StageGitHubUpload(a.Org, a.App, "", gunzipReader(rc))
+	if err != nil {
+		fail("stage", err)
+		return
+	}
+	dir, err := sources.Resolve(a.Org, a.App, ref)
+	if err != nil {
+		fail("resolve", err)
+		return
+	}
+
+	// Rebuild the deploy-shaped config from the relayed spec — same
+	// inheritance shape cfgFromAppMeta uses for push redeploys.
+	cfg := cfgFromAppMeta(a.Org, a.App, "", spec)
+	cfg.Env = spec.Env
+	cfg.Resources.CPUMillicores = spec.CPUMillicores
+	cfg.Resources.MemoryMB = spec.MemoryMB
+	cfg.App.Healthcheck = spec.Healthcheck
+	cfg.Storage.SQLitePath = spec.SQLitePath
+	cfg.Storage.ReplicaURL = a.ReplicaURL
+	cfg.Storage.SyncMs = spec.SyncMs
+	if cfg.Storage.SyncMs <= 0 {
+		cfg.Storage.SyncMs = 1000
+	}
+	cfg.Storage.ReadReplicas = true
+	cfg.Storage.ReadReplicaMaxLagS = spec.ReadReplicaMaxLagS
+
+	meta := AppMeta{
+		OrgID: a.Org, AppName: a.App,
+		Healthcheck: spec.Healthcheck,
+		SQLitePath:  spec.SQLitePath, ReplicaURL: a.ReplicaURL,
+		SyncMs: cfg.Storage.SyncMs, ReadReplicas: true,
+		ReadReplicaMaxLagS: spec.ReadReplicaMaxLagS,
+		AppDir:             dir, SourceRef: ref, CommitSHA: a.SHA,
+		CPUMillicores: spec.CPUMillicores, MemoryMB: spec.MemoryMB,
+		Env: spec.Env, Shadow: true,
+	}
+	releaseID := "edge-" + shortSHA(a.SHA)
+	inputs, ctr, port, ok := d.edgeReplicaInputs(a.Org, a.App, meta, cfg, dir, releaseID)
+	if !ok {
+		fail("inputs", fmt.Errorf("replica inputs ineligible"))
+		return
+	}
+	s := d.edgeReplicas()
+	if s == nil {
+		fail("supervisor", fmt.Errorf("edge reads disabled"))
+		return
+	}
+	st := s.Start(tenantKey(a.Org, a.App), a.Org, a.App, inputs, ctr, port, d.Runtime())
+	if st.State == "error" || st.State == "missing_binary" {
+		fail("start", fmt.Errorf("%s: %s", st.State, st.LastError))
+		return
+	}
+	d.metaMu.Lock()
+	d.appMeta[tenantKey(a.Org, a.App)] = meta
+	d.metaMu.Unlock()
+	d.audit.Record(AuditEvent{Type: "edge_shadow_deployed", OrgID: a.Org, AppName: a.App,
+		Detail: fmt.Sprintf("sha=%s state=%s", a.SHA, st.State)})
+	d.persistNow()
+}
+
+func shortSHA(sha string) string {
+	if len(sha) > 7 {
+		return sha[:7]
+	}
+	return sha
+}
+
+// --- deploy-spec endpoint -------------------------------------------------
+
+// handleDeploySpec serves the deploy-shaped config for one app so the
+// CP can relay it to an assigned edge daemon (ADR-014). Read-only;
+// env values cross the tunnel transiently exactly like a deploy
+// payload — nothing is persisted CP-side.
+func (d *Daemon) handleDeploySpec(w http.ResponseWriter, r *http.Request) {
+	orgID, appName := r.URL.Query().Get("org_id"), r.URL.Query().Get("app_name")
+	if orgID == "" {
+		orgID = r.URL.Query().Get("org")
+	}
+	if appName == "" {
+		appName = r.URL.Query().Get("app")
+	}
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		writeHTTPError(w, http.StatusBadRequest, "org and app required")
+		return
+	}
+	d.metaMu.RLock()
+	meta, ok := d.appMeta[tenantKey(orgID, appName)]
+	d.metaMu.RUnlock()
+	if !ok || meta.Shadow {
+		writeHTTPError(w, http.StatusNotFound, "app not deployed here")
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, map[string]any{"deploy_spec": meta})
+}
+
+// noteCommitSHA records the gitops head SHA on app meta so replica
+// wants can advertise a fetchable ref (edge replicas P3a).
+func (d *Daemon) noteCommitSHA(orgID, appName, sha string) {
+	if sha == "" {
+		return
+	}
+	key := tenantKey(orgID, appName)
+	d.metaMu.Lock()
+	m, ok := d.appMeta[key]
+	if !ok || m.Shadow {
+		d.metaMu.Unlock()
+		return
+	}
+	m.CommitSHA = sha
+	d.appMeta[key] = m
+	d.metaMu.Unlock()
+	d.persistNow()
+}
