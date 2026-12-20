@@ -2648,3 +2648,106 @@ func TestReadReplicaRejectsMutations(t *testing.T) {
 		t.Fatalf("healthz: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestInvoiceEndpoint(t *testing.T) {
+	store, h, acct, token, org, reg := linkedFixture(t)
+	auth := "Bearer " + reg.Daemon.ID + ":" + reg.Secret
+
+	send := func(extra map[string]string) {
+		body, _ := json.Marshal(map[string]any{"kind": "metering", "extra": extra})
+		req := httptest.NewRequest(http.MethodPost, "/v1/tunnel/events", bytes.NewReader(body))
+		req.Header.Set("Authorization", auth)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("metering event: %d", rec.Code)
+		}
+	}
+	send(map[string]string{"app": "demo", "total_usd": "1.555", "month": "2026-11"})
+	send(map[string]string{"app": "api", "delta_usd": "0.40", "month": "2026-11"})
+	send(map[string]string{"app": "demo", "total_usd": "9.99", "month": "2026-10"}) // other month excluded
+
+	store.UpsertSubscription(org.ID, Subscription{Status: "active", Plan: "app_monthly"})
+
+	get := func(path, tok string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Unauthenticated → 401.
+	if rec := get("/v1/invoice?org_id=acme&month=2026-11", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated: expected 401, got %d", rec.Code)
+	}
+	// Other account's org → 403.
+	_, otherTok := store.CreateAccount("other@x.io")
+	if rec := get("/v1/invoice?org_id=acme&month=2026-11", otherTok); rec.Code != http.StatusForbidden {
+		t.Fatalf("foreign account: expected 403, got %d", rec.Code)
+	}
+	// Bad month → 400.
+	if rec := get("/v1/invoice?org_id=acme&month=2026-13", token); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad month: expected 400, got %d", rec.Code)
+	}
+
+	rec := get("/v1/invoice?org_id=acme&month=2026-11", token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("invoice: %d %s", rec.Code, rec.Body)
+	}
+	var inv OrgInvoice
+	if err := json.Unmarshal(rec.Body.Bytes(), &inv); err != nil {
+		t.Fatalf("decode invoice: %v", err)
+	}
+	if inv.OrgID != org.ID || inv.OrgName != "acme" || inv.Month != "2026-11" || inv.Currency != "USD" {
+		t.Fatalf("invoice header: %+v", inv)
+	}
+	if inv.Subscription == nil || inv.Subscription.Status != "active" {
+		t.Fatalf("subscription missing: %+v", inv.Subscription)
+	}
+	if len(inv.LineItems) != 2 {
+		t.Fatalf("line items: %+v", inv.LineItems)
+	}
+	// Sorted by app name: api before demo.
+	if inv.LineItems[0].AppName != "api" || inv.LineItems[0].AmountUSD != 0.40 {
+		t.Fatalf("api line: %+v", inv.LineItems[0])
+	}
+	if inv.LineItems[1].AppName != "demo" || inv.LineItems[1].AmountUSD != 1.56 {
+		t.Fatalf("demo line (1.555 rounds to 1.56): %+v", inv.LineItems[1])
+	}
+	if inv.TotalUSD != 1.96 {
+		t.Fatalf("total: %v", inv.TotalUSD)
+	}
+	_ = acct
+
+	// Empty month → current UTC month, empty statement.
+	rec = get("/v1/invoice?org_id=acme", token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("default month: %d", rec.Code)
+	}
+	var empty OrgInvoice
+	if err := json.Unmarshal(rec.Body.Bytes(), &empty); err != nil {
+		t.Fatalf("decode empty: %v", err)
+	}
+	if len(empty.LineItems) != 0 || empty.TotalUSD != 0 {
+		t.Fatalf("expected empty statement, got %+v", empty)
+	}
+}
+
+func TestInvoiceForValidation(t *testing.T) {
+	store := NewStore(t.TempDir() + "/state.json")
+	acct, _ := store.CreateAccount("dev@x.io")
+	org, _ := store.CreateOrg(acct.ID, "acme", "linked")
+	for _, bad := range []string{"2026-1", "2026-00", "2026-13", "26-11", "2026/11", "nov"} {
+		if _, err := store.InvoiceFor(&org, bad); err == nil {
+			t.Fatalf("month %q accepted", bad)
+		}
+	}
+	for _, good := range []string{"", "2026-01", "2026-12"} {
+		if _, err := store.InvoiceFor(&org, good); err != nil {
+			t.Fatalf("month %q rejected: %v", good, err)
+		}
+	}
+}

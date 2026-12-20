@@ -222,6 +222,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/webhooks/stripe", s.handleStripeWebhook)
 	mux.HandleFunc("GET /v1/subscription", s.handleGetSubscription)
 	mux.HandleFunc("GET /v1/metering", s.handleMetering)
+	mux.HandleFunc("GET /v1/invoice", s.handleInvoice)
 	mux.HandleFunc("GET /v1/daemons/bucket", s.handleDaemonBucket)
 	mux.HandleFunc("GET /v1/daemons/github-token", s.handleDaemonGitHubToken)
 	// Edge replicas P3a (ADR-014): wants report + assignment poll.

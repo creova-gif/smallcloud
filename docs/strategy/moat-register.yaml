@@ -60,27 +60,34 @@ moats:
     capabilities:
       - daemon/metering.go per-request metering (EXPG-2)
       - daemon/budget.go cap enforcement + alerts
+      - cp Stripe checkout + webhook subscription state (cp/billing.go, cp/checkout.go)
+      - cp GET /v1/invoice org usage statement (metered spend → per-app line items)
+      - docs/commercial/PRICING.md cap-guarantee published
       - self-hosted edge daemon: no platform account required to run apps
       - docs/designs/hosted-control-plane.md + expb selfhost boundary
     code_locations:
       - daemon/metering.go
       - daemon/budget.go
       - daemon/alerts.go
+      - cp/billing.go
+      - cp/checkout.go
+      - docs/commercial/PRICING.md
       - docs/designs/expb-selfhost-hosted-boundary.md
     maturity: M2
-    maturity_note: "Enforcement implemented and unit-tested; no billing integration or customer evidence."
+    maturity_note: "Enforcement + billing surfaces implemented and unit-tested; no live Stripe charge or customer evidence yet."
     evaluation:
-      method: "metering_test.go, budget_test.go, expg2_test.go"
+      method: "metering_test.go, budget_test.go, expg2_test.go, cp invoice endpoint tests"
       baseline: "incumbent usage-based billing (overage invoices)"
       acceptance_threshold: "cap breach prevents new container starts; metered usage reconciles with audit log"
-      latest_result: "unit-verified; live billing loop not yet exercised"
+      latest_result: "unit-verified incl. invoice aggregation; live billing loop not yet exercised"
     evidence:
       - "daemon/budget_test.go, daemon/metering_test.go green under -race"
+      - "cp/cp_test.go TestInvoiceEndpoint, TestInvoiceForValidation"
     commercial_value: "primary pricing differentiator for cost-sensitive micro-SaaS"
     risks:
       - "Metering accuracy under clock skew / daemon restart needs audit-trail reconciliation proof"
-      - "Hard-cap story incomplete until invoicing exists (no Stripe/billing code yet)"
-    next_milestone: "Wire metering ledger into hosted-CP invoice/export; publish cap-guarantee in pricing docs"
+      - "Invoice is a usage statement, not a Stripe invoice — metered-billing line items not yet pushed to Stripe"
+    next_milestone: "live Stripe rehearsal (test-mode checkout → webhook → subscription gate) + first paying org (M4)"
 
   - id: MOAT-SWITCH-03
     name: Compounding operational state (audit, snapshots, gitops bindings)
