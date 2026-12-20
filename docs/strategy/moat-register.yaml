@@ -145,28 +145,32 @@ moats:
       faster than features.
     capabilities:
       - AppStatus.edge_replica declared states (syncing|serving|stale|missing_binary|no_replica|error)
+      - AppMeta.LastDrill persisted drill receipts → AppStatus.last_drill → console storage tab
       - daemon/doctor.go environment diagnostics
       - docs/THREAT_MODEL.md + docs/adr/* decision records
       - docs/openapi.yaml contract surface
     code_locations:
       - daemon/edge_replica.go (status states)
+      - daemon/daemon.go (Drill receipt persistence, AppStatus.last_drill)
       - daemon/doctor.go
+      - cp/console/index.html (Last failover drill card)
       - docs/THREAT_MODEL.md
       - docs/adr/
     maturity: M2
     maturity_note: "Honest degradation is implemented and tested; external trust (reviews, audits) requires customers."
     evaluation:
-      method: "edge_replica_test.go state-transition coverage; THREAT_MODEL review per release"
+      method: "edge_replica_test.go state-transition coverage; expe_test.go drill receipt persistence; THREAT_MODEL review per release"
       baseline: "competitors that hide replica lag"
       acceptance_threshold: "every degraded mode reachable in tests and surfaced in status API"
-      latest_result: "state machine covered by unit tests"
+      latest_result: "state machine covered by unit tests; drill receipts now persisted + surfaced in status API and console"
     evidence:
       - "daemon/edge_replica_test.go"
+      - "daemon/expe_test.go TestDrillEmitsReceipt (status + reload assertions)"
       - "docs/THREAT_MODEL.md"
     commercial_value: "enables enterprise/security-conscious segments; supports premium tier"
     risks:
       - "Trust moats are slow; cannot be claimed in marketing before external validation"
-    next_milestone: "Publish drill receipts (RPO measured, timestamped) in console + docs"
+    next_milestone: "scheduled drill automation + published receipt history; external validation (reviews, audits)"
 
   - id: MOAT-SCALE-05
     name: Edge read replicas reducing origin load

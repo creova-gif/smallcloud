@@ -174,6 +174,10 @@ smallcloud export acme /var/backups/smallcloud/acme-export-$(date -u +%Y%m%dT%H%
 
 The bundle is a `tar.gz` with `manifest.json` at the root; `VerifyExportBundle` (run automatically after download) checks the manifest, tenant slugs, and that every declared app directory is present.
 
+### Failover Drills (`drill`)
+
+`smallcloud drill ./my-app` stops the app's containers, measures the newest replica's lag against the stop time, restarts, and emits a timestamped RPO receipt. The receipt is persisted on the app (`AppMeta.last_drill`) — visible in `GET /v1/status`, `GET /v1/apps`, and the console's Storage tab — so the measured RPO bound behind the <1s claim is auditable, not a one-off log line. Apps without a replica get `ErrNoReplica`, never a fabricated receipt.
+
 ## 7. Hosted Control Plane (`smallcloud-cp`)
 
 The account/org control plane is a separate binary (`cli/cmd/smallcloud-cp`). It terminates account auth, org links, tunnels to daemons, billing, and the operator console. Deploy it beside — not inside — the workload daemon.
