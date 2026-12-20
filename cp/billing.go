@@ -6,7 +6,10 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -177,6 +180,97 @@ func (s *Store) MeteringFor(orgID string) []MeteredSpend {
 		}
 	}
 	return out
+}
+
+// InvoiceLineItem is one app's metered spend for the invoice month.
+type InvoiceLineItem struct {
+	AppName   string  `json:"app_name"`
+	AmountUSD float64 `json:"amount_usd"`
+}
+
+// OrgInvoice is the account-facing usage statement for one org-month:
+// subscription state plus daemon-metered spend aggregated per app.
+// Amounts are estimates reported by daemons — Stripe remains the system
+// of record for subscription billing; this is the portability/audit
+// counterpart (MOAT-COMP-02).
+type OrgInvoice struct {
+	OrgID        string            `json:"org_id"`
+	OrgName      string            `json:"org_name"`
+	Month        string            `json:"month"`
+	GeneratedAt  string            `json:"generated_at"`
+	Currency     string            `json:"currency"`
+	Subscription *Subscription     `json:"subscription,omitempty"`
+	LineItems    []InvoiceLineItem `json:"line_items"`
+	TotalUSD     float64           `json:"total_usd"`
+	Notes        []string          `json:"notes"`
+}
+
+// validInvoiceMonth accepts only canonical YYYY-MM with month 01–12.
+func validInvoiceMonth(month string) bool {
+	if len(month) != 7 || month[4] != '-' {
+		return false
+	}
+	for i, c := range month {
+		if i == 4 {
+			continue
+		}
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	m := int(month[5]-'0')*10 + int(month[6]-'0')
+	return m >= 1 && m <= 12
+}
+
+// InvoiceFor builds the org's usage statement for month ("" → current
+// UTC month). MeteredSpend rows are additive-safe to sum: cumulative
+// total reports upsert-replace all prior rows for their key, so each
+// surviving row is either a standalone delta or the latest cumulative
+// total plus any later deltas.
+func (s *Store) InvoiceFor(org *Org, month string) (OrgInvoice, error) {
+	if month == "" {
+		month = time.Now().UTC().Format("2006-01")
+	}
+	if !validInvoiceMonth(month) {
+		return OrgInvoice{}, fmt.Errorf("month must be YYYY-MM")
+	}
+
+	byApp := make(map[string]float64)
+	for _, m := range s.MeteringFor(org.ID) {
+		if m.Month != month {
+			continue
+		}
+		byApp[m.AppName] += m.DeltaUSD
+	}
+	apps := make([]string, 0, len(byApp))
+	for app := range byApp {
+		apps = append(apps, app)
+	}
+	sort.Strings(apps)
+
+	inv := OrgInvoice{
+		OrgID: org.ID, OrgName: org.Name, Month: month,
+		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
+		Currency:    "USD",
+		LineItems:   make([]InvoiceLineItem, 0, len(apps)),
+		Notes: []string{
+			"Amounts are daemon-metered estimates reconciled against each daemon's audit log; they are not Stripe invoice line items.",
+			"Subscription plan billing is handled by Stripe; this statement summarizes metered usage for the period.",
+		},
+	}
+	if sub := s.SubscriptionFor(org.ID); sub != nil {
+		inv.Subscription = sub
+	}
+	for _, app := range apps {
+		amount := math.Round(byApp[app]*100) / 100
+		inv.LineItems = append(inv.LineItems, InvoiceLineItem{AppName: app, AmountUSD: amount})
+		inv.TotalUSD += amount
+	}
+	inv.TotalUSD = math.Round(inv.TotalUSD*100) / 100
+	if len(inv.LineItems) == 0 {
+		inv.Notes = append(inv.Notes, "No metered usage reported for this period.")
+	}
+	return inv, nil
 }
 
 // verifyStripeSignature checks Stripe-Signature: t=ts,v1=hmac over
@@ -360,4 +454,27 @@ func (s *Server) handleMetering(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"metering": s.store.MeteringFor(org.ID),
 	})
+}
+
+// handleInvoice serves the org's usage statement for a month — the
+// billing counterpart of the metering ledger (MOAT-COMP-02). Account-
+// authed and org-scoped exactly like /v1/metering.
+func (s *Server) handleInvoice(w http.ResponseWriter, r *http.Request) {
+	acct := s.accountAuth(r)
+	if acct == nil {
+		writeErr(w, http.StatusUnauthorized, "account token required")
+		return
+	}
+	orgName := r.URL.Query().Get("org_id")
+	org := s.store.OrgForAccount(acct.ID, orgName)
+	if org == nil {
+		writeErr(w, http.StatusForbidden, "org not found for account")
+		return
+	}
+	inv, err := s.store.InvoiceFor(org, r.URL.Query().Get("month"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, inv)
 }
