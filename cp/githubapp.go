@@ -38,6 +38,7 @@ type OrgGitHubApp struct {
 	WebhookSecret string                            `json:"webhook_secret"`
 	PEM           string                            `json:"pem"` // App RSA private key — never leaves CP
 	Installations map[string]githubapp.Installation `json:"installations,omitempty"`
+	TokenVends    int64                             `json:"token_vends,omitempty"` // daemon token pulls — usage signal
 	CreatedAt     string                            `json:"created_at"`
 	UpdatedAt     string                            `json:"updated_at"`
 }
@@ -70,6 +71,21 @@ func (s *Store) GitHubAppByAppID(appID int64) *OrgGitHubApp {
 		}
 	}
 	return nil
+}
+
+// NoteGitHubTokenVend counts a daemon token pull — the usage signal
+// for the hosted credential path (EXP-F tail metrics).
+func (s *Store) NoteGitHubTokenVend(orgID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	app, ok := s.githubApps[orgID]
+	if !ok {
+		return
+	}
+	app.TokenVends++
+	app.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	s.githubApps[orgID] = app
+	_ = s.persistLocked()
 }
 
 // SetGitHubApp upserts an org's App record (manifest callback).
@@ -319,11 +335,17 @@ func (s *Server) handleGitHubAppManifest(w http.ResponseWriter, r *http.Request)
 		},
 		"redirect_url": callback,
 		"public":       false,
+		// Least-privilege set (EXP-F tail audit): tarball fetches need
+		// contents:read only — smallcloud never pushes to customer
+		// repos. Commit statuses need statuses:write. PR preview
+		// comments go through the issue-comments API, which requires
+		// issues:write (pull_requests perms do NOT cover comments).
+		// metadata:read is mandatory on every GitHub App.
 		"default_permissions": map[string]string{
-			"contents":      "write",
-			"statuses":      "write",
-			"metadata":      "read",
-			"pull_requests": "read",
+			"contents": "read",
+			"statuses": "write",
+			"issues":   "write",
+			"metadata": "read",
 		},
 		"default_events": []string{"push", "installation", "installation_repositories"},
 	}
@@ -503,6 +525,7 @@ func (s *Server) handleDaemonGitHubToken(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadGateway, "token mint failed")
 		return
 	}
+	s.store.NoteGitHubTokenVend(d.OrgID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":      tok,
 		"expires_at": exp.UTC().Format(time.RFC3339),

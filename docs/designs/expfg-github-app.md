@@ -142,8 +142,14 @@ App's secret anyway, but the check is cheap defense-in-depth).
   fork-skip path; tokens resolve through the same `TokenSource` chain
   as the status poster (App → CP-vended → PAT), commenter enabled
   whenever any forge credential path exists. Failures audit as
-  `gitops_comment_failed`, never propagate. Remaining in P3:
-  fine-grained permission audit + token-usage metrics.
+  `gitops_comment_failed`, never propagate. **Tail shipped:**
+  least-privilege manifest audit (`contents:read`, `statuses:write`,
+  `issues:write` for PR comments, `metadata:read` — `contents:write`
+  and unused `pull_requests` removed), `Minter.Stats()` mint/hit
+  counters surfaced on daemon `/metrics`
+  (`smallcloud_githubapp_token_mints_total`,
+  `…_cache_hits_total`), and `OrgGitHubApp.token_vends` counting
+  daemon token pulls on the CP.
 
 ## Failure modes
 

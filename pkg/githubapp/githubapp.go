@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -137,6 +138,13 @@ type Minter struct {
 	APIBase string
 	mu      sync.Mutex
 	cache   map[int64]Token
+	mints   atomic.Int64 // successful token mints (cache misses)
+	hits    atomic.Int64 // cache hits
+}
+
+// Stats reports cumulative mint/cache-hit counts for metrics.
+func (m *Minter) Stats() (mints, hits int64) {
+	return m.mints.Load(), m.hits.Load()
 }
 
 func NewMinter(creds *Credentials, apiBase string, client *http.Client) *Minter {
@@ -163,6 +171,7 @@ func (m *Minter) TokenFor(ctx context.Context, installationID int64) (string, ti
 	m.mu.Lock()
 	if t, ok := m.cache[installationID]; ok && time.Now().Before(t.ExpiresAt.Add(-60*time.Second)) {
 		m.mu.Unlock()
+		m.hits.Add(1)
 		return t.Value, t.ExpiresAt, nil
 	}
 	m.mu.Unlock()
@@ -205,6 +214,7 @@ func (m *Minter) TokenFor(ctx context.Context, installationID int64) (string, ti
 	m.mu.Lock()
 	m.cache[installationID] = Token{Value: out.Token, ExpiresAt: exp}
 	m.mu.Unlock()
+	m.mints.Add(1)
 	return out.Token, exp, nil
 }
 
