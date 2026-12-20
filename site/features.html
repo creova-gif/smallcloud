@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Features — SmallCloud</title>
+<meta name="description" content="Hard spend caps, blue-green and canary deploys, CLI-first control, SQLite recovery, one Go binary. Everything a small team needs.">
+<link rel="icon" type="image/svg+xml" href="assets/logo-mark.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body style="background:var(--white)">
+
+<div class="container">
+  <nav class="nav" aria-label="Main">
+    <a class="brand" href="index.html">
+      <svg viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="56" fill="#12251F"/><rect x="76" y="82" width="104" height="9" rx="4.5" fill="#B7F3AC"/><rect x="88" y="112" width="80" height="72" rx="10" stroke="#B7F3AC" stroke-width="9" fill="none"/></svg>
+      SmallCloud
+    </a>
+    <div class="links">
+      <a href="features.html" class="on">Features</a>
+      <a href="pricing.html">Pricing</a>
+      <a href="docs.html">Docs</a>
+      <a href="security.html">Security</a>
+    </div>
+    <div class="cta">
+      <a class="gh" href="https://github.com/creova-gif/smallcloud">GitHub</a>
+      <a class="btn btn-ever" href="docs.html">Get started</a>
+    </div>
+  </nav>
+</div>
+
+<main class="container page-head">
+  <div class="eyebrow eyebrow-lt">FEATURES</div>
+  <h1>Everything a small team needs.<br>Nothing it has to babysit.</h1>
+
+  <div class="feat-grid">
+    <a class="feat" href="budget.html" style="text-decoration:none"><span class="ic">—◍</span>
+      <h3>Hard spend caps</h3>
+      <p>Every app carries a monthly budget. Metered spend hits the cap → traffic halts. No surprise bills, ever.</p></a>
+    <div class="feat"><span class="ic">▮▯</span>
+      <h3>Blue-green + canary</h3>
+      <p>Releases deploy alongside stable. Shift 10% of traffic, watch error rates, promote or auto-roll-back.</p></div>
+    <div class="feat"><span class="ic">$_</span>
+      <h3>CLI-first</h3>
+      <p><span class="mono">smallcloud init</span>, <span class="mono">smallcloud deploy</span>, <span class="mono">smallcloud logs</span>, <span class="mono">smallcloud rollback</span>. The console mirrors the CLI for deploys and ops.</p></div>
+    <div class="feat"><span class="ic">.db</span>
+      <h3>SQLite + recovery</h3>
+      <p>Litestream replicates to object storage. Restore drills are surfaced in the UI — a backup counts only if it's restored.</p></div>
+    <div class="feat"><span class="ic">~1</span>
+      <h3>Single binary</h3>
+      <p>One Go binary runs control plane + console. No Kubernetes, no Terraform, no YAML estate.</p></div>
+    <div class="feat"><span class="ic">MIT</span>
+      <h3>MIT, self-hosted</h3>
+      <p>Run it on your own VMs. Your data, your infra bill, no per-seat pricing.</p></div>
+  </div>
+
+  <div class="strip-dk" style="margin-bottom:96px">
+    <div>
+      <div class="sl">HOW IT WORKS</div>
+      <div class="flow">CLI → control plane → edge nodes (Caddy) → your containers + SQLite</div>
+    </div>
+    <div class="run">$ smallcloud canary 10</div>
+  </div>
+</main>
+
+<footer style="border-top:1px solid var(--mist)">
+  <div class="container foot-grid">
+    <div class="foot-brand">
+      <a class="brand" href="index.html">
+        <svg viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="56" fill="#12251F"/><rect x="76" y="82" width="104" height="9" rx="4.5" fill="#B7F3AC"/><rect x="88" y="112" width="80" height="72" rx="10" stroke="#B7F3AC" stroke-width="9" fill="none"/></svg>
+        SmallCloud
+      </a>
+      <p>Own the metal. Cap the spend.</p>
+    </div>
+    <div class="fcol">
+      <h5>PRODUCT</h5>
+      <a href="features.html">Features</a>
+      <a href="budget.html">Budget control</a>
+      <a href="pricing.html">Pricing</a>
+    </div>
+    <div class="fcol">
+      <h5>DOCS</h5>
+      <a href="docs.html">smallcloud.toml spec</a>
+      <a href="budget.html">Budget model</a>
+      <a href="docs.html">Self-hosting</a>
+    </div>
+    <div class="fcol">
+      <h5>COMPANY</h5>
+      <a href="security.html">Security &amp; trust</a>
+      <a href="https://github.com/creova-gif/smallcloud">GitHub</a>
+      <a href="mailto:hello@smallcloud.dev">Contact</a>
+    </div>
+    <div class="foot-copy">© 2025 SMALLCLOUD</div>
+  </div>
+</footer>
+
+</body>
+</html>
