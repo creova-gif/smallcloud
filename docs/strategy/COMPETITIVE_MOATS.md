@@ -10,8 +10,14 @@ would prove us wrong. Maturity levels follow the register schema
 smallcloud is a zero-ops platform for small software and micro-SaaS: point it
 at a container image (or a GitHub repo via gitops), and it runs it on an edge
 daemon with SQLite + Litestream replication, budget hard-stops, deploy
-verification, and — as of edge-read-replicas P1 — local read replicas.
-Self-hostable; optionally backed by a hosted control plane.
+verification, and — as of edge-read-replicas P2 — GET/HEAD traffic split to
+local read replicas. Self-hostable edge daemon; optional hosted control plane.
+
+**Commercial model:** open-core — the daemon is fully self-hostable; the
+hosted tier is priced per app (~$5/app-month rate card already encoded in
+`SMALLCLOUD_USD_PER_*` metering defaults). The hard-cap guarantee
+(MOAT-COMP-02) is the pricing wedge: incumbents can't offer it without
+breaking usage-based revenue.
 
 ## Primary moats (in priority order)
 
