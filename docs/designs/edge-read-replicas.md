@@ -86,7 +86,79 @@ primary daemon                          edge daemon (worker node)
   lag-guard fallback + console surface.
 - **Phase 3:** CP-driven multi-edge placement, per-region replicas,
   replica-aware failover (edge promotes to primary on primary loss —
-  pairs with the existing Drill machinery).
+  pairs with the existing Drill machinery). Detail below.
+
+## Phase 3 detail — multi-edge placement + failover
+
+P3 splits into two independently shippable milestones; P3a is
+self-contained, P3b is the dangerous half and gets its own gate.
+
+### P3a — placement
+
+**Capability advertisement.** `LinkedDaemon` gains
+`capabilities: ["edge_reads"]`, reported at register time and
+refreshed on heartbeat (`SMALLCLOUD_EDGE_READS=1` daemons only).
+CP learns eligibility without probing.
+
+**Assignments.** `cp_state` gains `replica_assignments`:
+`{org, app, primary_daemon, replica_daemon, state, lag_seconds,
+last_seen}`. Two creation paths, both explicit:
+
+- Operator/console: "place read replica on node X" per app.
+- Auto: when an app deploys with `read_replicas = true` and the org
+  has ≥2 `edge_reads` daemons, CP assigns the least-loaded eligible
+  daemon *other than* the primary's (same-node replicas already
+  exist via the local path).
+
+**Spec delivery.** The edge daemon pulls its assignments via a new
+daemon-authed `GET /v1/daemons/replica-assignments`, same pattern as
+`/v1/daemons/github-token`. The assignment carries the replica spec
+**only for managed-bucket apps in v1**: CP already holds managed
+replica creds (the `/v1/daemons/bucket` vending path), so it can hand
+the edge `{replica_url, bucket creds}` without ever seeing sealed app
+env. BYO `replica_url` apps stay single-node until a sealed-spec
+push exists (documented non-goal for P3a).
+
+**Execution.** The edge daemon feeds each assignment into the
+existing `EdgeReplicaSupervisor` — same restore loop, same RO
+container, same declared states. The daemon reports lag back through
+the assignment heartbeat; CP placement + console show per-region
+replica health. Caddy split on the edge is unchanged: the replica is
+just another eligible upstream on that node.
+
+### P3b — failover promotion (gated separately)
+
+Promotion is the split-brain surface; it ships only after P3a has
+production soak. Design constraints, decided now so P3a doesn't
+paint us into a corner:
+
+- **CP is the arbiter.** Promotion requires a CP-issued fence token:
+  edge requests `POST /v1/apps/{org}/{app}/promote`, CP grants only
+  when the primary daemon's heartbeat is stale beyond threshold.
+  No daemon-to-daemon authority.
+- **Primary demotion is mandatory, not optional.** A returning
+  primary must re-`litestream restore` (never resume writes) —
+  enforced by CP marking its placement `demoted` and the daemon
+  honoring it on next poll. This bounds split-brain to the
+  heartbeat-detection window, which the Drill machinery measures
+  (`rpo_bound_ms` already exists; add `split_brain_window_ms`).
+- **Promotion = config flip, not new machinery.** The promoted edge
+  stops the RO container, restarts the app container with the
+  restored DB mounted RW plus its own `litestream replicate` pointed
+  at the same replica_url. Writes resume; the replica_url becomes
+  the new source of truth for *all* nodes.
+- **Drill-first.** A `promote` drill mode runs the full sequence
+  (fence → promote → demote-on-return → re-restore) and emits a
+  receipt before any automatic path exists. Manual promote only.
+
+### P3 non-goals (explicit)
+
+- Write forwarding / read-your-writes (unchanged from top-level).
+- BYO replica_url cross-node specs (needs sealed-spec push — later).
+- Automatic failover — P3b ships manual promote + drill receipts;
+  automation is a separate ADR after measured split-brain windows.
+- Multi-master / conflict-free replication — litestream is
+  single-writer by design here.
 
 ## Failure modes (declared, not silent)
 
