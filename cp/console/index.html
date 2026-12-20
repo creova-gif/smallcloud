@@ -968,33 +968,31 @@ function wizGoto(n){
 function wizFromSource(){
   const org=wizV('dep-org'), app=wizV('dep-app').toLowerCase();
   if(!org){ alert('Pick an org'); return; }
-  if(!/^[a-z0-9][a-z0-9-]{0,62}$/.test(app)){ alert('App name must be a lowercase slug (a-z, 0-9, -)'); return; }
+  if(!/^[a-z0-9][a-z0-9-_]{1,62}$/.test(app)){ alert('App name must be a lowercase slug, 2-63 chars (a-z, 0-9, -, _)'); return; }
   wizGoto(2);
 }
 function wizToml(){
-  const app=wizV('dep-app').toLowerCase()||'app', port=wizV('dep-port')||'8080',
+  const org=wizV('dep-org')||'org', app=wizV('dep-app').toLowerCase()||'app',
+        port=wizV('dep-port')||'8000',
         domain=wizV('dep-domain')||(app+'.smallcloud.dev'), hc=wizV('dep-hc')||'/healthz',
         cpu=wizV('dep-cpu')||'0', mem=wizV('dep-mem')||'0', cap=wizV('dep-cap')||'0',
         envN=Object.keys(wizParseEnv()).length;
   document.getElementById('wiz-toml').textContent=
-`name    = "${app}"
-runtime = "auto"
-
-[route]
-domain  = "${domain}"
-port    = ${port}
-
-[health]
-path     = "${hc}"
-interval = "10s"
+`[app]
+name        = "${app}"
+org_id      = "${org}"
+domain      = "${domain}"
+port        = ${port}
+healthcheck = "${hc}"
+runtime     = "auto"
 
 [resources]
-cpu    = "${cpu}m"
-memory = "${mem}Mi"
+cpu_millicores = ${cpu}
+memory_mb      = ${mem}
 
 [budget]
-monthly_cap_usd = ${cap}
-warn_at         = 0.80
+max_monthly_usd = ${cap}
+alert_at_pct    = 80
 hard_stop       = true
 
 [storage]
@@ -1031,15 +1029,19 @@ async function wizPreflight(){
   const spent=(METERS[org]||[]).reduce((a,m)=>a+(m.delta_usd||0),0);
   const remain=quota-spent;
   const online=DS.filter(d=>liveClass(d.last_seen_at)==='online').length;
+  const envLines=(document.getElementById('dep-env').value||'').split('\n').filter(l=>l.trim()!=='');
+  const envBad=envLines.some(l=>!/^\s*[A-Za-z_][A-Za-z0-9_]*\s*=/.test(l)) ||
+    Object.keys(env).some(k=>['LD_PRELOAD','LD_LIBRARY_PATH','DYLD_INSERT_LIBRARIES','DYLD_LIBRARY_PATH','LD_AUDIT'].includes(k.toUpperCase()));
   const checks=[
-    ['App name is a valid slug', /^[a-z0-9][a-z0-9-]{0,62}$/.test(app)?1:0, app||'(empty)'],
-    ['Port in range', port>0&&port<65536?1:0, String(port||'—')],
-    ['Domain resolves form-side', domain?1:2, domain||(app+'.smallcloud.dev (auto)')],
-    ['Monthly budget cap set', cap>0?1:0, cap>0?usd(cap)+'/mo · warn at 80%':'required'],
-    ['CPU & memory limits requested', cpu>0&&mem>0?1:2, cpu+'m · '+mem+'Mi'],
+    ['App name is a valid slug', /^[a-z0-9][a-z0-9-_]{1,62}$/.test(app)?1:0, app||'(empty)'],
+    ['Port in range 1-65535', port>0&&port<65536?1:0, String(port||'—')],
+    ['Healthcheck path', /^\/[^ \t\r\n"'{};#]*$/.test(hc)?1:0, hc||'(empty)'],
+    ['Domain set or auto-assigned', domain?1:2, domain||(app+'.smallcloud.dev (auto)')],
+    ['Monthly budget cap set', cap>0&&cap<=10000?1:0, cap>0?(cap<=10000?usd(cap)+'/mo · warn at 80%':'exceeds $10,000 safety cap'):'required'],
+    ['CPU & memory limits in range', cpu>=100&&cpu<=16000&&mem>=64&&mem<=65536?1:0, cpu+'m · '+mem+'Mi (limits 100-16000m · 64-65536Mi)'],
     ['Org quota has headroom', remain>cap?1:2, usd(Math.max(0,remain))+' left of '+usd(quota)],
     ['Source', file?1:2, file?file.name:'reuses last staged source'],
-    ['Env vars parse cleanly', Object.keys(env).length>0||!wizV('dep-env')?1:2, Object.keys(env).length+' vars'],
+    ['Env vars valid', envBad?0:1, envBad?'bad line or forbidden key':Object.keys(env).length+' vars'],
     ['At least one node online', online>0?1:0, online+' of '+DS.length+' nodes'],
   ];
   const fails=checks.filter(c=>c[1]===0).length, warns=checks.filter(c=>c[1]===2).length;
