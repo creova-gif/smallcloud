@@ -1011,6 +1011,17 @@ func (d *Daemon) writeMetrics(w http.ResponseWriter, metrics *HTTPMetrics, start
 		fmt.Fprintf(&buf, "smallcloud_app_halted{org_id=\"%s\",app=\"%s\"} %d\n", org, name, halted)
 	}
 
+	fmt.Fprintf(&buf, "# TYPE smallcloud_app_last_drill_rpo_bound_ms gauge\n")
+	for _, app := range apps {
+		if app.LastDrill == nil || app.LastDrill.RPOBoundMs < 0 {
+			continue
+		}
+		org := escapePromLabel(app.OrgID)
+		name := escapePromLabel(app.AppName)
+		fmt.Fprintf(&buf, "smallcloud_app_last_drill_rpo_bound_ms{org_id=\"%s\",app=\"%s\"} %d\n",
+			org, name, app.LastDrill.RPOBoundMs)
+	}
+
 	fmt.Fprintf(&buf, "# TYPE smallcloud_http_requests_total counter\n")
 	fmt.Fprintf(&buf, "smallcloud_http_requests_total %d\n", requestsTotal)
 
@@ -1019,6 +1030,12 @@ func (d *Daemon) writeMetrics(w http.ResponseWriter, metrics *HTTPMetrics, start
 
 	fmt.Fprintf(&buf, "# TYPE smallcloud_budget_exceeded_total counter\n")
 	fmt.Fprintf(&buf, "smallcloud_budget_exceeded_total %d\n", budgetExceededTotal)
+
+	fmt.Fprintf(&buf, "# TYPE smallcloud_exports_total counter\n")
+	fmt.Fprintf(&buf, "smallcloud_exports_total %d\n", d.exportCount.Load())
+
+	fmt.Fprintf(&buf, "# TYPE smallcloud_drills_total counter\n")
+	fmt.Fprintf(&buf, "smallcloud_drills_total %d\n", d.drillCount.Load())
 
 	if m := d.appMinter(); m != nil {
 		mints, hits := m.Stats()

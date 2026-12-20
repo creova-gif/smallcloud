@@ -107,6 +107,7 @@ func ExportBackupBundle(d *Daemon, orgID, appName, destPath string) (BackupManif
 		return BackupManifest{}, fmt.Errorf("rename backup archive %q: %w", destPath, err)
 	}
 
+	d.exportCount.Add(1)
 	return manifest, nil
 }
 
