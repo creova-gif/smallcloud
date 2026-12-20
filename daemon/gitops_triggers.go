@@ -555,6 +555,8 @@ func (d *Daemon) handlePREvent(ev githubPREvent, deliveryID string) webhookOutco
 		if ev.Fork {
 			d.audit.Record(AuditEvent{Type: "gitops_preview_fork_skipped",
 				Detail: fmt.Sprintf("repo=%s pr%d", ev.Repo, ev.Number)})
+			d.postPREventComment(binding.OrgID, binding.AppName, ev.Repo, ev.Number,
+				"smallcloud does not auto-preview **fork pull requests** — the code is untrusted and would run with this app's secrets.\n\nPush the branch into this repository (or ask a maintainer) to get a preview.")
 			return webhookOutcome{Deploy: false, Reason: "fork_pr"}
 		}
 		if ev.HeadSHA == "" {
@@ -580,6 +582,8 @@ func (d *Daemon) handlePREvent(ev githubPREvent, deliveryID string) webhookOutco
 				Detail: fmt.Sprintf("close pr%d: %v", ev.Number, err),
 			})
 		}
+		d.postPREventComment(binding.OrgID, binding.AppName, ev.Repo, ev.Number,
+			previewCommentBody("closed", ev.HeadSHA, "", ""))
 		return webhookOutcome{Deploy: true}
 	default:
 		return webhookOutcome{Deploy: false, Reason: "action_ignored"}
@@ -595,6 +599,8 @@ func (d *Daemon) previewFromPR(ev githubPREvent, b RepoBinding, previewID, deliv
 			Detail: fmt.Sprintf("%s pr%d: %v", stage, ev.Number, err),
 		})
 		d.postCommitStatus(b.OrgID, b.AppName, b.Repo, ev.HeadSHA, "failure", "smallcloud/preview", stage+" failed", "")
+		d.postPREventComment(b.OrgID, b.AppName, b.Repo, ev.Number,
+			previewCommentBody("failed", ev.HeadSHA, "", stage))
 		// Un-mark the delivery so GitHub's redelivery can retry —
 		// a failed preview must not be swallowed as a duplicate.
 		d.forgetDelivery(deliveryID)
@@ -631,6 +637,8 @@ func (d *Daemon) previewFromPR(ev githubPREvent, b RepoBinding, previewID, deliv
 	})
 	d.postCommitStatus(b.OrgID, b.AppName, b.Repo, ev.HeadSHA, "success", "smallcloud/preview",
 		fmt.Sprintf("preview pr%d ready", ev.Number), res.URL)
+	d.postPREventComment(b.OrgID, b.AppName, b.Repo, ev.Number,
+		previewCommentBody("ready", ev.HeadSHA, res.URL, ""))
 }
 
 // gunzipReader transparently decompresses a gzip stream; a plain tar

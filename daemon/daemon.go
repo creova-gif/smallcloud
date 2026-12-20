@@ -142,6 +142,7 @@ type Daemon struct {
 	accessLogSrc   atomic.Pointer[accessLogSource]
 	fetcher        SourceFetcher
 	poster         StatusPoster
+	commenter      PRCommenter
 	bindingsMu     sync.RWMutex
 	bindings       map[string]RepoBinding
 	instMu         sync.Mutex

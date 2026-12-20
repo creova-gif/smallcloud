@@ -198,24 +198,25 @@ moats:
       - "pkg/githubapp shared App client — JWT, installation tokens, manifest exchange, webhook parse"
       - "daemon/github_app.go BYO installs + installation registry (EXP-F P1)"
       - "cp/githubapp.go hosted per-org App registry + manifest/install flow + token vending (EXP-F P2)"
-      - "daemon/gitops*.go webhook-driven deploys + status posting"
+      - "daemon/gitops*.go webhook-driven deploys + status posting + PR comments (EXP-F P3)"
     code_locations:
       - pkg/githubapp/githubapp.go
       - daemon/github_app.go
       - daemon/cloudlink.go (cloudGitToken pull)
       - cp/githubapp.go
       - daemon/gitops_triggers.go
+      - daemon/pr_comments.go
       - daemon/server.go (webhook handler)
     maturity: M1
     maturity_note: "Credential model + hosted registry shipped; no external installs, no network effect yet."
     evaluation:
-      method: "github_app_test.go (daemon + cp); future: installs count, PR-comment engagement"
+      method: "github_app_test.go + pr_comments_test.go (daemon + cp); future: installs count, PR-comment engagement"
       baseline: "generic git push → CI → deploy flows"
       acceptance_threshold: "external GitHub App installs driving deploys; measurable activation"
-      latest_result: "BYO + CP-vended credential paths verified in tests; manifest flow untested against live GitHub"
+      latest_result: "BYO + CP-vended credential paths verified in tests; PR comment upsert verified against fake GitHub API; manifest flow untested against live GitHub"
     evidence:
-      - "PRs #16, EXP-F P2; docs/designs/expfg-github-app.md"
+      - "PRs #16, EXP-F P2/P3; docs/designs/expfg-github-app.md"
     commercial_value: "distribution; reduces CAC vs. outbound sales"
     risks:
       - "Premature — do not build marketplace/community features before demand signal (directive §3F)"
-    next_milestone: "EXP-F P3: PR review comments via installation token + first external GitHub App install"
+    next_milestone: "EXP-F tail: fine-grained permission audit + token-usage metrics; first external GitHub App install"
