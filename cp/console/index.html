@@ -112,6 +112,7 @@ td{padding:9px 10px;border-bottom:1px solid var(--cloud)}
 .btn.danger{background:var(--red-deep)}
 .btn.ghost{background:#fff;color:var(--ink);border:1px solid var(--mist)}
 .btn.ghost:hover{background:var(--cloud)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
 .relrow{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--cloud);font-size:12.5px}
 .relrow:last-child{border-bottom:0}
 .mono-s{font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--sage)}
@@ -132,6 +133,37 @@ td{padding:9px 10px;border-bottom:1px solid var(--cloud)}
 .checklist .ck.done{color:var(--mint-deep)}
 .checklist .ck.todo{color:var(--sage)}
 .chip{display:inline-block;background:var(--cloud);border:1px solid var(--mist);border-radius:6px;padding:3px 9px;font-family:"JetBrains Mono",monospace;font-size:11px;margin:2px 4px 2px 0}
+/* ---------- deploy wizard (Paper 11b/11c) ---------- */
+.wizsteps{display:flex;align-items:center;gap:10px;margin:2px 0 16px;font-size:12.5px;flex-wrap:wrap}
+.wizsteps .ws{display:flex;align-items:center;gap:7px;color:var(--sage)}
+.wizsteps .ws .wn{width:20px;height:20px;border-radius:10px;border:1px solid var(--mist);display:grid;place-items:center;font-family:"JetBrains Mono",monospace;font-size:10px;background:#fff;flex-shrink:0}
+.wizsteps .ws.on{color:var(--ink);font-weight:600}
+.wizsteps .ws.on .wn{background:var(--evergreen);border-color:var(--evergreen);color:#fff}
+.wizsteps .ws.done{color:var(--mint-deep)}
+.wizsteps .ws.done .wn{background:var(--mint-deep);border-color:var(--mint-deep);color:#fff}
+.wizsteps .wl{flex:1;height:1px;background:var(--mist);min-width:16px}
+.wizgrid{display:grid;grid-template-columns:1.35fr .95fr;gap:14px;align-items:start}
+@media(max-width:960px){.wizgrid{grid-template-columns:1fr}}
+.wiz input,.wiz select,.wiz textarea{width:100%;padding:9px 11px;border:1px solid var(--mist);border-radius:8px;font:12.5px Inter,sans-serif;background:#fff;box-sizing:border-box}
+.wiz input.mono,.wiz textarea.mono{font-family:"JetBrains Mono",monospace}
+.wiz input:focus,.wiz select:focus,.wiz textarea:focus{outline:2px solid var(--evergreen);border-color:var(--evergreen)}
+.wizlbl{display:block;font-size:10.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-secondary);margin:0 0 5px}
+.wizlbl .req{color:var(--red-deep);font-weight:600;letter-spacing:0;text-transform:none}
+.wizf{display:grid;gap:8px}
+.toml{background:var(--forest);color:#E9F3E4;border-radius:14px;padding:18px 20px}
+.toml .th{display:flex;justify-content:space-between;font-size:10px;font-weight:600;letter-spacing:.08em;color:var(--sage);text-transform:uppercase;margin-bottom:12px}
+.toml pre{font-family:"JetBrains Mono",monospace;font-size:11.5px;line-height:1.65;color:var(--mint);white-space:pre-wrap;margin:0}
+.toml .tn{font-size:11px;color:var(--sage);margin-top:12px;padding-top:10px;border-top:1px solid var(--pine);line-height:1.5}
+.pf{display:flex;justify-content:space-between;gap:14px;align-items:baseline;padding:9px 0;border-bottom:1px solid var(--cloud);font-size:12.5px}
+.pf:last-child{border-bottom:0}
+.pf .pf-ok{color:var(--mint-deep);font-weight:700}
+.pf .pf-bad{color:var(--red-deep);font-weight:700}
+.pf .pf-warn{color:var(--amber-deep);font-weight:700}
+.pf .pf-note{font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--sage);text-align:right;flex-shrink:0}
+.wizfoot{display:flex;justify-content:space-between;align-items:center;margin-top:16px;gap:10px;flex-wrap:wrap}
+.wizfoot .ghostlink{background:none;border:0;color:var(--ink-secondary);font-size:12.5px;cursor:pointer;padding:0}
+.wizfoot .ghostlink:hover{color:var(--ink)}
+.deploylog{background:#10140f;color:#cfe3c8;border-radius:10px;padding:14px 16px;font-family:"JetBrains Mono",monospace;font-size:11px;line-height:1.7;min-height:120px;white-space:pre-wrap}
 .setcard{background:#fff;border:1px solid var(--mist);border-radius:12px;padding:18px 20px;margin-bottom:14px}
 .setcard h3{font-family:"Space Grotesk",sans-serif;font-size:15px;margin-bottom:4px}
 .setcard .sub2{font-size:12px;color:var(--ink-secondary);margin-bottom:14px}
@@ -288,27 +320,84 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
   </div>
 
   <div class="page" id="p-deploy">
-    <h1 class="title">Deployments</h1><div class="sub">Deploy an app from a source tarball, or redeploy an existing app's staged source.</div>
-    <div class="card" style="margin-bottom:14px"><div class="lab">New deployment</div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px">
-        <select id="dep-org"></select>
-        <input id="dep-app" placeholder="app-name" class="mono">
-        <input id="dep-port" type="number" value="8080" placeholder="port" class="mono">
-        <input id="dep-domain" placeholder="domain (auto)" class="mono">
-        <input id="dep-cap" type="number" step="any" value="5" placeholder="budget $/mo" class="mono">
-      </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
-        <input id="dep-cpu" type="number" value="500" placeholder="cpu millicores" class="mono">
-        <input id="dep-mem" type="number" value="256" placeholder="memory MB" class="mono">
-      </div>
-      <textarea id="dep-env" rows="2" placeholder="ENV_KEY=value — one per line (optional)" class="mono" style="width:100%;margin-top:8px;padding:8px;border:1px solid var(--mist);border-radius:8px;font-size:12px"></textarea>
-      <div style="display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap">
-        <input type="file" id="dep-src" accept=".tar,.tgz,.tar.gz" style="font-size:12px">
-        <button class="btn" id="dep-go" onclick="runDeploy()">Deploy</button>
-        <span class="mono-s" id="dep-status"></span></div>
-      <div class="mono-s" style="margin-top:8px">Source must be a tar of the app dir (Dockerfile or detected runtime). Leave the file empty to redeploy the app's previously staged source. Git-push deploys go through repo bindings + webhooks.</div>
+    <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px">
+      <div><h1 class="title">New deployment</h1><div class="sub">Deploy an app from a source tarball, or redeploy staged source.</div></div>
+      <span class="mono-s">DEPLOY WORKFLOW · SOURCE → CONFIGURE → PREFLIGHT → DEPLOY → LIVE</span>
     </div>
-    <div class="lab" style="margin:6px 0 10px">Last deploy placement</div>
+    <div class="wizsteps" id="wiz-steps"></div>
+
+    <div class="card wiz" id="wiz-s1">
+      <div class="lab">Source</div>
+      <div class="wizf" style="grid-template-columns:1fr 1fr;margin-top:12px">
+        <div><span class="wizlbl">Organization</span><select id="dep-org"></select></div>
+        <div><span class="wizlbl">App name</span><input id="dep-app" placeholder="app-name" class="mono"></div>
+      </div>
+      <div style="margin-top:14px"><span class="wizlbl">Source tarball</span>
+        <input type="file" id="dep-src" accept=".tar,.tgz,.tar.gz" style="font-size:12px"></div>
+      <div class="mono-s" style="margin-top:10px">Tar of the app dir — Dockerfile or detected runtime. Leave empty to redeploy the app's previously staged source. Git-push deploys go through repo bindings (<span class="mono">smallcloud bind</span>) + webhooks.</div>
+      <div class="wizfoot"><span></span><button class="btn" onclick="wizFromSource()">Continue →</button></div>
+    </div>
+
+    <div class="wiz hidden" id="wiz-s2">
+      <div class="wizgrid">
+        <div>
+          <div class="card" style="margin-bottom:12px"><div class="lab">Routing &amp; health</div>
+            <div class="wizf" style="grid-template-columns:1.2fr .55fr 1fr;margin-top:12px">
+              <div><span class="wizlbl">Domain</span><input id="dep-domain" class="mono" placeholder="auto" oninput="wizToml()"></div>
+              <div><span class="wizlbl">Port</span><input id="dep-port" type="number" value="8080" class="mono" oninput="wizToml()"></div>
+              <div><span class="wizlbl">Healthcheck</span><input id="dep-hc" class="mono" value="/healthz" oninput="wizToml()"></div>
+            </div>
+            <div class="mono-s" style="margin-top:8px">Caddy terminates TLS and routes HTTPS → container port. Certificate issues automatically on first deploy.</div>
+          </div>
+          <div class="card" style="margin-bottom:12px"><div class="lab">Resources &amp; budget</div>
+            <div class="wizf" style="grid-template-columns:1fr 1fr 1.1fr;margin-top:12px">
+              <div><span class="wizlbl">CPU limit</span><input id="dep-cpu" type="number" value="500" class="mono" oninput="wizToml()"></div>
+              <div><span class="wizlbl">Memory MB</span><input id="dep-mem" type="number" value="256" class="mono" oninput="wizToml()"></div>
+              <div><span class="wizlbl">Monthly cap <span class="req">required · USD/mo</span></span><input id="dep-cap" type="number" step="any" value="5" class="mono" oninput="wizToml()"></div>
+            </div>
+            <div class="mono-s" style="margin-top:8px">Hard cap — traffic halts at the limit. The warn alert fires at 80%. cgroups v2 enforces CPU &amp; memory.</div>
+          </div>
+          <div class="card"><div class="lab">Environment <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--sage)">— secrets are never echoed to logs</span></div>
+            <textarea id="dep-env" rows="3" class="mono" placeholder="ENV_KEY=value — one per line (optional)" style="margin-top:12px" oninput="wizToml()"></textarea>
+          </div>
+        </div>
+        <div class="toml"><div class="th"><span>smallcloud.toml</span><span>effective config</span></div>
+          <pre id="wiz-toml"></pre>
+          <div class="tn">Generated live from this form — the deploy submits this config. Nothing here is console-only state.</div>
+        </div>
+      </div>
+      <div class="wizfoot">
+        <button class="ghostlink" onclick="wizGoto(1)">← Change source</button>
+        <div style="display:flex;gap:8px"><button class="btn ghost" onclick="wizSaveDraft()">Save draft</button>
+          <button class="btn" onclick="wizGoto(3)">Run preflight →</button></div>
+      </div>
+    </div>
+
+    <div class="card wiz hidden" id="wiz-s3">
+      <div class="lab" id="pf-head">Preflight</div>
+      <div id="pf-list" style="margin-top:8px"></div>
+      <div class="note" style="margin-top:12px">Checks run in the console against what the control plane reported — the daemon re-verifies everything at build time.</div>
+      <div class="wizfoot">
+        <button class="ghostlink" onclick="wizGoto(2)">← Back to config</button>
+        <button class="btn" id="pf-deploy" onclick="wizDeploy()">Deploy</button>
+      </div>
+    </div>
+
+    <div class="card wiz hidden" id="wiz-s4">
+      <div class="lab">Deploy</div>
+      <div class="deploylog" id="wiz-log" style="margin-top:12px"></div>
+      <div class="mono-s" id="dep-status" style="margin-top:10px"></div>
+    </div>
+
+    <div class="wiz hidden" id="wiz-s5">
+      <div class="card" id="wiz-live"></div>
+      <div class="wizfoot">
+        <button class="ghostlink" onclick="wizGoto(1)">← New deployment</button>
+        <span></span>
+      </div>
+    </div>
+
+    <div class="lab" style="margin:18px 0 10px">Last deploy placement</div>
     <div id="dp-list"></div>
   </div>
 
@@ -414,6 +503,7 @@ function show(p){
   const navHit=document.querySelector('nav a.active');
   document.getElementById('crumb').textContent = navHit?navHit.textContent.trim().replace(/\s+\d+$/,''):p;
   if(p==='settings') loadSettings();
+  if(p==='deploy'){ if(!WIZ_DRAFT_LOADED){ WIZ_DRAFT_LOADED=true; wizLoadDraft(); } wizGoto(WIZ_STEP>=1&&WIZ_STEP<=5?WIZ_STEP:1); }
 }
 async function subscribe(org){
   const r = await fetch('/v1/billing/checkout',{method:'POST',
@@ -853,68 +943,134 @@ async function revealEnv(){
   const j=await appApi('POST','/env/reveal',{});
   if(j&&j.env){ APPENVVALS=j.env; renderAppDetail(); }
 }
-// ---------- deploy preflight review — summarize before shipping ----------
-let DEPLOY_DRAFT=null;
-function runDeploy(){
-  const st=document.getElementById('dep-status');
-  const org=document.getElementById('dep-org').value.trim(),
-        app=(document.getElementById('dep-app').value||'').trim().toLowerCase(),
-        port=parseInt(document.getElementById('dep-port').value||'0',10),
-        domain=(document.getElementById('dep-domain').value||'').trim(),
-        cap=parseFloat(document.getElementById('dep-cap').value||'0'),
-        cpu=parseInt(document.getElementById('dep-cpu').value||'0',10),
-        mem=parseInt(document.getElementById('dep-mem').value||'0',10);
+// ---------- deploy wizard (Paper 11b/11c): source → configure → preflight → deploy → live ----------
+let DEPLOY_DRAFT=null, WIZ_STEP=0, WIZ_RESULT=null, WIZ_DRAFT_LOADED=false;
+const WIZ_NAMES=['Source','Configure','Preflight','Deploy','Live'];
+const wizV=id=>(document.getElementById(id).value||'').trim();
+function wizParseEnv(){
   const env={};
-  for(const line of document.getElementById('dep-env').value.split('\n')){
+  for(const line of (document.getElementById('dep-env').value||'').split('\n')){
     const m=line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
     if(m) env[m[1]]=m[2];
   }
-  if(!org||!app){ st.textContent='org and app name required'; return; }
-  if(!/^[a-z0-9][a-z0-9-]{0,62}$/.test(app)){ st.textContent='app name must be a lowercase slug'; return; }
-  if(!(port>0&&port<65536)){ st.textContent='port required'; return; }
-  if(!(cap>0)){ st.textContent='budget cap required'; return; }
-  const file=document.getElementById('dep-src').files[0];
-  DEPLOY_DRAFT={org,app,port,domain,cap,cpu,mem,env,file};
-  const envN=Object.keys(env).length;
-  document.getElementById('modal').innerHTML=`<div class="overlay" onclick="if(event.target===this)closeModal()">
-   <div class="dlg"><h3>Review deployment — ${esc(app)}</h3>
-    <p>Preflight — this config ships to <b>${esc(org)}</b> on confirm.</p>
-    ${kv('Org',esc(org))}
-    ${kv('App','<span class="mono-s">'+esc(app)+'</span>')}
-    ${kv('Domain','<span class="mono-s">'+esc(domain||(app+'.smallcloud.dev'))+'</span>'+(domain?'':' (auto)'))}
-    ${kv('Port',String(port))}
-    ${kv('CPU',cpu+' millicores')}
-    ${kv('Memory',mem+' MB')}
-    ${kv('Monthly cap',usd(cap)+' · alert at 80%')}
-    ${kv('Env vars',envN?envN+' key'+(envN===1?'':'s'):'none')}
-    ${kv('Source',file?'<span class="mono-s">'+esc(file.name)+'</span>':'reuse staged source')}
-    <p style="margin:10px 0 0">App traffic <b>halts</b> when metered spend reaches the cap — the alert fires at 80%.</p>
-    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
-     <button class="btn ghost sm" onclick="closeModal()">Back</button>
-     <button class="btn sm" onclick="doDeploy()">Deploy</button></div></div></div>`;
+  return env;
 }
-async function doDeploy(){
-  const d=DEPLOY_DRAFT; DEPLOY_DRAFT=null;
-  if(!d){ closeModal(); return; }
-  closeModal();
-  const st=document.getElementById('dep-status'), btn=document.getElementById('dep-go');
-  const {org,app,port,domain,cap,cpu,mem,env,file}=d;
-  btn.disabled=true;
+function wizGoto(n){
+  WIZ_STEP=n;
+  for(let i=1;i<=5;i++) document.getElementById('wiz-s'+i).classList.toggle('hidden',i!==n);
+  document.getElementById('wiz-steps').innerHTML=WIZ_NAMES.map((nm,i)=>{
+    const st=i+1, cls=st<WIZ_STEP?'done':st===WIZ_STEP?'on':'', mark=st<WIZ_STEP?'✓':st;
+    return (i?'<div class="wl"></div>':'')+`<div class="ws ${cls}"><span class="wn">${mark}</span>${nm}</div>`;
+  }).join('');
+  if(n===2) wizToml();
+  if(n===3) wizPreflight();
+}
+function wizFromSource(){
+  const org=wizV('dep-org'), app=wizV('dep-app').toLowerCase();
+  if(!org){ alert('Pick an org'); return; }
+  if(!/^[a-z0-9][a-z0-9-]{0,62}$/.test(app)){ alert('App name must be a lowercase slug (a-z, 0-9, -)'); return; }
+  wizGoto(2);
+}
+function wizToml(){
+  const app=wizV('dep-app').toLowerCase()||'app', port=wizV('dep-port')||'8080',
+        domain=wizV('dep-domain')||(app+'.smallcloud.dev'), hc=wizV('dep-hc')||'/healthz',
+        cpu=wizV('dep-cpu')||'0', mem=wizV('dep-mem')||'0', cap=wizV('dep-cap')||'0',
+        envN=Object.keys(wizParseEnv()).length;
+  document.getElementById('wiz-toml').textContent=
+`name    = "${app}"
+runtime = "auto"
+
+[route]
+domain  = "${domain}"
+port    = ${port}
+
+[health]
+path     = "${hc}"
+interval = "10s"
+
+[resources]
+cpu    = "${cpu}m"
+memory = "${mem}Mi"
+
+[budget]
+monthly_cap_usd = ${cap}
+warn_at         = 0.80
+hard_stop       = true
+
+[storage]
+sqlite_path = "/data/app.db"
+sync_ms     = 1000`+(envN?`\n\n[env]\n# ${envN} var${envN===1?'':'s'} — values not shown`:'');
+}
+function wizSaveDraft(){
+  localStorage.setItem('sc_deploy_draft',JSON.stringify({
+    org:wizV('dep-org'),app:wizV('dep-app'),port:wizV('dep-port'),domain:wizV('dep-domain'),
+    hc:wizV('dep-hc'),cpu:wizV('dep-cpu'),mem:wizV('dep-mem'),cap:wizV('dep-cap'),
+    env:document.getElementById('dep-env').value}));
+  alert('Draft saved — restored next time you open Deployments.');
+}
+function wizLoadDraft(){
+  let d=null; try{ d=JSON.parse(localStorage.getItem('sc_deploy_draft')||'null'); }catch(e){}
+  if(!d) return;
+  const set=(id,v)=>{ if(v!=null&&v!=='') document.getElementById(id).value=v; };
+  set('dep-app',d.app); set('dep-port',d.port); set('dep-domain',d.domain); set('dep-hc',d.hc);
+  set('dep-cpu',d.cpu); set('dep-mem',d.mem); set('dep-cap',d.cap);
+  if(d.env) document.getElementById('dep-env').value=d.env;
+  if(d.org){ const sel=document.getElementById('dep-org');
+    for(const o of sel.options) if(o.value===d.org){ sel.value=d.org; break; } }
+}
+async function wizPreflight(){
+  const org=wizV('dep-org'), app=wizV('dep-app').toLowerCase(),
+        port=parseInt(wizV('dep-port'),10), domain=wizV('dep-domain'),
+        cap=parseFloat(wizV('dep-cap')), cpu=parseInt(wizV('dep-cpu'),10),
+        mem=parseInt(wizV('dep-mem'),10), hc=wizV('dep-hc')||'/healthz',
+        file=document.getElementById('dep-src').files[0], env=wizParseEnv();
+  DEPLOY_DRAFT={org,app,port,domain,cap,cpu,mem,hc,env,file};
+  // real checks against what the control plane reported
+  let quota=150; try{ const s=(await api('/v1/subscription?org_id='+encodeURIComponent(org))).subscription;
+    if(s&&s.quota_usd) quota=s.quota_usd; }catch(e){}
+  const spent=(METERS[org]||[]).reduce((a,m)=>a+(m.delta_usd||0),0);
+  const remain=quota-spent;
+  const online=DS.filter(d=>liveClass(d.last_seen_at)==='online').length;
+  const checks=[
+    ['App name is a valid slug', /^[a-z0-9][a-z0-9-]{0,62}$/.test(app)?1:0, app||'(empty)'],
+    ['Port in range', port>0&&port<65536?1:0, String(port||'—')],
+    ['Domain resolves form-side', domain?1:2, domain||(app+'.smallcloud.dev (auto)')],
+    ['Monthly budget cap set', cap>0?1:0, cap>0?usd(cap)+'/mo · warn at 80%':'required'],
+    ['CPU & memory limits requested', cpu>0&&mem>0?1:2, cpu+'m · '+mem+'Mi'],
+    ['Org quota has headroom', remain>cap?1:2, usd(Math.max(0,remain))+' left of '+usd(quota)],
+    ['Source', file?1:2, file?file.name:'reuses last staged source'],
+    ['Env vars parse cleanly', Object.keys(env).length>0||!wizV('dep-env')?1:2, Object.keys(env).length+' vars'],
+    ['At least one node online', online>0?1:0, online+' of '+DS.length+' nodes'],
+  ];
+  const fails=checks.filter(c=>c[1]===0).length, warns=checks.filter(c=>c[1]===2).length;
+  document.getElementById('pf-head').innerHTML=
+    `Preflight · ${checks.length} checks &nbsp;·&nbsp; ${fails?`<span style="color:var(--red-deep)">${fails} FAIL</span>`:warns?`<span style="color:var(--amber-deep)">${warns} ADVISORY</span>`:'<span style="color:var(--mint-deep)">ALL PASS</span>'}`;
+  document.getElementById('pf-list').innerHTML=checks.map(c=>
+    `<div class="pf"><span><span class="${c[1]===1?'pf-ok':c[1]===0?'pf-bad':'pf-warn'}">${c[1]===1?'✓':c[1]===0?'✗':'!'}</span> ${esc(c[0])}</span><span class="pf-note">${esc(c[2])}</span></div>`).join('');
+  document.getElementById('pf-deploy').disabled=fails>0;
+}
+async function wizDeploy(){
+  const d=DEPLOY_DRAFT; if(!d) return;
+  wizGoto(4);
+  const log=document.getElementById('wiz-log'), st=document.getElementById('dep-status');
+  const lines=[], slog=s=>{lines.push(s); log.textContent=lines.join('\n'); log.scrollTop=log.scrollHeight;};
+  const {org,app,port,domain,cap,cpu,mem,hc,env,file}=d;
   try{
     let source_ref='';
     if(file){
-      st.textContent='uploading source…';
+      slog('uploading source — '+file.name+' ('+Math.ceil(file.size/1024)+' KB)…');
       const up=await fetch('/v1/apps/'+encodeURIComponent(org)+'/'+encodeURIComponent(app)+'/source',
         {method:'PUT',headers:{Authorization:'Bearer '+T.get(),'Content-Type':'application/x-tar'},body:await file.arrayBuffer()});
       if(up.status===401){logout();return}
       const uj=await up.json().catch(()=>({}));
-      if(!up.ok){ st.textContent='upload failed: '+(uj.error||up.status); return; }
+      if(!up.ok){ slog('✗ upload failed: '+(uj.error||up.status)); st.textContent='upload failed'; return; }
       source_ref=uj.source_ref||'';
-      st.textContent='deploying…';
+      slog('✓ source staged '+(source_ref||''));
     }else{
-      st.textContent='deploying (reuses staged source)…';
+      slog('reusing last staged source');
     }
-    const body={config:{app:{name:app,org_id:org,domain:domain||(app+'.smallcloud.dev'),port:port,healthcheck:'/healthz',runtime:'auto'},
+    slog('deploy: submitting build → route → health verify…');
+    const body={config:{app:{name:app,org_id:org,domain:domain||(app+'.smallcloud.dev'),port:port,healthcheck:hc,runtime:'auto'},
       resources:{cpu_millicores:cpu,memory_mb:mem},
       budget:{max_monthly_usd:cap,alert_at_pct:80,hard_stop:true},
       storage:{sqlite_path:'/data/app.db',sync_ms:1000},
@@ -925,12 +1081,35 @@ async function doDeploy(){
       body:JSON.stringify(body)});
     if(r.status===401){logout();return}
     const j=await r.json().catch(()=>({}));
-    if(!r.ok){ st.textContent='deploy failed: '+(j.error||r.status); return; }
-    st.textContent='deployed '+(j.release_id||'')+' → '+((j.route&&j.route.domain)||'');
+    if(!r.ok){ slog('✗ deploy failed: '+(j.error||r.status)); st.textContent='deploy failed'; return; }
+    slog('✓ release '+(j.release_id||'(accepted)')+' → '+((j.route&&j.route.domain)||domain||(app+'.smallcloud.dev')));
+    slog('metering started · cap '+usd(cap)+'/mo · warn at 80%');
+    WIZ_RESULT={org,app,release:j.release_id||'',domain:(j.route&&j.route.domain)||domain||(app+'.smallcloud.dev'),cap};
     document.getElementById('dep-src').value='';
+    st.textContent='';
+    wizLive();
+    wizGoto(5);
     render();
-  }catch(e){ st.textContent='deploy error: '+e.message; }
-  finally{ btn.disabled=false; }
+  }catch(e){ slog('✗ deploy error: '+e.message); st.textContent='deploy error'; }
+}
+function wizLive(){
+  const r=WIZ_RESULT||{};
+  document.getElementById('wiz-live').innerHTML=
+   `<div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px">
+     <h3 style="font-family:'Space Grotesk',sans-serif;font-size:19px">${esc(r.app||'')} ${pill('live')}</h3>
+     <span class="mono-s">${esc(r.release||'')}</span></div>
+    <div class="mono" style="margin-top:10px;font-size:13px"><a href="https://${esc(r.domain||'')}" target="_blank" rel="noopener" style="color:var(--evergreen)">https://${esc(r.domain||'')}</a></div>
+    <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap">
+      <a class="btn sm" href="https://${esc(r.domain||'')}" target="_blank" rel="noopener">Open app ↗</a>
+      <button class="btn ghost sm" onclick='openApp(${JSON.stringify(r.org||'')},${JSON.stringify(r.app||'')})'>View app</button>
+      <button class="btn ghost sm" onclick="wizLogs()">View logs</button>
+    </div>
+    <div class="mono-s" style="margin-top:14px">Metering started · ${usd(r.cap||0)}/mo cap · warn at 80% · traffic halts at cap until rollover or authorized increase.</div>`;
+}
+function wizLogs(){
+  const r=WIZ_RESULT||{}; show('obs');
+  const sel=document.getElementById('obs-app-sel');
+  if(sel){ sel.innerHTML=`<option value="${esc(r.org)}|${esc(r.app)}">${esc(r.app)}</option>`; sel.value=r.org+'|'+r.app; loadObsLogs(); }
 }
 async function loadObsLogs(){
   const sel=document.getElementById('obs-app-sel'), pre=document.getElementById('obs-logs');
@@ -1268,20 +1447,20 @@ async function deletePreview(id){
 function onboardHTML(){
   const dismissed=localStorage.getItem('sc_onboard_dismissed')==='1';
   const steps=[
-    ['Account created','sc_acct_* token — you are signed in.','done'],
-    ['CLI signed in','smallcloud login links your machine to this org.','todo'],
-    ['Repo initialized','sc init scaffolds smallcloud.toml + source.','todo'],
+    ['Console signed in','sc_acct_* token — you are signed in.','done'],
+    ['CLI installed','go install github.com/creova-gif/smallcloud/cli/cmd/smallcloud@latest','todo'],
+    ['Repo initialized','smallcloud init scaffolds smallcloud.toml + source.','todo'],
     ['First deploy live','Build, health check, live traffic — canary optional.','todo']];
   steps[3][2]=APPS.length>0?'done':'todo';
   return `<div class="hero"><div class="mark" aria-hidden="true"></div>
    <h1 class="title" style="font-size:22px">Welcome to SmallCloud</h1>
-   <div class="sub" style="margin-bottom:0">Your control plane is running. Deploy your first app — three commands from a repo with a Dockerfile.</div>
+   <div class="sub" style="margin-bottom:0">Your control plane is running. Deploy your first app — three commands, then everything shows up here with its own budget.</div>
    <div class="steps3">
-    <div class="stepcard"><div class="n">1</div><h4>Init in your repo</h4><p>Any app with a Dockerfile — or let init generate one from a template.</p><code>$ smallcloud init --template go</code></div>
-    <div class="stepcard"><div class="n">2</div><h4>Deploy</h4><p>Build, health check, live traffic. Canary optional.</p><code>$ smallcloud deploy</code></div>
-    <div class="stepcard"><div class="n">3</div><h4>Set a budget cap</h4><p>Pick a monthly cap — traffic halts if metered spend reaches it.</p><code>$ smallcloud budget set my-app 10</code></div>
+    <div class="stepcard"><div class="n">1</div><h4>Init in your repo</h4><p>Any app with a Dockerfile — or let init scaffold one from a template.</p><code>$ smallcloud init --template fastapi ./my-app</code></div>
+    <div class="stepcard"><div class="n">2</div><h4>Deploy</h4><p>Build, health check, live traffic. Canary optional.</p><code>$ smallcloud deploy ./my-app v1.0.0</code></div>
+    <div class="stepcard"><div class="n">3</div><h4>Set a budget cap</h4><p>Pick a monthly cap — traffic halts if metered spend reaches it.</p><code>$ smallcloud budget set ./my-app 10</code></div>
    </div>
-   <div style="margin-top:16px;font-size:12px;color:var(--ink-secondary)">Deploy from a Git repo with <code>smallcloud deploy --git</code>, or read the quickstart in the README.</div></div>
+   <div style="margin-top:16px;font-size:12px;color:var(--ink-secondary)">Deploy straight from this console — <a href="#deploy" onclick="show('deploy');return false" style="color:var(--evergreen)">open the deploy wizard</a> — or push from a Git repo via <code>smallcloud bind</code>.</div></div>
   ${!dismissed?`<div class="checklist"><b>Getting started</b>
     ${steps.map(s=>`<span class="ck ${s[2]==='done'?'done':'todo'}">${s[2]==='done'?'✓':'○'} ${s[0]}</span>`).join('')}
     <span style="flex:1"></span>
