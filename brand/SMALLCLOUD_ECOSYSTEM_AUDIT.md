@@ -143,4 +143,4 @@ Workspace restructured to the 47-page architecture above (4 divider pages: Pa1D 
 | 29–36, 42 | Cover boards (`a30B`–`a30I`, `a30O`) | **Seeded** — EXPERIMENTAL chips; 42 marked NOT SHIPPED — EVER |
 | 37–41 | Cover boards (`a30J`–`a30N`) | **Seeded** — light cloud grounds, BRAND chips |
 | 43, 46 | Cover boards (`a30P`, `a30Q`) | **Seeded** — SYSTEM chips |
-| 20 Cloud Linking | `20 / Cloud Linking — Cover` (`a306`) | Seeded only — hosted CP console board deferred (gate copy on cover) |
+| 20 Cloud Linking | `20b / Cloud Linking — Control Plane` (`a36R`) | **Built + verified** — relay tunnel diagram, linked daemons, relayed tasks, pairing strip, hosted-compute gate card, billing status |

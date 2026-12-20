@@ -34,7 +34,7 @@
 | 17 | Storage and Recovery | `17b / Recovery and Backup Centre` |
 | 18 | Observability | — |
 | 19 | Nodes and Compute | `19 / Nodes and Compute — Cover` |
-| 20 | Cloud Linking and Hosted Control | `20 / Cloud Linking — Cover` (GATED) |
+| 20 | Cloud Linking and Hosted Control | `20 / Cloud Linking — Cover`, `20b / Cloud Linking — Control Plane` (GATED) |
 | 21 | Preview Environments | `21 / Preview Environments — Cover` |
 | 22 | Agent-Native Infrastructure | `22 / Agent Deployment Console` |
 | 23 | CLI and Terminal | — |
