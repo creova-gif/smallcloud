@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security &amp; trust — SmallCloud</title>
+<meta name="description" content="What we do, what we don't, and what we haven't finished. Controls, open gaps, and the audits we're pursuing — with dates, not vibes.">
+<link rel="icon" type="image/svg+xml" href="assets/logo-mark.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+
+<div class="container">
+  <nav class="nav" aria-label="Main">
+    <a class="brand" href="index.html">
+      <svg viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="56" fill="#12251F"/><rect x="76" y="82" width="104" height="9" rx="4.5" fill="#B7F3AC"/><rect x="88" y="112" width="80" height="72" rx="10" stroke="#B7F3AC" stroke-width="9" fill="none"/></svg>
+      SmallCloud
+    </a>
+    <div class="links">
+      <a href="features.html">Features</a>
+      <a href="pricing.html">Pricing</a>
+      <a href="docs.html">Docs</a>
+      <a href="security.html" class="on">Security</a>
+    </div>
+    <div class="cta">
+      <a class="gh" href="https://github.com/creova-gif/smallcloud">GitHub</a>
+      <a class="btn btn-ever" href="docs.html">Get started</a>
+    </div>
+  </nav>
+</div>
+
+<main class="container page-head">
+  <!-- Paper 15g / Security & trust -->
+  <div class="eyebrow eyebrow-lt">SECURITY &amp; TRUST</div>
+  <h1>What we do, what we don't, and what<br><span class="serif-i">we haven't finished</span>.</h1>
+  <p class="lede">Trust is built by saying the quiet part out loud. This page lists controls, open gaps, and the
+    audits we're pursuing — with dates, not vibes.</p>
+
+  <div class="sec-grid">
+    <div class="sec-card">
+      <div class="sl"><span class="g ok">●</span> IN PLACE TODAY</div>
+      <ul>
+        <li><span class="g ok">●</span>TLS everywhere — Caddy auto-certificates per app</li>
+        <li><span class="g ok">●</span>cgroups v2 isolation per container; no shared kernel state</li>
+        <li><span class="g ok">●</span>Env secrets stored on your node, never on our control plane</li>
+        <li><span class="g ok">●</span>Webhook payloads signed (HMAC-SHA256)</li>
+        <li><span class="g ok">●</span>Full data export before account delete (72h hold)</li>
+      </ul>
+    </div>
+    <div class="sec-card wip">
+      <div class="sl"><span class="g wip">▲</span> IN PROGRESS — NOT PROMISED</div>
+      <ul>
+        <li><span class="g wip">▲</span>SOC 2 Type I — in audit, report expected Q3</li>
+        <li><span class="g wip">▲</span>MFA for console — shipping next release</li>
+        <li><span class="g wip">▲</span>SAML/SSO — designed, not started</li>
+        <li><span class="g wip">▲</span>External uptime probe — currently self-reported</li>
+        <li><span class="g wip">▲</span>Secrets at-rest encryption — plain files w/ 0600 perms today</li>
+      </ul>
+    </div>
+    <div class="sec-card">
+      <div class="sl"><span class="g you">○</span> YOUR RESPONSIBILITY</div>
+      <ul>
+        <li><span class="g you">○</span>OS patching on your node (docs: hardening guide)</li>
+        <li><span class="g you">○</span>SSH key hygiene; we never store node credentials</li>
+        <li><span class="g you">○</span>App-level vulns — we isolate, we don't scan</li>
+        <li><span class="g you">○</span>Off-site backup of your SQLite store if it matters</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="sec-strip">
+    <p>Found something? <span class="mono" style="color:var(--ink)">security@smallcloud.dev</span> — PGP key published, 48h response SLA, hall-of-fame for accepted reports.</p>
+    <span class="mono">POLICY v1.2 · REVIEWED MAR</span>
+  </div>
+</main>
+
+<footer style="border-top:1px solid var(--mist)">
+  <div class="container foot-grid">
+    <div class="foot-brand">
+      <a class="brand" href="index.html">
+        <svg viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="56" fill="#12251F"/><rect x="76" y="82" width="104" height="9" rx="4.5" fill="#B7F3AC"/><rect x="88" y="112" width="80" height="72" rx="10" stroke="#B7F3AC" stroke-width="9" fill="none"/></svg>
+        SmallCloud
+      </a>
+      <p>Own the metal. Cap the spend.</p>
+    </div>
+    <div class="fcol">
+      <h5>PRODUCT</h5>
+      <a href="features.html">Features</a>
+      <a href="budget.html">Budget control</a>
+      <a href="pricing.html">Pricing</a>
+    </div>
+    <div class="fcol">
+      <h5>DOCS</h5>
+      <a href="docs.html">smallcloud.toml spec</a>
+      <a href="budget.html">Budget model</a>
+      <a href="docs.html">Self-hosting</a>
+    </div>
+    <div class="fcol">
+      <h5>COMPANY</h5>
+      <a href="security.html">Security &amp; trust</a>
+      <a href="https://github.com/creova-gif/smallcloud">GitHub</a>
+      <a href="mailto:hello@smallcloud.dev">Contact</a>
+    </div>
+    <div class="foot-copy">© 2025 SMALLCLOUD</div>
+  </div>
+</footer>
+
+</body>
+</html>

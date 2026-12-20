@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Budget protection — SmallCloud</title>
+<meta name="description" content="Every app carries a monthly cap you set. At 80% we warn. At 100% traffic stops — no surprise invoice, no exceptions.">
+<link rel="icon" type="image/svg+xml" href="assets/logo-mark.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+
+<div class="container">
+  <nav class="nav" aria-label="Main">
+    <a class="brand" href="index.html">
+      <svg viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="56" fill="#12251F"/><rect x="76" y="82" width="104" height="9" rx="4.5" fill="#B7F3AC"/><rect x="88" y="112" width="80" height="72" rx="10" stroke="#B7F3AC" stroke-width="9" fill="none"/></svg>
+      SmallCloud
+    </a>
+    <div class="links">
+      <a href="features.html">Features</a>
+      <a href="pricing.html">Pricing</a>
+      <a href="docs.html">Docs</a>
+      <a href="security.html">Security</a>
+    </div>
+    <div class="cta">
+      <a class="gh" href="https://github.com/creova-gif/smallcloud">GitHub</a>
+      <a class="btn btn-ever" href="docs.html">Get started</a>
+    </div>
+  </nav>
+</div>
+
+<main class="container">
+  <!-- Paper 15e / Feature — budget protection -->
+  <div class="bp-top">
+    <div>
+      <div class="eyebrow eyebrow-lt">FEATURE · BUDGET PROTECTION</div>
+      <h1>The cap is a <span class="serif-i">promise</span>,<br>not a warning.</h1>
+      <p class="lede">Every app carries a monthly cap you set. At 80% we warn. At 100%
+        traffic stops — no surprise invoice, no extended credit, no exceptions
+        buried in settings.</p>
+      <div class="acts">
+        <a class="btn btn-ever" href="docs.html">Set your first cap</a>
+        <a class="btn btn-ghost" href="docs.html" style="color:var(--ink);border-color:var(--mist)">How metering works</a>
+      </div>
+    </div>
+    <div class="meter" role="img" aria-label="Example spend meter: payments-api at $18.42 of a $30.00 monthly cap, day 19 of 31">
+      <div class="mhead"><span>PAYMENTS-API · SPEND</span><span>DAY 19 / 31</span></div>
+      <div class="mval">$18.42 <small>/ $30.00</small></div>
+      <div class="track">
+        <i style="width:61.4%"></i>
+        <span class="mark" style="left:80%"></span>
+        <span class="mark" style="right:0"></span>
+      </div>
+      <div class="marks"><span>$0</span><span class="w" style="margin-left:52%">warn · $24</span><span class="h">halt · $30</span></div>
+      <div class="mfoot">Metered SmallCloud runtime only. Third-party provider invoices are never included — we can't see them.</div>
+    </div>
+  </div>
+
+  <div class="bp-cards">
+    <div class="bp-card">
+      <div class="sl">AT 0–79%</div>
+      <h3>Normal operation</h3>
+      <p>Spend accrues per container-second. Live counter in console and <span class="mono">smallcloud status</span>.</p>
+    </div>
+    <div class="bp-card warn">
+      <div class="sl" style="color:var(--amber-deep)">AT 80%</div>
+      <h3>Warn, loudly</h3>
+      <p>Email + webhook fire; banner pins in console. Traffic unaffected. Alert repeats daily until resolved.</p>
+    </div>
+    <div class="bp-card halt">
+      <div class="sl" style="color:var(--red-deep)">AT 100%</div>
+      <h3>Halt, honestly</h3>
+      <p>Route removed, container stops, metering ends. Recovery: raise the cap with an authorized confirm, or wait for rollover.</p>
+    </div>
+  </div>
+</main>
+
+<footer style="border-top:1px solid var(--mist)">
+  <div class="container foot-grid">
+    <div class="foot-brand">
+      <a class="brand" href="index.html">
+        <svg viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="56" fill="#12251F"/><rect x="76" y="82" width="104" height="9" rx="4.5" fill="#B7F3AC"/><rect x="88" y="112" width="80" height="72" rx="10" stroke="#B7F3AC" stroke-width="9" fill="none"/></svg>
+        SmallCloud
+      </a>
+      <p>Own the metal. Cap the spend.</p>
+    </div>
+    <div class="fcol">
+      <h5>PRODUCT</h5>
+      <a href="features.html">Features</a>
+      <a href="budget.html">Budget control</a>
+      <a href="pricing.html">Pricing</a>
+    </div>
+    <div class="fcol">
+      <h5>DOCS</h5>
+      <a href="docs.html">smallcloud.toml spec</a>
+      <a href="budget.html">Budget model</a>
+      <a href="docs.html">Self-hosting</a>
+    </div>
+    <div class="fcol">
+      <h5>COMPANY</h5>
+      <a href="security.html">Security &amp; trust</a>
+      <a href="https://github.com/creova-gif/smallcloud">GitHub</a>
+      <a href="mailto:hello@smallcloud.dev">Contact</a>
+    </div>
+    <div class="foot-copy">© 2025 SMALLCLOUD</div>
+  </div>
+</footer>
+
+</body>
+</html>

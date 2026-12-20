@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Docs — SmallCloud</title>
+<meta name="description" content="Deploy in four commands. Everything is documented against the real CLI — copy, paste, ship.">
+<link rel="icon" type="image/svg+xml" href="assets/logo-mark.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+
+<div class="container">
+  <nav class="nav" aria-label="Docs">
+    <a class="brand" href="index.html">
+      <svg viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="56" fill="#12251F"/><rect x="76" y="82" width="104" height="9" rx="4.5" fill="#B7F3AC"/><rect x="88" y="112" width="80" height="72" rx="10" stroke="#B7F3AC" stroke-width="9" fill="none"/></svg>
+      SmallCloud <span style="color:var(--sage);font-weight:400">&nbsp;/ Docs</span>
+    </a>
+    <div style="flex:1"></div>
+    <div class="cta">
+      <span style="display:flex;align-items:center;gap:10px;background:var(--white);border:1px solid var(--mist);border-radius:8px;padding:8px 14px;color:var(--sage);font-size:12.5px">Search docs <span class="mono" style="font-size:10px;border:1px solid var(--mist);border-radius:4px;padding:1px 5px">⌘K</span></span>
+      <a class="gh" href="https://github.com/creova-gif/smallcloud">GitHub</a>
+      <a class="btn btn-ever" href="index.html">Get started</a>
+    </div>
+  </nav>
+</div>
+
+<main class="container page-head">
+  <!-- Paper 15f / Docs landing -->
+  <h1>Deploy in <span class="serif-i">four commands</span>.</h1>
+  <p class="lede">Everything is documented against the real CLI — no screenshots of menus
+    you'll never find. Copy, paste, ship.</p>
+
+  <div class="docs-grid">
+    <div class="qs">
+      <div class="sl">QUICKSTART</div>
+      <span class="cmdline">$ smallcloud init --template fastapi ./my-app</span>
+      <span class="cmdline">$ smallcloud doctor --live ./my-app</span>
+      <span class="cmdline">$ smallcloud deploy ./my-app v1.0.0</span>
+      <span class="cmdline">$ smallcloud status ./my-app</span>
+      <div class="qs-note">TLS cert and routing are automatic.</div>
+    </div>
+    <div class="doc-cards">
+      <a class="doc-card" href="https://github.com/creova-gif/smallcloud#readme"><h4>Getting started</h4>
+        <p>Install the daemon · Register a node · Your first smallcloud.toml</p></a>
+      <a class="doc-card" href="budget.html"><h4>Budgets &amp; metering</h4>
+        <p>How caps work · Warn-at-80% · What counts as metered spend</p></a>
+      <a class="doc-card" href="https://github.com/creova-gif/smallcloud#readme"><h4>Deploys &amp; releases</h4>
+        <p>Blue-green · Canary · Rollback · Healthcheck contract</p></a>
+      <a class="doc-card" href="https://github.com/creova-gif/smallcloud#readme"><h4>CLI reference</h4>
+        <p><span class="mono">smallcloud deploy</span> · <span class="mono">smallcloud nodes</span> · <span class="mono">smallcloud logs</span> · <span class="mono">smallcloud budget</span> · <span class="mono">smallcloud export</span></p></a>
+      <a class="doc-card" href="https://github.com/creova-gif/smallcloud#readme"><h4>Architecture</h4>
+        <p>cgroups v2 · Caddy TLS · SQLite store · Known limits</p></a>
+      <a class="doc-card" href="https://github.com/creova-gif/smallcloud#readme"><h4>Troubleshooting</h4>
+        <p>Failed healthchecks · Node offline · Exporting data</p></a>
+    </div>
+  </div>
+
+  <div class="ver-strip">
+    <span>Docs versioned per release — every page shows the daemon version it applies to.</span>
+    <span class="mono">v0.2.0</span>
+  </div>
+</main>
+
+<footer style="border-top:1px solid var(--mist)">
+  <div class="container foot-grid">
+    <div class="foot-brand">
+      <a class="brand" href="index.html">
+        <svg viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="56" fill="#12251F"/><rect x="76" y="82" width="104" height="9" rx="4.5" fill="#B7F3AC"/><rect x="88" y="112" width="80" height="72" rx="10" stroke="#B7F3AC" stroke-width="9" fill="none"/></svg>
+        SmallCloud
+      </a>
+      <p>Own the metal. Cap the spend.</p>
+    </div>
+    <div class="fcol">
+      <h5>PRODUCT</h5>
+      <a href="features.html">Features</a>
+      <a href="budget.html">Budget control</a>
+      <a href="pricing.html">Pricing</a>
+    </div>
+    <div class="fcol">
+      <h5>DOCS</h5>
+      <a href="docs.html">smallcloud.toml spec</a>
+      <a href="budget.html">Budget model</a>
+      <a href="docs.html">Self-hosting</a>
+    </div>
+    <div class="fcol">
+      <h5>COMPANY</h5>
+      <a href="security.html">Security &amp; trust</a>
+      <a href="https://github.com/creova-gif/smallcloud">GitHub</a>
+      <a href="mailto:hello@smallcloud.dev">Contact</a>
+    </div>
+    <div class="foot-copy">© 2025 SMALLCLOUD</div>
+  </div>
+</footer>
+
+</body>
+</html>
