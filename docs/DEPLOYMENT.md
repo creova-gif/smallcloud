@@ -42,6 +42,9 @@ SMALLCLOUD_HEALTH_PROBE_TIMEOUT=2s
 SMALLCLOUD_ROLLOVER_INTERVAL=1h
 SMALLCLOUD_WORKER_TTL=5m
 
+# Scheduled failover drills (opt-in; drills briefly stop app containers)
+# SMALLCLOUD_DRILL_INTERVAL=24h
+
 SMALLCLOUD_RATE_LIMIT=600
 SMALLCLOUD_TRUSTED_PROXIES=127.0.0.1/32
 SMALLCLOUD_ACCESS_LOG=true
@@ -179,6 +182,10 @@ The bundle is a `tar.gz` with `manifest.json` at the root; `VerifyExportBundle` 
 ### Failover Drills (`drill`)
 
 `smallcloud drill ./my-app` stops the app's containers, measures the newest replica's lag against the stop time, restarts, and emits a timestamped RPO receipt. The receipt is persisted on the app (`AppMeta.last_drill`) — visible in `GET /v1/status`, `GET /v1/apps`, and the console's Storage tab — so the measured RPO bound behind the <1s claim is auditable, not a one-off log line. Apps without a replica get `ErrNoReplica`, never a fabricated receipt.
+
+Each receipt is also appended to a bounded per-app history (`AppMeta.drill_history`, newest first, cap 20) exposed as `drill_history` on `AppStatus` — the published receipt log.
+
+**Scheduled drills:** set `SMALLCLOUD_DRILL_INTERVAL` (a Go duration, e.g. `24h`) on the daemon to run the same drill automatically for every app that has a replica. Shadow replicas and replica-less apps are skipped. Drills briefly stop the app's containers, so scheduling is strictly opt-in; a malformed interval fails daemon startup rather than silently disabling the schedule. Scheduled runs are audited with `trigger=scheduled` (manual runs `trigger=manual`), failures emit a `litestream_drill_failed` audit event and increment `smallcloud_drill_failures_total` on `/metrics`.
 
 ## 7. Hosted Control Plane (`smallcloud-cp`)
 
