@@ -589,3 +589,94 @@ func TestReplicaPromoteNoAssignment(t *testing.T) {
 		t.Fatalf("promote without assignment: %d %s", rec.Code, rec.Body)
 	}
 }
+
+// pollSteers decodes the steers list riding every assignments poll
+// (ADR-017) — demoted nodes re-learn the promoted writer's proxy
+// target from it after the fence row closes.
+func pollSteers(t *testing.T, h http.Handler, daemonID, secret string) []ReplicaSteer {
+	t.Helper()
+	rec := daemonAuthReq(t, h, http.MethodGet,
+		"/v1/daemons/replica-assignments", daemonID, secret, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("steers poll: %d %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Steers []ReplicaSteer `json:"steers"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&out)
+	return out.Steers
+}
+
+// TestReplicaSteerPropagation covers ADR-017 end to end at the CP:
+// the shadow advertises steer_addr on its pre-fence status report →
+// the fenced assignment carries it → the demotion directive delivers
+// it to the old primary → after the cycle closes the promoted node's
+// standing want keeps publishing it on the steers poll.
+func TestReplicaSteerPropagation(t *testing.T) {
+	_, h, org, primary, edge, acctToken := replicaFixtureToken(t, true)
+	pollCaps(t, h, edge.Daemon.ID, edge.Secret)
+	pollCaps(t, h, primary.Daemon.ID, primary.Secret)
+	postWants(t, h, primary.Daemon.ID, primary.Secret, []ReplicaWant{wantFixture(org.Name)}, nil)
+	if got := getAssignments(t, h, edge.Daemon.ID, edge.Secret); len(got) != 1 {
+		t.Fatalf("setup: want 1 assignment, got %+v", got)
+	}
+
+	// Shadow reports steer_addr while still RO — the assignment
+	// learns where traffic should go before any fence exists.
+	postWants(t, h, edge.Daemon.ID, edge.Secret, nil,
+		[]replicaStatusReport{{
+			Org: org.Name, App: "web", State: "serving",
+			LagSeconds: 2.5, SteerAddr: "http://127.0.0.1:19000",
+		}})
+
+	rec := postAuth(t, h, "/v1/apps/"+org.Name+"/web/promote",
+		map[string]any{"drill": true}, acctToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("promote: %d %s", rec.Code, rec.Body)
+	}
+	var promoteOut struct {
+		FenceToken string            `json:"fence_token"`
+		Assignment ReplicaAssignment `json:"assignment"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&promoteOut)
+	fence := promoteOut.FenceToken
+	if promoteOut.Assignment.SteerAddr != "http://127.0.0.1:19000" {
+		t.Fatalf("fenced assignment lost steer addr: %+v", promoteOut.Assignment)
+	}
+
+	// The demotion directive carries the steer target to the old
+	// primary — poll-carried, no capability required.
+	_, demotions := pollAssignments(t, h, primary.Daemon.ID, primary.Secret, "")
+	if len(demotions) != 1 || demotions[0].SteerAddr != "http://127.0.0.1:19000" {
+		t.Fatalf("demotion steer addr: %+v", demotions)
+	}
+
+	// Edge confirms promotion; its standing want now advertises the
+	// promoted writer's own steer addr (may differ from the shadow's
+	// pre-fence one if the port moved).
+	edgeWant := wantFixture(org.Name)
+	edgeWant.FenceToken = fence
+	edgeWant.SteerAddr = "http://127.0.0.1:19001"
+	postWants(t, h, edge.Daemon.ID, edge.Secret, []ReplicaWant{edgeWant}, nil)
+	postReport(t, h, primary.Daemon.ID, primary.Secret, nil, nil,
+		[]replicaDemotionAck{{Org: org.Name, App: "web"}})
+
+	// Fence row closed → assignment gone, but the steers poll still
+	// publishes the promoted writer for the demoted node.
+	if got := getAssignments(t, h, edge.Daemon.ID, edge.Secret); len(got) != 0 {
+		t.Fatalf("closing row survived: %+v", got)
+	}
+	steers := pollSteers(t, h, primary.Daemon.ID, primary.Secret)
+	found := false
+	for _, s := range steers {
+		if s.Org == org.Name && s.App == "web" {
+			found = true
+			if s.SteerAddr != "http://127.0.0.1:19001" {
+				t.Fatalf("steer addr: %+v", s)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("promoted steer missing from poll: %+v", steers)
+	}
+}

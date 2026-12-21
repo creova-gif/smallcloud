@@ -335,6 +335,12 @@ components:
           type: string
         canary_weight:
           type: integer
+        steer_upstream:
+          type: string
+          description: >-
+            CP-directed failover proxy target (edge replicas P3c,
+            ADR-017). When set the route reverse-proxies all traffic
+            to the promoted writer; set only on demoted nodes.
         halted:
           type: boolean
         updated_at:
@@ -2504,9 +2510,11 @@ paths:
         Internal endpoint: the control plane's fast path for ordering a
         fenced previous primary to stop writes, restore its DB copy, and
         ack via the replica-wants `demoted` channel. Accepts org/app/fence
-        as JSON body or query params. Idempotent — an already-demoted app
-        returns 200 without re-applying. Scoped tokens may call it for
-        their org.
+        as JSON body or query params. When `steer_addr` is supplied and
+        valid (plain http(s) URL), the route is kept as a proxy to the
+        promoted writer instead of deleted (ADR-017). Idempotent — an
+        already-demoted app returns 200 without re-applying. Scoped
+        tokens may call it for their org.
       operationId: postInternalDemote
       security:
         - BearerAuth: []
@@ -2526,6 +2534,11 @@ paths:
           required: false
           schema:
             type: string
+        - name: steer_addr
+          in: query
+          required: false
+          schema:
+            type: string
       requestBody:
         required: false
         content:
@@ -2539,6 +2552,9 @@ paths:
                   type: string
                 fence_token:
                   type: string
+                steer_addr:
+                  type: string
+                  description: Proxy target for the kept domain route (ADR-017)
       responses:
         "200":
           description: Demotion applied (or already applied)

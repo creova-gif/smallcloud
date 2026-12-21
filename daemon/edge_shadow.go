@@ -36,6 +36,10 @@ type replicaWant struct {
 	// FenceToken is echoed only by a promoted node — CP confirms the
 	// P3b fence cycle on it (ADR-016).
 	FenceToken string `json:"fence_token,omitempty"`
+	// SteerAddr is the address peers should proxy to for this app's
+	// writer (ADR-017): set once promoted so CP can steer the demoted
+	// node's domain here.
+	SteerAddr string `json:"steer_addr,omitempty"`
 }
 
 // replicaDemotionAck tells CP this daemon applied a demotion
@@ -53,6 +57,10 @@ type replicaAppStatus struct {
 	App        string  `json:"app"`
 	State      string  `json:"state"`
 	LagSeconds float64 `json:"lag_seconds"`
+	// SteerAddr advertises where traffic should go if this shadow is
+	// promoted (ADR-017) — reported while still RO so CP can steer the
+	// old primary's domain the moment it demotes.
+	SteerAddr string `json:"steer_addr,omitempty"`
 }
 
 // repoForApp reverse-looks a repo binding for an app name.
@@ -96,6 +104,7 @@ func (d *Daemon) replicaWantsSnapshot() (wants []replicaWant, statuses []replica
 			}
 			statuses = append(statuses, replicaAppStatus{
 				Org: m.OrgID, App: m.AppName, State: st.State, LagSeconds: st.LagSeconds,
+				SteerAddr: d.steerAddrFor(st.Upstream),
 			})
 			continue
 		}
@@ -112,6 +121,7 @@ func (d *Daemon) replicaWantsSnapshot() (wants []replicaWant, statuses []replica
 		}
 		if m.Promoted {
 			w.FenceToken = m.PromoteFence
+			w.SteerAddr = m.SteerAddr
 		}
 		wants = append(wants, w)
 	}
@@ -201,10 +211,22 @@ type cpReplicaAssignment struct {
 
 // cpReplicaDemotion is the CP→daemon directive ordering this daemon
 // (as fenced previous primary) to stop writes and re-restore.
+// SteerAddr (ADR-017) is where the domain should proxy once demoted —
+// empty means no steering info yet; the steers poll list backstops.
 type cpReplicaDemotion struct {
 	Org        string `json:"org"`
 	App        string `json:"app"`
 	FenceToken string `json:"fence_token"`
+	SteerAddr  string `json:"steer_addr,omitempty"`
+}
+
+// cpSteer is a CP-published proxy target for a demoted app (ADR-017):
+// the promoted writer's address, delivered on every assignments poll
+// so a late or changed steer_addr still reaches this node.
+type cpSteer struct {
+	Org       string `json:"org"`
+	App       string `json:"app"`
+	SteerAddr string `json:"steer_addr"`
 }
 
 // fetchReplicaAssignmentsLoop polls CP for this daemon's assignments
@@ -253,6 +275,7 @@ func (d *Daemon) syncReplicaAssignments(ctx context.Context) {
 	var out struct {
 		Assignments []cpReplicaAssignment `json:"assignments"`
 		Demotions   []cpReplicaDemotion   `json:"demotions"`
+		Steers      []cpSteer             `json:"steers"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
 		return
@@ -261,6 +284,11 @@ func (d *Daemon) syncReplicaAssignments(ctx context.Context) {
 	// previous primary learns to stop writes (ADR-016).
 	for _, dm := range out.Demotions {
 		d.applyReplicaDemotion(ctx, dm)
+	}
+	// Steering directives apply on every daemon too — only demoted
+	// metas act on them (ADR-017).
+	for _, st := range out.Steers {
+		d.applyReplicaSteer(st)
 	}
 	if !edgeReadsEnabled() {
 		return
@@ -286,6 +314,33 @@ func (d *Daemon) syncReplicaAssignments(ctx context.Context) {
 			d.removeShadow(key)
 		}
 	}
+}
+
+// applyReplicaSteer installs (or refreshes) the proxy route a demoted
+// node keeps for its app's domain (ADR-017). Idempotent — the route's
+// current SteerUpstream is compared first so the 30s poll doesn't
+// re-audit or re-apply an unchanged steer.
+func (d *Daemon) applyReplicaSteer(st cpSteer) {
+	if st.Org == "" || st.App == "" || !validSteerAddr(st.SteerAddr) {
+		return
+	}
+	key := tenantKey(st.Org, st.App)
+	d.metaMu.RLock()
+	meta, ok := d.appMeta[key]
+	d.metaMu.RUnlock()
+	if !ok || !meta.Demoted {
+		return
+	}
+	if route, has := d.router.GetRoute(st.Org, st.App); has && route.SteerUpstream == st.SteerAddr {
+		return
+	}
+	if err := d.router.SteerRoute(st.Org, st.App, st.SteerAddr); err != nil {
+		d.audit.Record(AuditEvent{Type: "edge_steer_failed", OrgID: st.Org, AppName: st.App,
+			Detail: "upstream=" + st.SteerAddr + " error=" + err.Error()})
+		return
+	}
+	d.audit.Record(AuditEvent{Type: "edge_route_steered", OrgID: st.Org, AppName: st.App,
+		Detail: "upstream=" + st.SteerAddr})
 }
 
 // removeShadow tears down a shadow replica: stops the supervisor

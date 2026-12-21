@@ -1,6 +1,6 @@
 # ADR-017: Edge read replicas P3c — traffic steering after failover
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Owner:** Justin Mafie
 
 ## Context

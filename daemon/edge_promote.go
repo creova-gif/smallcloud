@@ -167,6 +167,10 @@ func (d *Daemon) promoteShadow(ctx context.Context, a cpReplicaAssignment, meta 
 	m.Promoted = true
 	m.PromoteFence = a.FenceToken
 	m.PromotedDBPath = dbPath
+	// Advertise where peers should steer this app's traffic (ADR-017):
+	// the public edge when configured, else this node's loopback
+	// upstream — correct only for same-host/LAN deployments.
+	m.SteerAddr = d.steerAddrFor(upstream)
 	m.Repo = firstNonEmpty(m.Repo, a.Repo)
 	m.CommitSHA = a.SHA
 	if m.Releases == nil {
