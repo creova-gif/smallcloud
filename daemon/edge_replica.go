@@ -300,6 +300,14 @@ func (e *edgeReplica) syncOnce(ctx context.Context, bin string) {
 }
 
 func (e *edgeReplica) startContainer() error {
+	// A container surviving a daemon restart still holds the name and
+	// port, and the supervisor has no record of it — docker run would
+	// fail on the name conflict while the stale container keeps serving
+	// an old db inode. Replace it: the spec is identical and the RO
+	// container must reopen the freshly swapped file.
+	if running, err := e.rt.Running(context.Background(), e.orgID, e.appName, e.ctr.ReleaseID); err == nil && running {
+		_ = e.rt.Stop(context.Background(), e.orgID, e.appName, e.ctr.ReleaseID)
+	}
 	up, err := e.rt.Start(context.Background(), e.ctr)
 	if err != nil {
 		return err

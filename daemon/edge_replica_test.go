@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -209,5 +211,67 @@ func TestEdgeReplicaReadUpstreamLagGuard(t *testing.T) {
 	sig := d.edgeReplicaRouteSignature()
 	if !strings.Contains(sig, "org/app=127.0.0.1:19000:false") && !strings.Contains(sig, "org/app=:false") {
 		t.Fatalf("unexpected signature %q", sig)
+	}
+}
+
+// survivingRuntime simulates a container that outlived a daemon restart:
+// the supervisor has no in-memory record, but docker still has the
+// same-name container running and holding the port.
+type survivingRuntime struct {
+	recordingRuntime
+	mu      sync.Mutex
+	events  []string
+	stopped bool
+}
+
+func (r *survivingRuntime) Running(_ context.Context, _, _, _ string) (bool, error) {
+	return !r.stopped, nil
+}
+
+func (r *survivingRuntime) Stop(_ context.Context, orgID, appName, releaseID string) error {
+	r.mu.Lock()
+	r.stopped = true
+	r.events = append(r.events, "stop:"+releaseID)
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *survivingRuntime) Start(ctx context.Context, spec ContainerSpec) (string, error) {
+	r.mu.Lock()
+	r.events = append(r.events, "start:"+spec.ReleaseID)
+	r.mu.Unlock()
+	return r.recordingRuntime.Start(ctx, spec)
+}
+
+func TestEdgeReplicaReplacesContainerSurvivingDaemonRestart(t *testing.T) {
+	dir := t.TempDir()
+	fixture := filepath.Join(dir, "fixture.db")
+	if err := os.WriteFile(fixture, []byte("gen-1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := fakeLitestreamBin(t, fixture)
+	rt := &survivingRuntime{}
+	sup := NewEdgeReplicaSupervisor(filepath.Join(dir, "state"), filepath.Join(dir, "replica"),
+		func(AuditEvent) {}, nil)
+	sup.SetBin(bin)
+	sup.intervalFor = func(int) time.Duration { return time.Hour }
+
+	ctr := ContainerSpec{
+		OrgID: "org", AppName: "app", ReleaseID: "rel-1-ro", AppDir: dir,
+		Port: 18100, SQLitePath: "/data/app.db", SQLiteReadOnly: true,
+	}
+	spec := ReplicaSpec{DBPath: "/data/app.db", ReplicaURL: "file://" + dir + "/replica-store", SyncMs: 1000}
+	st := sup.Start("org/app", "org", "app", spec, ctr, 18100, rt)
+	if st.State == "missing_binary" || st.State == "no_replica" {
+		t.Fatalf("unexpected state %s", st.State)
+	}
+	waitFor(t, "serving after restart-adoption", func() bool {
+		s := sup.Status("org/app")
+		return s != nil && s.State == "serving"
+	})
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if len(rt.events) != 2 || rt.events[0] != "stop:rel-1-ro" || rt.events[1] != "start:rel-1-ro" {
+		t.Fatalf("expected stop-then-start of surviving container, got %v", rt.events)
 	}
 }
