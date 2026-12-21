@@ -30,10 +30,11 @@ import (
 	"github.com/creova-gif/smallcloud/agent"
 	"github.com/creova-gif/smallcloud/daemon"
 	"github.com/creova-gif/smallcloud/pkg/config"
+	"github.com/creova-gif/smallcloud/pkg/core"
 	"github.com/creova-gif/smallcloud/templates"
 )
 
-var Version = "v0.2.0"
+var Version = core.Version
 
 type BundleManifest struct {
 	Config        *config.Config `json:"config"`
