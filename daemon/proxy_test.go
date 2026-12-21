@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -400,5 +401,34 @@ func TestHTTPAdminApplierNonEmptyTableSendsCaddyfile(t *testing.T) {
 	}
 	if !strings.Contains(string(loadBody), "example.com") {
 		t.Fatalf("caddyfile body lost: %q", loadBody)
+	}
+}
+
+func TestHTTPAdminApplierNonEmptyTablePinsAdminEndpoint(t *testing.T) {
+	var loadBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/load" {
+			loadBody, _ = io.ReadAll(r.Body)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	applier := HTTPAdminApplier{AdminURL: srv.URL}
+	if err := applier.ApplyConfig("", "example.com {\n\trespond \"ok\" 200\n}\n"); err != nil {
+		t.Fatalf("ApplyConfig: %v", err)
+	}
+	// The caddyfile adapter resets admin to its :2019 default on /load;
+	// the applier must pin the configured endpoint in a global options
+	// block or a non-default admin listener is stranded.
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("parse test server URL: %v", err)
+	}
+	want := "{\n\tadmin " + u.Host + "\n}\n"
+	if !strings.HasPrefix(string(loadBody), want) {
+		t.Fatalf("load body missing admin directive %q: %q", want, loadBody)
 	}
 }

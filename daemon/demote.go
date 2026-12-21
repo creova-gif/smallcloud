@@ -29,7 +29,16 @@ func (d *Daemon) applyReplicaDemotion(ctx context.Context, dm cpReplicaDemotion)
 	d.metaMu.RLock()
 	meta, exists := d.appMeta[key]
 	d.metaMu.RUnlock()
-	if !exists || meta.Demoted {
+	if !exists {
+		return
+	}
+	if meta.Demoted {
+		// Already fenced — the only meaningful repeat is a steer
+		// directive carrying the promoted writer's address (the fast
+		// demote usually lands before CP knows it; ADR-017).
+		if validSteerAddr(dm.SteerAddr) {
+			d.applyReplicaSteer(cpSteer{Org: dm.Org, App: dm.App, SteerAddr: dm.SteerAddr})
+		}
 		return
 	}
 
