@@ -134,6 +134,33 @@ func TestPushBoundRepoDeploys(t *testing.T) {
 	}
 }
 
+func TestPushRedeployPreservesReadReplicas(t *testing.T) {
+	d, _ := boundDaemon(t)
+	// A gitops redeploy rebuilds config from AppMeta — storage replica
+	// flags must survive or the app silently drops out of replica wants.
+	key := tenantKey("org-alpha", "micro-crm")
+	d.metaMu.Lock()
+	m := d.appMeta[key]
+	m.ReadReplicas = true
+	m.ReadReplicaMaxLagS = 45
+	d.appMeta[key] = m
+	d.metaMu.Unlock()
+
+	out := d.handlePush(pushEv("acme/micro-crm", "main", "0123456789abcdef"), "d-rr", "main")
+	if !out.Deploy {
+		t.Fatalf("expected deploy, got %+v", out)
+	}
+	if !waitAudit(t, d, "gitops_deploy", 3*time.Second) {
+		t.Fatal("expected gitops_deploy audit")
+	}
+	d.metaMu.RLock()
+	got := d.appMeta[key]
+	d.metaMu.RUnlock()
+	if !got.ReadReplicas || got.ReadReplicaMaxLagS != 45 {
+		t.Fatalf("read replica config lost on gitops redeploy: %+v", got)
+	}
+}
+
 func TestPushDuplicateDeliveryDeduped(t *testing.T) {
 	d, _ := boundDaemon(t)
 	d.handlePush(pushEv("acme/micro-crm", "main", "0123456789abcdef"), "dup-1", "main")

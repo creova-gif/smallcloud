@@ -430,6 +430,8 @@ func cfgFromAppMeta(orgID, appName, domain string, m AppMeta) *config.Config {
 	cfg.Storage.SQLitePath = m.SQLitePath
 	cfg.Storage.ReplicaURL = m.ReplicaURL
 	cfg.Storage.SyncMs = m.SyncMs
+	cfg.Storage.ReadReplicas = m.ReadReplicas
+	cfg.Storage.ReadReplicaMaxLagS = m.ReadReplicaMaxLagS
 	if cfg.Storage.SyncMs <= 0 {
 		cfg.Storage.SyncMs = 1000
 	}
