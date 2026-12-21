@@ -1037,6 +1037,9 @@ func (d *Daemon) writeMetrics(w http.ResponseWriter, metrics *HTTPMetrics, start
 	fmt.Fprintf(&buf, "# TYPE smallcloud_drills_total counter\n")
 	fmt.Fprintf(&buf, "smallcloud_drills_total %d\n", d.drillCount.Load())
 
+	fmt.Fprintf(&buf, "# TYPE smallcloud_drill_failures_total counter\n")
+	fmt.Fprintf(&buf, "smallcloud_drill_failures_total %d\n", d.drillFailCount.Load())
+
 	if m := d.appMinter(); m != nil {
 		mints, hits := m.Stats()
 		fmt.Fprintf(&buf, "# TYPE smallcloud_githubapp_token_mints_total counter\n")

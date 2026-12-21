@@ -505,6 +505,13 @@ components:
         source_ref:
           type: string
           description: Content-addressed source reference (sha256:...) of the deployed artifact.
+        last_drill:
+          $ref: "#/components/schemas/DrillReceipt"
+        drill_history:
+          type: array
+          description: Bounded receipt log, newest first (cap 20). Includes scheduled drills.
+          items:
+            $ref: "#/components/schemas/DrillReceipt"
 
     DeploymentResult:
       type: object

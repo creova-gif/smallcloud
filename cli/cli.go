@@ -775,6 +775,16 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 	go d.StartMetering(ctx)
 	go d.StartPreviewReaper(ctx, 0)
 
+	// Scheduled failover drills (MOAT-TRUST-04): opt-in via
+	// SMALLCLOUD_DRILL_INTERVAL. Drills briefly stop app containers —
+	// a malformed interval fails startup rather than silently disabling
+	// the schedule.
+	drillInterval, err := daemon.DrillScheduleFromEnv()
+	if err != nil {
+		return err
+	}
+	d.StartDrillScheduler(ctx, drillInterval)
+
 	token := strings.TrimSpace(os.Getenv("SMALLCLOUD_API_TOKEN"))
 	if token == "" {
 		host, _, splitErr := net.SplitHostPort(addr)

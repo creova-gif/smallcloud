@@ -62,6 +62,10 @@ type AppMeta struct {
 	// persisted so the measured RPO survives restarts and surfaces in
 	// status/console (MOAT-TRUST-04).
 	LastDrill *DrillReceipt `json:"last_drill,omitempty"`
+	// DrillHistory is the bounded receipt log (newest first, capped at
+	// drillHistoryLimit) — the published drill history behind TRUST-04's
+	// scheduled-drill milestone. LastDrill is always history[0]'s twin.
+	DrillHistory []DrillReceipt `json:"drill_history,omitempty"`
 	// Releases snapshots the container spec per release ID so restarting
 	// an older release (standby/rollback/recovery) uses the config it
 	// was deployed with, not whatever the newest deploy changed.
@@ -82,6 +86,7 @@ type AppStatus struct {
 	SourceRef     string             `json:"source_ref,omitempty"`
 	Shadow        bool               `json:"shadow,omitempty"`
 	LastDrill     *DrillReceipt      `json:"last_drill,omitempty"`
+	DrillHistory  []DrillReceipt     `json:"drill_history,omitempty"`
 }
 
 // AppUsage is the since-boot request/egress counter diagnostic surfaced
@@ -170,6 +175,7 @@ type Daemon struct {
 	gitopsSem      chan struct{}
 	exportCount    atomic.Uint64
 	drillCount     atomic.Uint64
+	drillFailCount atomic.Uint64
 	litestream     atomic.Pointer[LitestreamSupervisor]
 	tokensMu       sync.RWMutex
 	tokens         map[string]TokenRecord
@@ -450,6 +456,24 @@ func (d *Daemon) ShutdownLitestream() {
 // the measured proof behind the "<1s RPO" claim. No replica → ErrNoReplica,
 // not a fabricated receipt.
 func (d *Daemon) Drill(ctx context.Context, orgID, appName string) (*DrillReceipt, error) {
+	return d.runDrill(ctx, orgID, appName, "manual")
+}
+
+// runDrill wraps drill() with failure accounting + audit — every failed
+// drill (manual or scheduled) is counted and audited, not silently dropped.
+func (d *Daemon) runDrill(ctx context.Context, orgID, appName, trigger string) (*DrillReceipt, error) {
+	rec, err := d.drill(ctx, orgID, appName, trigger)
+	if err != nil {
+		d.drillFailCount.Add(1)
+		d.audit.Record(AuditEvent{
+			Type: "litestream_drill_failed", OrgID: orgID, AppName: appName,
+			Detail: "trigger=" + trigger + " error=" + err.Error(),
+		})
+	}
+	return rec, err
+}
+
+func (d *Daemon) drill(ctx context.Context, orgID, appName, trigger string) (*DrillReceipt, error) {
 	if err := validateTenantSlugs(orgID, appName); err != nil {
 		return nil, err
 	}
@@ -510,15 +534,17 @@ func (d *Daemon) Drill(ctx context.Context, orgID, appName string) (*DrillReceip
 
 	d.audit.Record(AuditEvent{
 		Type: "litestream_drill", OrgID: orgID, AppName: appName,
-		Detail: fmt.Sprintf("rpo_bound_ms=%d lag_ms=%d restored=%v",
-			receipt.RPOBoundMs, receipt.ReplicaLagMs, receipt.RestoredRunning),
+		Detail: fmt.Sprintf("trigger=%s rpo_bound_ms=%d lag_ms=%d restored=%v",
+			trigger, receipt.RPOBoundMs, receipt.ReplicaLagMs, receipt.RestoredRunning),
 	})
 	// Persist the receipt on the app meta so the measured RPO is
 	// visible in /v1/status and survives restarts — the audit event
-	// alone is a log line, not a queryable claim.
+	// alone is a log line, not a queryable claim. The bounded history
+	// is the published receipt log (TRUST-04 scheduled drills).
 	d.metaMu.Lock()
 	if m, ok := d.appMeta[tenantKey(orgID, appName)]; ok {
 		m.LastDrill = receipt
+		m.DrillHistory = appendDrillHistory(m.DrillHistory, *receipt)
 		d.appMeta[tenantKey(orgID, appName)] = m
 	}
 	d.metaMu.Unlock()
@@ -1954,6 +1980,7 @@ func (d *Daemon) Status(orgID, appName string) (AppStatus, error) {
 		r := *meta.LastDrill
 		lastDrill = &r
 	}
+	drillHistory := append([]DrillReceipt(nil), meta.DrillHistory...)
 	d.metaMu.RUnlock()
 
 	// Shadow replicas (edge P3a) have no route or budget — report
@@ -1987,6 +2014,7 @@ func (d *Daemon) Status(orgID, appName string) (AppStatus, error) {
 		Visibility:    visibility,
 		SourceRef:     sourceRef,
 		LastDrill:     lastDrill,
+		DrillHistory:  drillHistory,
 	}, nil
 }
 
@@ -2069,6 +2097,7 @@ func (d *Daemon) ListApps() []AppStatus {
 			Visibility:   meta.Visibility,
 			SourceRef:    meta.SourceRef,
 			LastDrill:    lastDrill,
+			DrillHistory: append([]DrillReceipt(nil), meta.DrillHistory...),
 		})
 	}
 

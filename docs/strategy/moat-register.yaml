@@ -152,14 +152,16 @@ moats:
       faster than features.
     capabilities:
       - AppStatus.edge_replica declared states (syncing|serving|stale|missing_binary|no_replica|error)
-      - AppMeta.LastDrill persisted drill receipts → AppStatus.last_drill → console storage tab
-      - daemon/server.go /metrics smallcloud_drills_total + smallcloud_app_last_drill_rpo_bound_ms
+      - AppMeta.LastDrill + DrillHistory (bounded, newest-first) → AppStatus.last_drill/drill_history → console storage tab
+      - daemon/drill_schedule.go SMALLCLOUD_DRILL_INTERVAL scheduled drills (opt-in, trigger-audited, failure-counted)
+      - daemon/server.go /metrics smallcloud_drills_total + smallcloud_drill_failures_total + smallcloud_app_last_drill_rpo_bound_ms
       - daemon/doctor.go environment diagnostics
       - docs/THREAT_MODEL.md + docs/adr/* decision records
       - docs/openapi.yaml contract surface
     code_locations:
       - daemon/edge_replica.go (status states)
-      - daemon/daemon.go (Drill receipt persistence, AppStatus.last_drill)
+      - daemon/daemon.go (Drill receipt + history persistence)
+      - daemon/drill_schedule.go (scheduled drills)
       - daemon/doctor.go
       - cp/console/index.html (Last failover drill card)
       - docs/THREAT_MODEL.md
@@ -170,15 +172,16 @@ moats:
       method: "edge_replica_test.go state-transition coverage; expe_test.go drill receipt persistence; THREAT_MODEL review per release"
       baseline: "competitors that hide replica lag"
       acceptance_threshold: "every degraded mode reachable in tests and surfaced in status API"
-      latest_result: "state machine covered by unit tests; drill receipts now persisted + surfaced in status API and console"
+      latest_result: "state machine covered by unit tests; drill receipts persisted + surfaced in status API and console; scheduled drills + bounded receipt history shipped"
     evidence:
       - "daemon/edge_replica_test.go"
       - "daemon/expe_test.go TestDrillEmitsReceipt (status + reload assertions)"
+      - "daemon/drill_schedule_test.go (history bound, scheduler targets, trigger audit, failure counter)"
       - "docs/THREAT_MODEL.md"
     commercial_value: "enables enterprise/security-conscious segments; supports premium tier"
     risks:
       - "Trust moats are slow; cannot be claimed in marketing before external validation"
-    next_milestone: "scheduled drill automation + published receipt history; external validation (reviews, audits)"
+    next_milestone: "external validation (reviews, audits); scheduled drills need a live deployment to prove the ops loop"
 
   - id: MOAT-SCALE-05
     name: Edge read replicas reducing origin load
