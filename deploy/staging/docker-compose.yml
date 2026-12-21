@@ -1,26 +1,32 @@
 # SmallCloud staging stack — hosted CP + one workload daemon + edge Caddy.
 #
-# Topology (two Caddies are required — the daemon's /load replaces the whole
-# Caddy config, so it cannot share an instance with the CP site):
+# Topology (two Caddies are required — the daemon's /load replaces the
+# whole Caddy config, so it cannot share an instance with the CP site):
 #
-#   internet ──80/443──> caddy-cp ──> smallcloud-cp:9100   (console + API + tunnel)
-#   internet ──8080────> caddy-apps <── admin /load ── smallcloud (daemon)
+#   browser ──8443──> caddy-cp ──> smallcloud-cp:9100
+#   (console/API,    (self-signed cert from ./gen-certs.sh)
+#    self-signed)
+#   browser ──443───> caddy-apps (host network) <── /load ── smallcloud (daemon, host network)
 #                          ▲
-#            app routes rendered by the daemon (HTTP-only site addresses)
+#            app routes rendered by the daemon; upstreams are 127.0.0.1:port
+#            published by app containers on the host — hence host networking.
 #
-# Prereqs: see README.md. Set CP_DOMAIN (and optionally APPS_DOMAIN) in
-# deploy/staging/.env — compose refuses to start without CP_DOMAIN.
+# No public DNS needed: everything uses *.localhost names (resolve to
+# loopback per RFC 6761) + a self-signed CP cert the daemon trusts via
+# SSL_CERT_FILE. App domains get Caddy internal-CA certs (browser warns).
+#
+# Prereqs: see README.md. Set CP_DOMAIN in deploy/staging/.env.
 
 services:
   caddy-cp:
     image: caddy:2-alpine
     ports:
-      - "${CP_HTTP_PORT:-80}:80"
-      - "${CP_HTTPS_PORT:-443}:443"
+      - "${CP_HTTPS_PORT:-8443}:443"
     environment:
       CP_DOMAIN: ${CP_DOMAIN:?set CP_DOMAIN in deploy/staging/.env}
     volumes:
       - ./Caddyfile.cp:/etc/caddy/Caddyfile:ro
+      - ./certs:/etc/caddy-certs:ro
       - caddy_cp_data:/data
       - caddy_cp_config:/config
     restart: unless-stopped
@@ -33,7 +39,7 @@ services:
       SMALLCLOUD_CP_ADDR: 0.0.0.0:9100
       SMALLCLOUD_CP_STATE: /data/state.json
       SMALLCLOUD_CP_STORE: json
-      SMALLCLOUD_CP_PUBLIC_URL: https://${CP_DOMAIN}
+      SMALLCLOUD_CP_PUBLIC_URL: https://${CP_DOMAIN}:${CP_HTTPS_PORT:-8443}
       SMALLCLOUD_EXPORT_DIR: /data/exports
       # Uncomment to exercise the hosted-compute gate (THREAT_MODEL §4.2)
       # and enable replica auto-assignment for managed-bucket apps.
@@ -48,35 +54,43 @@ services:
     restart: unless-stopped
 
   caddy-apps:
+    # Host networking is required: the daemon renders upstreams as
+    # 127.0.0.1:<port> where app containers publish on the host. With
+    # host net, Caddy's 127.0.0.1 IS the host's — and its default admin
+    # API on 127.0.0.1:2019 is reachable by the (also host-net) daemon.
+    # Needs ports 80/443 free on the host. Docker Desktop: enable
+    # "host networking" (Settings → Resources → Network) on v4.34+.
     image: caddy:2-alpine
+    network_mode: host
     depends_on:
       smallcloud:
         condition: service_healthy
-    ports:
-      # HTTP-only edge for app domains on staging — app deploys must use
-      # `http://<app>.<APPS_DOMAIN>` site addresses (see README). Port 443 is
-      # owned by caddy-cp, so apps cannot get publicly-trusted certs here.
-      - "${APPS_HTTP_PORT:-8080}:80"
     volumes:
       - caddy_apps_data:/data
       - caddy_apps_config:/config
     restart: unless-stopped
 
   smallcloud:
+    # Host networking: reaches the host-loopback Caddy admin API and
+    # the CP edge via the *.localhost name (resolves to 127.0.0.1).
     image: golang:1.26-alpine
+    network_mode: host
     working_dir: /app
-    command: ["go", "run", "./cli/cmd/smallcloud", "serve", "--addr", "0.0.0.0:7420"]
+    command: ["go", "run", "./cli/cmd/smallcloud", "serve", "--addr", "127.0.0.1:7420"]
     environment:
       SMALLCLOUD_STATE_DIR: /var/lib/smallcloud
       SMALLCLOUD_API_TOKEN: ${DAEMON_API_TOKEN:?set DAEMON_API_TOKEN in deploy/staging/.env}
-      SMALLCLOUD_CADDY_ADMIN_URL: http://caddy-apps:2019
+      SMALLCLOUD_CADDY_ADMIN_URL: http://127.0.0.1:2019
       SMALLCLOUD_RUNTIME: docker
+      # Trust the self-signed CP cert; SSL_CERT_DIR keeps public CAs
+      # for GitHub/source fetches.
+      SSL_CERT_FILE: /etc/smallcloud-certs/cp.crt
+      SSL_CERT_DIR: /etc/ssl/certs
       # Uncomment for managed-bucket replica assignments (needs S3 creds on CP too)
       # SMALLCLOUD_HOSTED_COMPUTE: "true"
-    ports:
-      - "127.0.0.1:7420:7420"
     volumes:
       - ../..:/app
+      - ./certs:/etc/smallcloud-certs:ro
       - smallcloud_state:/var/lib/smallcloud
       - /var/run/docker.sock:/var/run/docker.sock
     healthcheck:
