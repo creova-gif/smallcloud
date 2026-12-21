@@ -227,7 +227,11 @@ func (e *edgeReplica) loop(ctx context.Context, bin string) {
 func (e *edgeReplica) syncOnce(ctx context.Context, bin string) {
 	tmp := e.dbPath + ".incoming"
 	_ = os.Remove(tmp)
-	cmd := exec.CommandContext(ctx, bin, "restore", "-config", e.ymlPath, "-o", tmp)
+	// litestream restore requires a positional DB_PATH (or REPLICA_URL) —
+	// -config alone is a usage error ("database path or replica URL
+	// required"). Passing the configured path makes litestream resolve
+	// the replica + credentials from the generated yml.
+	cmd := exec.CommandContext(ctx, bin, "restore", "-config", e.ymlPath, "-o", tmp, e.spec.DBPath)
 	out, err := cmd.CombinedOutput()
 
 	e.mu.Lock()

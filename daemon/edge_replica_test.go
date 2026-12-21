@@ -19,11 +19,12 @@ func rtStartCount(rt *recordingRuntime) int {
 
 // fakeLitestreamBin writes a shell script that "restores" by copying a
 // fixture file to the -o path — the test mutates the fixture to simulate
-// new replica generations.
+// new replica generations. Like real litestream it fails when no
+// positional DB_PATH/REPLICA_URL argument is given.
 func fakeLitestreamBin(t *testing.T, fixture string) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "litestream")
-	script := fmt.Sprintf("#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in -o) out=\"$2\"; shift 2;; *) shift;; esac\ndone\n[ -n \"$out\" ] && cp %q \"$out\"\nexit 0\n", fixture)
+	script := fmt.Sprintf("#!/bin/sh\nout=\"\"\npos=\"\"\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in -o) out=\"$2\"; shift 2;; -config) shift 2;; *) pos=\"$1\"; shift;; esac\ndone\nif [ -z \"$pos\" ]; then echo \"Error: database path or replica URL required\" >&2; exit 1; fi\n[ -n \"$out\" ] && cp %q \"$out\"\nexit 0\n", fixture)
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
