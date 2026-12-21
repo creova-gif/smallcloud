@@ -1,8 +1,12 @@
 package daemon
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -331,5 +335,70 @@ func TestCaddyRouterReadReplicaProvider(t *testing.T) {
 	}
 	if strings.Contains(applier.lastCfg, "@reads") {
 		t.Fatal("reads route persisted after provider went ineligible")
+	}
+}
+
+func TestHTTPAdminApplierEmptyTablePreservesAdminConfig(t *testing.T) {
+	var loadBody []byte
+	var loadContentType string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/config/":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"admin":{"listen":"127.0.0.1:2020"},"apps":{"http":{"servers":{"srv0":{}}}}}`))
+		case "/load":
+			loadContentType = r.Header.Get("Content-Type")
+			loadBody, _ = io.ReadAll(r.Body)
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	applier := HTTPAdminApplier{AdminURL: srv.URL}
+	if err := applier.ApplyConfig("", ""); err != nil {
+		t.Fatalf("ApplyConfig empty table: %v", err)
+	}
+	if loadContentType != "application/json" {
+		t.Fatalf("empty table content type = %q, want application/json", loadContentType)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(loadBody, &cfg); err != nil {
+		t.Fatalf("load body not JSON: %v", err)
+	}
+	admin, _ := cfg["admin"].(map[string]any)
+	if admin["listen"] != "127.0.0.1:2020" {
+		t.Fatalf("admin config not preserved: %v", cfg["admin"])
+	}
+	apps, _ := cfg["apps"].(map[string]any)
+	if len(apps) != 0 {
+		t.Fatalf("expected empty apps map, got %v", apps)
+	}
+}
+
+func TestHTTPAdminApplierNonEmptyTableSendsCaddyfile(t *testing.T) {
+	var loadContentType string
+	var loadBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/load" {
+			loadContentType = r.Header.Get("Content-Type")
+			loadBody, _ = io.ReadAll(r.Body)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	applier := HTTPAdminApplier{AdminURL: srv.URL}
+	if err := applier.ApplyConfig("", "example.com {\n\trespond \"ok\" 200\n}\n"); err != nil {
+		t.Fatalf("ApplyConfig: %v", err)
+	}
+	if loadContentType != "text/caddyfile" {
+		t.Fatalf("content type = %q, want text/caddyfile", loadContentType)
+	}
+	if !strings.Contains(string(loadBody), "example.com") {
+		t.Fatalf("caddyfile body lost: %q", loadBody)
 	}
 }
