@@ -255,6 +255,11 @@ func (s *Server) Handler() http.Handler {
 	// CP-4: console + its orgs feed.
 	mux.HandleFunc("GET /console", s.handleConsole)
 	mux.HandleFunc("GET /console/", s.handleConsole)
+	// Marketing site (p-G-0): served by the CP itself at / — the nav
+	// CTA and console login point at each other on the same origin.
+	mux.HandleFunc("GET /{$}", s.handleSite)
+	mux.HandleFunc("GET /{page}", s.handleSite)
+	mux.HandleFunc("GET /assets/", s.handleSite)
 	mux.HandleFunc("GET /v1/orgs", s.handleListOrgs)
 	mux.HandleFunc("POST /v1/billing/checkout", s.handleBillingCheckout)
 	if s.store.IsReadOnly() {
