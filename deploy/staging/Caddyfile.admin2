@@ -1,0 +1,10 @@
+{
+	# Isolated admin endpoint for daemon-2 — a /load here can never touch
+	# caddy-apps' route table. The sink server gives Caddy a valid config
+	# to load; nothing routes to :9999.
+	admin 127.0.0.1:2020
+}
+
+:9999 {
+	respond "smallcloud staging daemon-2 route sink" 200
+}

@@ -1,8 +1,28 @@
 # Staging daemon image: Go toolchain (for `go run`) + docker CLI so the
-# daemon can drive the host daemon via the mounted socket. Staging only —
-# production ships a compiled binary.
+# daemon can drive the host daemon via the mounted socket + litestream
+# for managed-bucket replication. Staging only — production ships a
+# compiled binary.
 FROM golang:1.26-alpine
 
 RUN apk add --no-cache docker-cli
+
+# Litestream runs as a host-side process (exec.LookPath) — the replica
+# supervisor shells out to it, so the binary must exist in this image.
+# Pinned release + sha256-verified against the published checksums.txt.
+ARG LITESTREAM_VERSION=0.5.21
+ARG TARGETARCH
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) arch=x86_64 ;; \
+      arm64) arch=arm64 ;; \
+      *) echo "unsupported arch: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    base="https://github.com/benbjohnson/litestream/releases/download/v${LITESTREAM_VERSION}"; \
+    wget -q "$base/litestream-${LITESTREAM_VERSION}-linux-${arch}.tar.gz" -O /tmp/litestream.tgz; \
+    wget -q "$base/checksums.txt" -O /tmp/checksums.txt; \
+    expected=$(grep " litestream-${LITESTREAM_VERSION}-linux-${arch}.tar.gz$" /tmp/checksums.txt | awk '{print $1}'); \
+    [ "$(sha256sum /tmp/litestream.tgz | awk '{print $1}')" = "$expected" ] || { echo "litestream checksum mismatch" >&2; exit 1; }; \
+    tar -xzf /tmp/litestream.tgz -C /usr/local/bin litestream; \
+    rm /tmp/litestream.tgz /tmp/checksums.txt
 
 WORKDIR /app

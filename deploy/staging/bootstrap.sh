@@ -18,6 +18,9 @@ cd "$(dirname "$0")"
 : "${DAEMON_API_TOKEN:?set DAEMON_API_TOKEN (see .env.example)}"
 EMAIL="${STAGING_EMAIL:-staging@smallcloud.local}"
 ORG_NAME="${STAGING_ORG:-staging}"
+# compute=hosted orgs allow multiple worker daemons (required for the
+# P3a edge-replica soak); compute=linked orgs are single-daemon BYO.
+ORG_COMPUTE="${STAGING_COMPUTE:-linked}"
 DAEMON_LABEL="${STAGING_DAEMON_LABEL:-staging-daemon-1}"
 # Loopback HTTP is the data path: cloud-link rejects http for
 # non-literal-loopback hostnames, and plaintext never leaves the host.
@@ -64,7 +67,7 @@ AUTH="Authorization: Bearer $TOKEN"
 
 echo "==> creating org '$ORG_NAME' (compute=linked)"
 ORG_JSON=$(api -X POST "$CP/v1/orgs" -H "$AUTH" -H 'Content-Type: application/json' \
-  -d "{\"name\":\"$ORG_NAME\",\"compute\":\"linked\"}")
+  -d "{\"name\":\"$ORG_NAME\",\"compute\":\"$ORG_COMPUTE\"}")
 ORG_ID=$(field "$ORG_JSON" id)
 
 echo "==> creating daemon link for org $ORG_ID"
