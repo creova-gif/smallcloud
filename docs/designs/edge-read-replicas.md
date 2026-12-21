@@ -1,7 +1,8 @@
 # Edge read replicas — serving app reads off Litestream replicas
 
-Status: P1 + P2 implemented (traffic split + lag guard shipped);
-P3 (multi-edge placement/failover) outstanding
+Status: P1 + P2 + P3a + P3b implemented — manual fenced failover
+promotion and primary demotion shipped (ADR-016); traffic steering
+(DNS/LB cutover), failback, and automatic failover outstanding
 Gate: this doc precedes implementation (per-phase design-doc gate)
 Plan ref: next-wave EXP-E "edge reads" (deferred from EXP-E lifecycle
 scope to EXP-B, now unblocked — hosted CP + managed buckets shipped);
@@ -126,30 +127,37 @@ the assignment heartbeat; CP placement + console show per-region
 replica health. Caddy split on the edge is unchanged: the replica is
 just another eligible upstream on that node.
 
-### P3b — failover promotion (gated separately)
+### P3b — failover promotion (implemented, ADR-016)
 
-Promotion is the split-brain surface; it ships only after P3a has
-production soak. Design constraints, decided now so P3a doesn't
-paint us into a corner:
+Promotion is the split-brain surface; it shipped only after the P3a
+staging soak produced real replica evidence. The shipped mechanism
+implements every constraint below:
 
-- **CP is the arbiter.** Promotion requires a CP-issued fence token:
-  edge requests `POST /v1/apps/{org}/{app}/promote`, CP grants only
-  when the primary daemon's heartbeat is stale beyond threshold.
-  No daemon-to-daemon authority.
-- **Primary demotion is mandatory, not optional.** A returning
-  primary must re-`litestream restore` (never resume writes) —
-  enforced by CP marking its placement `demoted` and the daemon
-  honoring it on next poll. This bounds split-brain to the
-  heartbeat-detection window, which the Drill machinery measures
-  (`rpo_bound_ms` already exists; add `split_brain_window_ms`).
-- **Promotion = config flip, not new machinery.** The promoted edge
-  stops the RO container, restarts the app container with the
-  restored DB mounted RW plus its own `litestream replicate` pointed
-  at the same replica_url. Writes resume; the replica_url becomes
-  the new source of truth for *all* nodes.
-- **Drill-first.** A `promote` drill mode runs the full sequence
-  (fence → promote → demote-on-return → re-restore) and emits a
-  receipt before any automatic path exists. Manual promote only.
+- **CP is the arbiter.** `POST /v1/apps/{org}/{app}/promote`
+  (account-authed, optional `{"drill":true}`) mints a `fence_<rand>`
+  token on the assignment row — granted only when the primary
+  daemon's heartbeat is stale (>90s) unless drilling. No
+  daemon-to-daemon authority. `GET .../failover` serves persisted
+  `FailoverReceipt`s.
+- **Primary demotion is mandatory, not optional.** CP delivers
+  `demotions:[{org,app,fence_token}]` on every daemon's assignments
+  poll (all linked daemons poll, not just `edge_reads` ones) plus a
+  best-effort tunnel fast-path `POST /v1/internal/demote`. The
+  demoted daemon stops route+containers+litestream, best-effort
+  restores its DB copy, sets sticky `meta.Demoted`, and acks via the
+  wants channel's `demoted` list. CP writes the receipt —
+  `split_brain_window_ms = demoted_at − fenced_at` — on ack.
+- **Promotion = config flip, not new machinery.** The edge daemon
+  halts the RO replica (keeping the restored DB), starts the same
+  build RW on the same port, points `litestream replicate` at the
+  same replica_url, takes the route when a domain exists, flips meta
+  (`Promoted`, `PromoteFence`, `PromotedDBPath`), and echoes the
+  fence token on its next want — CP confirms `fenced→promoted` only
+  on a matching want from the assigned daemon.
+- **Drill-first.** `{"drill":true}` bypasses the heartbeat gate so the
+  full fence→promote→demote→receipt sequence runs against a live
+  primary; receipts are the measured `split_brain_window_ms`
+  evidence. Manual promote only — no automatic path exists.
 
 ### P3 non-goals (explicit)
 
@@ -169,7 +177,7 @@ paint us into a corner:
 | Restore fails / replica stale | edge keeps last good generation, marks `stale`; phase-2 lag guard drops it from routing |
 | Replica generation older than primary | expected — that's the point; lag metric makes it visible |
 | App writes through RO mount | app's problem — contract is `SC_READ_REPLICA=1` ⇒ read-only; templates honor it, arbitrary apps must opt in knowingly |
-| Primary down | phase 3 promotes; until then edge serves stale reads, writes fail as today |
+| Primary down | P3b promotes the shadow to writer (manual promote or drill); traffic reaches it via its route/port — DNS/LB cutover is the deferred steering milestone |
 
 ## Test seams
 

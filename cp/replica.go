@@ -3,6 +3,7 @@ package cp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -10,12 +11,19 @@ import (
 	"time"
 )
 
-// Edge read replicas P3a (docs/adr/014-edge-replica-shadow-deploy.md):
-// CP-driven placement of read replicas on other daemons. The primary
-// daemon reports replica wants; CP auto-assigns an edge_reads-capable
-// daemon and serves the assignment over the daemon-authed poll. The
-// deploy spec is relayed transiently from the primary — never
-// persisted (it carries sealed app env).
+// Edge read replicas P3a/P3b (docs/adr/014, docs/adr/016): CP-driven
+// placement of read replicas on other daemons plus fenced failover
+// promotion. The primary daemon reports replica wants; CP
+// auto-assigns an edge_reads-capable daemon and serves the assignment
+// over the daemon-authed poll. The deploy spec is relayed transiently
+// from the primary — never persisted (it carries sealed app env).
+//
+// P3b adds the fence: POST /v1/apps/{org}/{app}/promote issues a
+// fence token (gated on primary-heartbeat staleness unless drill),
+// the replica daemon promotes on its assignments poll, the previous
+// primary demotes via the poll-carried demotions list (or a tunnel
+// fast-path), and the cycle closes on a want-carried fence confirm +
+// demotion ack → FailoverReceipt with split_brain_window_ms.
 
 // ReplicaWant is one app's replication desire, reported by its primary
 // daemon. OrgID is the org *name* (slug) — the same value the daemon
@@ -29,7 +37,10 @@ type ReplicaWant struct {
 	ReplicaURL  string `json:"replica_url"`
 	ReadReplica bool   `json:"read_replicas"`
 	Managed     bool   `json:"managed_bucket"`
-	UpdatedAt   int64  `json:"-"`
+	// FenceToken is echoed by a promoted node so CP can confirm the
+	// promotion survived a daemon restart (ADR-016).
+	FenceToken string `json:"fence_token,omitempty"`
+	UpdatedAt  int64  `json:"-"`
 }
 
 // ReplicaAssignment is one CP-issued placement row, keyed org/app —
@@ -43,9 +54,44 @@ type ReplicaAssignment struct {
 	SHA           string  `json:"sha"`
 	ReplicaURL    string  `json:"replica_url"`
 	ManagedBucket bool    `json:"managed_bucket"`
-	State         string  `json:"state"` // pending|deploying|serving|stale|error
+	State         string  `json:"state"` // pending|deploying|serving|stale|error|fenced|promoted
 	LagSeconds    float64 `json:"lag_seconds"`
 	LastSeenAt    int64   `json:"last_seen"`
+
+	// P3b fence fields (ADR-016). FenceToken is minted by promote;
+	// PrevPrimaryDaemon is the node ordered to demote; DemotedAt==0
+	// on a fenced/promoted row means the row is "closing" — it exists
+	// only to deliver the demotion.
+	FenceToken        string `json:"fence_token,omitempty"`
+	FencedAt          int64  `json:"fenced_at,omitempty"`
+	PromotedAt        int64  `json:"promoted_at,omitempty"`
+	DemotedAt         int64  `json:"demoted_at,omitempty"`
+	Drill             bool   `json:"drill,omitempty"`
+	PrevPrimaryDaemon string `json:"prev_primary_daemon,omitempty"`
+}
+
+// ReplicaDemotion is the CP→daemon directive telling a fenced
+// previous-primary to stop writes, re-restore, and never resume.
+type ReplicaDemotion struct {
+	Org        string `json:"org"`
+	App        string `json:"app"`
+	FenceToken string `json:"fence_token"`
+}
+
+// FailoverReceipt is the measured evidence a completed fence cycle
+// emits — split_brain_window_ms is fence→demotion-ack, the window in
+// which the old primary could still have accepted writes.
+type FailoverReceipt struct {
+	OrgID              string `json:"org_id"`
+	App                string `json:"app"`
+	FenceToken         string `json:"fence_token"`
+	PrimaryDaemon      string `json:"primary_daemon"`
+	PromotedDaemon     string `json:"promoted_daemon"`
+	Drill              bool   `json:"drill"`
+	FencedAt           int64  `json:"fenced_at"`
+	PromotedAt         int64  `json:"promoted_at"`
+	DemotedAt          int64  `json:"demoted_at"`
+	SplitBrainWindowMs int64  `json:"split_brain_window_ms"`
 }
 
 // replicaStatusReport is a shadow daemon's health report riding the
@@ -89,11 +135,29 @@ func (s *Store) edgeReadsFresh(daemonID string) bool {
 	return ok && time.Now().Unix()-at < int64(replicaEdgeReadsTTL/time.Second)
 }
 
+// replicaDemotionAck is a primary daemon's report that it applied a
+// demotion directive (its meta.Demoted is set). Posted on the wants
+// channel; idempotent — the daemon re-reports until the row closes.
+type replicaDemotionAck struct {
+	Org string `json:"org"`
+	App string `json:"app"`
+}
+
+// replicaClosing reports whether the assignment is mid-failover: a
+// fence was issued and the previous primary has not yet acked its
+// demotion. Closing rows ignore want drift — they exist only to
+// deliver the demotion and collect the receipt.
+func replicaClosing(a ReplicaAssignment) bool {
+	return a.FenceToken != "" && a.DemotedAt == 0 &&
+		(a.State == "fenced" || a.State == "promoted")
+}
+
 // UpsertReplicaWants replaces the reporting daemon's want set (the
-// report is a full snapshot, like bindings_snapshot) and reconciles
-// assignments: wants that vanished drop their assignment so the edge
-// daemon tears the shadow down on its next poll.
-func (s *Store) UpsertReplicaWants(daemonID string, wants []ReplicaWant) {
+// report is a full snapshot, like bindings_snapshot), applies its
+// demotion acks, and reconciles assignments. Wants that vanished drop
+// their assignment so the edge daemon tears the shadow down on its
+// next poll — except closing rows, which persist until demotion ack.
+func (s *Store) UpsertReplicaWants(daemonID string, wants []ReplicaWant, demoted []replicaDemotionAck) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.replicaWants == nil {
@@ -119,23 +183,167 @@ func (s *Store) UpsertReplicaWants(daemonID string, wants []ReplicaWant) {
 		w.UpdatedAt = now
 		s.replicaWants[w.OrgID+"/"+w.App] = w
 	}
-	// Reconcile: an assignment lives only while its want does.
-	for k, a := range s.replicaAssignments {
-		w, ok := s.replicaWants[k]
-		if !ok || w.DaemonID != a.PrimaryDaemon {
-			delete(s.replicaAssignments, k)
-			continue
-		}
-		if w.Repo != a.Repo || w.SHA != a.SHA || w.ReplicaURL != a.ReplicaURL {
-			a.Repo, a.SHA, a.ReplicaURL = w.Repo, w.SHA, w.ReplicaURL
-			a.ManagedBucket = w.Managed
-			a.State = "pending"
-			s.replicaAssignments[k] = a
-		}
+	s.reconcileReplicaAssignmentsLocked(now)
+	// Demotion acks run after reconcile so a closing row is still
+	// present to receive them; acking may delete the row, after which
+	// auto-assign can place the promoted node's fresh want.
+	for _, dm := range demoted {
+		s.ackReplicaDemotionLocked(daemonID, dm.Org, dm.App, now)
 	}
 	s.autoAssignReplicasLocked()
 	s.persistLocked()
 }
+
+// reconcileReplicaAssignmentsLocked refreshes every assignment from
+// the freshest want for its org/app. Three regimes:
+//
+//   - closing (fence issued, demotion unacked): only a want from the
+//     replica daemon carrying the fence token confirms promotion;
+//     everything else is ignored until the ack deletes the row.
+//   - normal: want vanished → drop; want moved to another daemon →
+//     transfer primary (redeploy/failback without a fence); spec drift
+//     → reset to pending.
+func (s *Store) reconcileReplicaAssignmentsLocked(now int64) {
+	for k, a := range s.replicaAssignments {
+		if replicaClosing(a) {
+			// Promotion confirm: the replica daemon reports the app
+			// want with the fence token it was issued.
+			for _, w := range s.replicaWants {
+				if w.OrgID+"/"+w.App != k {
+					continue
+				}
+				if w.DaemonID == a.ReplicaDaemon && w.FenceToken != "" &&
+					w.FenceToken == a.FenceToken && a.State == "fenced" {
+					a.State = "promoted"
+					a.PromotedAt = now
+					s.replicaAssignments[k] = a
+				}
+				break
+			}
+			continue
+		}
+		// Freshest want for this org/app across all daemons.
+		var best *ReplicaWant
+		for _, w := range s.replicaWants {
+			if w.OrgID+"/"+w.App != k {
+				continue
+			}
+			if best == nil || w.UpdatedAt > best.UpdatedAt {
+				wc := w
+				best = &wc
+			}
+		}
+		if best == nil {
+			delete(s.replicaAssignments, k)
+			continue
+		}
+		if best.DaemonID != a.PrimaryDaemon {
+			// Primary moved without a fence (redeploy on another node,
+			// daemon re-register): transfer rather than teardown — the
+			// edge keeps its shadow and the new primary's wants drive
+			// the next assignment cycle.
+			a.PrimaryDaemon = best.DaemonID
+			a.State = "pending"
+			a.FenceToken, a.FencedAt, a.PromotedAt, a.DemotedAt = "", 0, 0, 0
+			a.Drill, a.PrevPrimaryDaemon = false, ""
+		}
+		if best.Repo != a.Repo || best.SHA != a.SHA || best.ReplicaURL != a.ReplicaURL {
+			a.Repo, a.SHA, a.ReplicaURL = best.Repo, best.SHA, best.ReplicaURL
+			a.ManagedBucket = best.Managed
+			a.State = "pending"
+		}
+		s.replicaAssignments[k] = a
+	}
+}
+
+// PromoteReplica fences the app's replica assignment for failover
+// (ADR-016). Gates: a live assignment must exist; the primary daemon
+// must be heartbeat-stale unless this is a drill. Already-fenced rows
+// return idempotently — a retried promote never mints a second token.
+func (s *Store) PromoteReplica(orgName, app string, drill bool) (ReplicaAssignment, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.replicaAssignments[orgName+"/"+app]
+	if !ok {
+		return ReplicaAssignment{}, ErrNoReplicaAssignment
+	}
+	if replicaClosing(a) || a.State == "promoted" {
+		return a, nil
+	}
+	if !drill && s.daemonOnlineLocked(a.PrimaryDaemon) {
+		return ReplicaAssignment{}, ErrPrimaryHealthy
+	}
+	now := time.Now().Unix()
+	a.State = "fenced"
+	a.FenceToken = newID("fence")
+	a.FencedAt = now
+	a.Drill = drill
+	a.PrevPrimaryDaemon = a.PrimaryDaemon
+	s.replicaAssignments[orgName+"/"+app] = a
+	s.persistLocked()
+	return a, nil
+}
+
+// DemotionsFor returns the demotion directives owed to daemonID —
+// rows it must fence off as previous primary. Served on every
+// assignments poll so a returning primary hears it without the
+// edge_reads capability.
+func (s *Store) DemotionsFor(daemonID string) []ReplicaDemotion {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []ReplicaDemotion
+	for _, a := range s.replicaAssignments {
+		if a.PrevPrimaryDaemon == daemonID && a.DemotedAt == 0 && replicaClosing(a) {
+			out = append(out, ReplicaDemotion{Org: a.OrgID, App: a.App, FenceToken: a.FenceToken})
+		}
+	}
+	return out
+}
+
+// ackReplicaDemotionLocked stamps the demotion and, when the row was
+// closing, emits the failover receipt and deletes the assignment so
+// the promoted node's want can drive a fresh replica placement.
+func (s *Store) ackReplicaDemotionLocked(daemonID, org, app string, now int64) {
+	a, ok := s.replicaAssignments[org+"/"+app]
+	if !ok || a.PrevPrimaryDaemon != daemonID || a.DemotedAt != 0 || !replicaClosing(a) {
+		return
+	}
+	a.DemotedAt = now
+	if s.failoverReceipts == nil {
+		s.failoverReceipts = make([]FailoverReceipt, 0, 8)
+	}
+	s.failoverReceipts = append(s.failoverReceipts, FailoverReceipt{
+		OrgID: a.OrgID, App: a.App, FenceToken: a.FenceToken,
+		PrimaryDaemon: a.PrimaryDaemon, PromotedDaemon: a.ReplicaDaemon,
+		Drill: a.Drill, FencedAt: a.FencedAt, PromotedAt: a.PromotedAt,
+		DemotedAt: now, SplitBrainWindowMs: (now - a.FencedAt) * 1000,
+	})
+	// Bound the receipt log — newest last, cap at 50.
+	if len(s.failoverReceipts) > 50 {
+		s.failoverReceipts = s.failoverReceipts[len(s.failoverReceipts)-50:]
+	}
+	delete(s.replicaAssignments, org+"/"+app)
+}
+
+// FailoverReceiptsFor returns persisted failover receipts for one
+// app, newest first.
+func (s *Store) FailoverReceiptsFor(orgName, app string) []FailoverReceipt {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []FailoverReceipt
+	for i := len(s.failoverReceipts) - 1; i >= 0; i-- {
+		r := s.failoverReceipts[i]
+		if r.OrgID == orgName && r.App == app {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+var (
+	ErrNoReplicaAssignment = errors.New("no replica assignment for app")
+	ErrPrimaryHealthy      = errors.New("primary daemon heartbeat is fresh")
+)
 
 // autoAssignReplicasLocked creates assignments for eligible wants.
 // v1 gates: managed-bucket replica URL only (CP holds those creds),
@@ -234,6 +442,14 @@ func (s *Store) UpdateReplicaStatuses(daemonID string, reports []replicaStatusRe
 		if !ok || a.ReplicaDaemon != daemonID {
 			continue
 		}
+		// Fence lifecycle owns state while a demotion is unacked
+		// (ADR-016): the shadow keeps reporting "serving" until its
+		// next poll flips it to promoted, and overwriting
+		// fenced/promoted with a health state would strand the
+		// demotion undelivered.
+		if a.FenceToken != "" && a.DemotedAt == 0 {
+			continue
+		}
 		if rep.State != "" {
 			a.State = rep.State
 		}
@@ -295,8 +511,9 @@ func (s *Store) setHostedEnabled(on bool) {
 
 // --- handlers ----------------------------------------------------------
 
-// handleDaemonReplicaWants accepts the primary daemon's want snapshot
-// plus shadow-health reports, then reconciles assignments.
+// handleDaemonReplicaWants accepts the primary daemon's want snapshot,
+// shadow-health reports, and demotion acks, then reconciles
+// assignments.
 func (s *Server) handleDaemonReplicaWants(w http.ResponseWriter, r *http.Request) {
 	d, err := s.daemonAuth(r)
 	if err != nil {
@@ -306,6 +523,7 @@ func (s *Server) handleDaemonReplicaWants(w http.ResponseWriter, r *http.Request
 	var body struct {
 		Wants    []ReplicaWant         `json:"wants"`
 		Replicas []replicaStatusReport `json:"replicas"`
+		Demoted  []replicaDemotionAck  `json:"demoted"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxTaskBody)).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -315,7 +533,7 @@ func (s *Server) handleDaemonReplicaWants(w http.ResponseWriter, r *http.Request
 		body.Wants[i].OrgID = strings.TrimSpace(body.Wants[i].OrgID)
 		body.Wants[i].App = strings.TrimSpace(body.Wants[i].App)
 	}
-	s.store.UpsertReplicaWants(d.ID, body.Wants)
+	s.store.UpsertReplicaWants(d.ID, body.Wants, body.Demoted)
 	s.store.UpdateReplicaStatuses(d.ID, body.Replicas)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -351,7 +569,112 @@ func (s *Server) handleDaemonReplicaAssignments(w http.ResponseWriter, r *http.R
 		}
 		out = append(out, row)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"assignments": out})
+	// Demotion directives ride every poll — a fenced previous primary
+	// hears its orders even without the edge_reads capability (ADR-016).
+	writeJSON(w, http.StatusOK, map[string]any{
+		"assignments": out,
+		"demotions":   s.store.DemotionsFor(d.ID),
+	})
+}
+
+// handleAppPromote is the P3b fence endpoint (ADR-016): account-authed,
+// org-scoped like every app route. It issues the fence token the edge
+// daemon must present (via its want) to confirm promotion, and orders
+// the previous primary to demote — immediately over the tunnel when
+// reachable, durably via the assignments poll regardless.
+func (s *Server) handleAppPromote(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	org := s.appOrg(w, acct, r.PathValue("org"))
+	if org == nil {
+		return
+	}
+	var body struct {
+		Drill bool `json:"drill"`
+	}
+	// Empty body is a normal promote; decode errors on malformed JSON.
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	a, err := s.store.PromoteReplica(org.Name, r.PathValue("app"), body.Drill)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrNoReplicaAssignment):
+			writeErr(w, http.StatusNotFound, "no replica assignment for app")
+		case errors.Is(err, ErrPrimaryHealthy):
+			writeErr(w, http.StatusConflict, "primary daemon is still healthy — pass drill:true to rehearse anyway")
+		default:
+			writeErr(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	// Fast path: order the demotion over the tunnel now. Best-effort —
+	// a dead primary simply never answers; the poll-carried demotion
+	// remains the durable backstop.
+	go s.relayReplicaDemote(a)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":       a.State,
+		"assignment":   a,
+		"fence_token":  a.FenceToken,
+		"failover_url": "/v1/apps/" + url.PathEscape(org.Name) + "/" + url.PathEscape(a.App) + "/failover",
+	})
+}
+
+// handleAppFailover returns persisted failover receipts for the app —
+// the drill/evidence surface for P3b (ADR-016).
+func (s *Server) handleAppFailover(w http.ResponseWriter, r *http.Request) {
+	acct := s.appAuth(w, r)
+	if acct == nil {
+		return
+	}
+	org := s.appOrg(w, acct, r.PathValue("org"))
+	if org == nil {
+		return
+	}
+	receipts := s.store.FailoverReceiptsFor(org.Name, r.PathValue("app"))
+	if receipts == nil {
+		receipts = []FailoverReceipt{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"receipts": receipts})
+}
+
+// relayReplicaDemote enqueues a demote task to the fenced previous
+// primary over the tunnel — the fast path that makes drills measure a
+// sub-second window instead of a poll interval. Fire-and-forget: the
+// caller already got its fence; demotion completion is proven by the
+// daemon's wants-channel ack, not this response.
+func (s *Server) relayReplicaDemote(a ReplicaAssignment) {
+	if a.PrevPrimaryDaemon == "" {
+		return
+	}
+	daemon := s.store.DaemonByID(a.PrevPrimaryDaemon)
+	if daemon == nil {
+		return
+	}
+	body, _ := json.Marshal(map[string]string{
+		"org_id": a.OrgID, "app_name": a.App, "fence_token": a.FenceToken,
+	})
+	task := TunnelTask{ID: newID("task"), Method: http.MethodPost,
+		Path: "/v1/internal/demote",
+		Headers: map[string]string{
+			"Authorization": "Bearer " + daemon.RelaySecret,
+			"Content-Type":  "application/json",
+		},
+		Body: body}
+	ch, err := s.store.Enqueue(a.PrevPrimaryDaemon, task)
+	if err != nil {
+		return
+	}
+	select {
+	case <-ch:
+	case <-time.After(15 * time.Second):
+		s.store.CancelTask(task.ID)
+	}
 }
 
 // fetchDeploySpec relays GET /v1/internal/deploy-spec to the primary

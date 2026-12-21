@@ -14,14 +14,16 @@ import (
 // need; callers mark edge_reads via pollCaps.
 func replicaFixture(t *testing.T) (*Store, http.Handler, Org, Registration, Registration) {
 	t.Helper()
-	return replicaFixturePrimary(t, true)
+	store, h, org, primary, edge, _ := replicaFixtureToken(t, true)
+	return store, h, org, primary, edge
 }
 
 // replicaFixturePrimary builds the fixture; fakePrimary runs a goroutine
 // that answers the primary's tunnel tasks (deploy-spec relays) so
 // assignments polls don't stall on the 20s relay timeout. Tests that
 // need to inspect the raw task pass false and drive Poll/Resolve itself.
-func replicaFixturePrimary(t *testing.T, fakePrimary bool) (*Store, http.Handler, Org, Registration, Registration) {
+// The account token is returned for account-authed calls (promote).
+func replicaFixtureToken(t *testing.T, fakePrimary bool) (*Store, http.Handler, Org, Registration, Registration, string) {
 	t.Helper()
 	store := NewStore(t.TempDir() + "/state.json")
 	s := NewServer(store)
@@ -58,6 +60,9 @@ func replicaFixturePrimary(t *testing.T, fakePrimary bool) (*Store, http.Handler
 	if fakePrimary {
 		stop := make(chan struct{})
 		t.Cleanup(func() { close(stop) })
+		// Serve deploy-spec relays for BOTH daemons — post-failover the
+		// promoted node becomes primary and the old primary shadows it,
+		// so spec fetches can target either side (ADR-016).
 		go func() {
 			for {
 				select {
@@ -65,14 +70,16 @@ func replicaFixturePrimary(t *testing.T, fakePrimary bool) (*Store, http.Handler
 					return
 				default:
 				}
-				if task := store.Poll(primary.Daemon.ID, 50*time.Millisecond); task != nil {
-					store.Resolve(primary.Daemon.ID, TunnelResult{ID: task.ID, Status: http.StatusOK,
-						Body: []byte(`{"deploy_spec":{"org_id":"acme","app_name":"web","fake":true}}`)})
+				for _, reg := range []Registration{primary, edge} {
+					if task := store.Poll(reg.Daemon.ID, 10*time.Millisecond); task != nil {
+						store.Resolve(reg.Daemon.ID, TunnelResult{ID: task.ID, Status: http.StatusOK,
+							Body: []byte(`{"deploy_spec":{"org_id":"acme","app_name":"web","fake":true}}`)})
+					}
 				}
 			}
 		}()
 	}
-	return store, h, org, primary, edge
+	return store, h, org, primary, edge, acctOut.Token
 }
 
 func daemonAuthReq(t *testing.T, h http.Handler, method, path, daemonID, secret string, body any) *httptest.ResponseRecorder {
@@ -102,8 +109,14 @@ func pollCaps(t *testing.T, h http.Handler, daemonID, secret string) {
 
 func postWants(t *testing.T, h http.Handler, daemonID, secret string, wants []ReplicaWant, replicas []replicaStatusReport) {
 	t.Helper()
+	postReport(t, h, daemonID, secret, wants, replicas, nil)
+}
+
+// postReport posts the full wants-channel body including demotion acks.
+func postReport(t *testing.T, h http.Handler, daemonID, secret string, wants []ReplicaWant, replicas []replicaStatusReport, demoted []replicaDemotionAck) {
+	t.Helper()
 	rec := daemonAuthReq(t, h, http.MethodPost, "/v1/daemons/replica-wants",
-		daemonID, secret, map[string]any{"wants": wants, "replicas": replicas})
+		daemonID, secret, map[string]any{"wants": wants, "replicas": replicas, "demoted": demoted})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("wants: %d %s", rec.Code, rec.Body)
 	}
@@ -111,16 +124,28 @@ func postWants(t *testing.T, h http.Handler, daemonID, secret string, wants []Re
 
 func getAssignments(t *testing.T, h http.Handler, daemonID, secret string) []ReplicaAssignment {
 	t.Helper()
-	rec := daemonAuthReq(t, h, http.MethodGet,
-		"/v1/daemons/replica-assignments?caps=edge_reads", daemonID, secret, nil)
+	assigns, _ := pollAssignments(t, h, daemonID, secret, "edge_reads")
+	return assigns
+}
+
+// pollAssignments hits the assignments endpoint with an explicit caps
+// string and returns both rows — demotions ride every poll (ADR-016).
+func pollAssignments(t *testing.T, h http.Handler, daemonID, secret, caps string) ([]ReplicaAssignment, []ReplicaDemotion) {
+	t.Helper()
+	path := "/v1/daemons/replica-assignments"
+	if caps != "" {
+		path += "?caps=" + caps
+	}
+	rec := daemonAuthReq(t, h, http.MethodGet, path, daemonID, secret, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("assignments: %d %s", rec.Code, rec.Body)
 	}
 	var out struct {
 		Assignments []ReplicaAssignment `json:"assignments"`
+		Demotions   []ReplicaDemotion   `json:"demotions"`
 	}
 	_ = json.NewDecoder(rec.Body).Decode(&out)
-	return out.Assignments
+	return out.Assignments, out.Demotions
 }
 
 func wantFixture(orgName string) ReplicaWant {
@@ -222,7 +247,7 @@ func TestReplicaStatusReport(t *testing.T) {
 }
 
 func TestReplicaDeploySpecRelay(t *testing.T) {
-	store, h, org, primary, edge := replicaFixturePrimary(t, false)
+	store, h, org, primary, edge, _ := replicaFixtureToken(t, false)
 	pollCaps(t, h, edge.Daemon.ID, edge.Secret)
 	postWants(t, h, primary.Daemon.ID, primary.Secret, []ReplicaWant{wantFixture(org.Name)}, nil)
 
@@ -308,5 +333,170 @@ func TestReplicaSpecCacheExpiry(t *testing.T) {
 	store.mu.Unlock()
 	if _, ok := store.ReplicaSpecCache("acme", "web", "sha1"); ok {
 		t.Fatal("expired spec served")
+	}
+}
+
+// TestReplicaPromoteFenceCycle exercises the full ADR-016 lifecycle:
+// promote gate → fence → want-confirm → demotion directive → ack →
+// receipt → fresh auto-assign for the promoted node.
+func TestReplicaPromoteFenceCycle(t *testing.T) {
+	store, h, org, primary, edge, acctToken := replicaFixtureToken(t, true)
+	pollCaps(t, h, edge.Daemon.ID, edge.Secret)
+	// The old primary is also edge-capable — after failover it becomes
+	// the natural next replica (failback-as-shadow).
+	pollCaps(t, h, primary.Daemon.ID, primary.Secret)
+	postWants(t, h, primary.Daemon.ID, primary.Secret, []ReplicaWant{wantFixture(org.Name)}, nil)
+	if got := getAssignments(t, h, edge.Daemon.ID, edge.Secret); len(got) != 1 {
+		t.Fatalf("setup: want 1 assignment, got %+v", got)
+	}
+
+	// Fresh heartbeat → non-drill promote refused.
+	rec := postAuth(t, h, "/v1/apps/"+org.Name+"/web/promote", map[string]any{}, acctToken)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("healthy promote: %d %s", rec.Code, rec.Body)
+	}
+
+	// Stale the primary heartbeat → promote issues the fence.
+	store.mu.Lock()
+	d := store.Daemons[primary.Daemon.ID]
+	d.LastSeenAt = time.Now().Add(-10 * time.Minute).UTC().Format(time.RFC3339)
+	store.Daemons[primary.Daemon.ID] = d
+	store.mu.Unlock()
+	rec = postAuth(t, h, "/v1/apps/"+org.Name+"/web/promote", map[string]any{}, acctToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("promote: %d %s", rec.Code, rec.Body)
+	}
+	var promoteOut struct {
+		State      string            `json:"status"`
+		FenceToken string            `json:"fence_token"`
+		Assignment ReplicaAssignment `json:"assignment"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&promoteOut)
+	fence := promoteOut.FenceToken
+	if fence == "" || promoteOut.State != "fenced" {
+		t.Fatalf("promote response: %+v", promoteOut)
+	}
+
+	// Retried promote is idempotent — same token, no re-fence.
+	rec = postAuth(t, h, "/v1/apps/"+org.Name+"/web/promote", map[string]any{}, acctToken)
+	var again struct {
+		FenceToken string `json:"fence_token"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&again)
+	if again.FenceToken != fence {
+		t.Fatalf("re-promote minted new fence: %q vs %q", again.FenceToken, fence)
+	}
+
+	// Edge sees the fenced row on its assignments poll.
+	got := getAssignments(t, h, edge.Daemon.ID, edge.Secret)
+	if len(got) != 1 || got[0].State != "fenced" || got[0].FenceToken != fence ||
+		got[0].PrevPrimaryDaemon != primary.Daemon.ID {
+		t.Fatalf("fenced assignment: %+v", got)
+	}
+
+	// Edge want WITHOUT the fence token does not confirm — and a
+	// shadow "serving" status report in the same window must not
+	// corrupt the fenced state either (the fence lifecycle owns
+	// state until demotion ack, ADR-016).
+	edgeWant := wantFixture(org.Name)
+	postWants(t, h, edge.Daemon.ID, edge.Secret, []ReplicaWant{edgeWant},
+		[]replicaStatusReport{{Org: org.Name, App: "web", State: "serving"}})
+	got = getAssignments(t, h, edge.Daemon.ID, edge.Secret)
+	if got[0].State != "fenced" {
+		t.Fatalf("unfenced want/status corrupted fence: %+v", got[0])
+	}
+
+	// Edge want carrying the fence token confirms → promoted. The
+	// promoted node keeps advertising the want (with the token) on
+	// every report — that standing want is what auto-assign uses for
+	// the next replica placement after the cycle closes.
+	edgeWant.FenceToken = fence
+	postWants(t, h, edge.Daemon.ID, edge.Secret, []ReplicaWant{edgeWant}, nil)
+	got = getAssignments(t, h, edge.Daemon.ID, edge.Secret)
+	if got[0].State != "promoted" || got[0].PromotedAt == 0 {
+		t.Fatalf("want-confirm failed: %+v", got[0])
+	}
+
+	// The fenced primary gets its demotion directive on a caps-less
+	// poll — no edge_reads capability required (ADR-016).
+	_, demotions := pollAssignments(t, h, primary.Daemon.ID, primary.Secret, "")
+	if len(demotions) != 1 || demotions[0].Org != org.Name || demotions[0].App != "web" ||
+		demotions[0].FenceToken != fence {
+		t.Fatalf("demotions: %+v", demotions)
+	}
+	// And NOT on the edge daemon's poll — it's not the prev primary.
+	if _, dm := pollAssignments(t, h, edge.Daemon.ID, edge.Secret, "edge_reads"); len(dm) != 0 {
+		t.Fatalf("edge got foreign demotion: %+v", dm)
+	}
+
+	// Primary acks the demotion → receipt emitted, row deleted, and
+	// the promoted node's want drives a fresh assignment (to the
+	// freshly-online old primary as the new shadow).
+	postReport(t, h, primary.Daemon.ID, primary.Secret, nil, nil,
+		[]replicaDemotionAck{{Org: org.Name, App: "web"}})
+	// The closing row is gone everywhere — the promoted node's want
+	// drove a fresh assignment with roles swapped: edge is now
+	// primary, the freshly-online old primary is the new shadow.
+	if got := getAssignments(t, h, edge.Daemon.ID, edge.Secret); len(got) != 0 {
+		t.Fatalf("closing row survived ack on edge: %+v", got)
+	}
+	got = getAssignments(t, h, primary.Daemon.ID, primary.Secret)
+	if len(got) != 1 || got[0].FenceToken != "" || got[0].State == "fenced" {
+		t.Fatalf("post-failover placement: %+v", got)
+	}
+	if got[0].PrimaryDaemon != edge.Daemon.ID || got[0].ReplicaDaemon != primary.Daemon.ID {
+		t.Fatalf("post-failover roles not swapped: %+v", got[0])
+	}
+
+	// Failover receipt is queryable and carries the fence + window.
+	rec = getAuth(t, h, "/v1/apps/"+org.Name+"/web/failover", acctToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("failover: %d %s", rec.Code, rec.Body)
+	}
+	var receipts struct {
+		Receipts []FailoverReceipt `json:"receipts"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&receipts)
+	if len(receipts.Receipts) != 1 {
+		t.Fatalf("receipts: %+v", receipts.Receipts)
+	}
+	r := receipts.Receipts[0]
+	if r.FenceToken != fence || r.PromotedDaemon != edge.Daemon.ID ||
+		r.PrimaryDaemon != primary.Daemon.ID || r.Drill ||
+		r.SplitBrainWindowMs < 0 || r.PromotedAt == 0 || r.DemotedAt == 0 {
+		t.Fatalf("receipt: %+v", r)
+	}
+}
+
+// TestReplicaPromoteDrillBypassesHeartbeat covers the drill path: a
+// healthy primary can be fenced for rehearsal.
+func TestReplicaPromoteDrillBypassesHeartbeat(t *testing.T) {
+	_, h, org, primary, edge, acctToken := replicaFixtureToken(t, true)
+	pollCaps(t, h, edge.Daemon.ID, edge.Secret)
+	postWants(t, h, primary.Daemon.ID, primary.Secret, []ReplicaWant{wantFixture(org.Name)}, nil)
+	if got := getAssignments(t, h, edge.Daemon.ID, edge.Secret); len(got) != 1 {
+		t.Fatalf("setup: %d assignments", len(got))
+	}
+	rec := postAuth(t, h, "/v1/apps/"+org.Name+"/web/promote",
+		map[string]any{"drill": true}, acctToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("drill promote: %d %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Assignment ReplicaAssignment `json:"assignment"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&out)
+	if !out.Assignment.Drill || out.Assignment.FenceToken == "" {
+		t.Fatalf("drill assignment: %+v", out.Assignment)
+	}
+}
+
+// TestReplicaPromoteNoAssignment covers the 404 gate.
+func TestReplicaPromoteNoAssignment(t *testing.T) {
+	_, h, org, _, _, acctToken := replicaFixtureToken(t, true)
+	rec := postAuth(t, h, "/v1/apps/"+org.Name+"/web/promote",
+		map[string]any{"drill": true}, acctToken)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("promote without assignment: %d %s", rec.Code, rec.Body)
 	}
 }

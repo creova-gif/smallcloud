@@ -65,7 +65,10 @@ func TestReplicaWantsSnapshot(t *testing.T) {
 		s.mu.Unlock()
 	}
 
-	wants, statuses := d.replicaWantsSnapshot()
+	wants, statuses, demoted := d.replicaWantsSnapshot()
+	if len(demoted) != 0 {
+		t.Fatalf("unexpected demotion acks: %+v", demoted)
+	}
 	if len(wants) != 1 {
 		t.Fatalf("wants=%+v", wants)
 	}
@@ -90,7 +93,7 @@ func TestReplicaWantsSnapshotBYONotManaged(t *testing.T) {
 		ReplicaURL: "s3://my-own-bucket/db", CommitSHA: "abc",
 	}
 	d.metaMu.Unlock()
-	wants, _ := d.replicaWantsSnapshot()
+	wants, _, _ := d.replicaWantsSnapshot()
 	if len(wants) != 1 || wants[0].Managed {
 		t.Fatalf("BYO replica_url must report managed=false: %+v", wants)
 	}
