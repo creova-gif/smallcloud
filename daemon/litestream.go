@@ -107,9 +107,11 @@ func (s *LitestreamSupervisor) binary() string {
 	return s.bin
 }
 
-// renderLitestreamYML emits the per-app replicate config. s3:// replica
-// URLs get the CAS lease stanza (upstream litestream#617); other schemes
-// get none — GCS leases need generation preconditions, out of scope.
+// renderLitestreamYML emits the per-app replicate config. No lease
+// stanza: litestream's config schema (through 0.5.x) has no lease
+// field — distributed leasing exists only in the Go library API, so a
+// `lease:` key is rejected as unrecognized. Replica fencing is the CP's
+// job (ADR-014 fence token), not litestream's.
 func renderLitestreamYML(spec ReplicaSpec) string {
 	syncMs := spec.SyncMs
 	if syncMs <= 0 {
@@ -120,9 +122,6 @@ func renderLitestreamYML(spec ReplicaSpec) string {
 	if spec.AccessKey != "" {
 		yml += fmt.Sprintf("        access-key-id: %s\n        secret-access-key: %s\n",
 			yamlScalar(spec.AccessKey), yamlScalar(spec.SecretKey))
-	}
-	if strings.HasPrefix(spec.ReplicaURL, "s3://") {
-		yml += "        lease:\n          type: s3\n"
 	}
 	return yml
 }

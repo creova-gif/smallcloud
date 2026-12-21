@@ -107,7 +107,7 @@ The org-scoped `TokenRecord` model (EXP-B) is the contract:
 - CP provisions per-org S3 prefixes (`s3://sc-managed/<org>/<app>`) with
   scoped IAM creds, delivered over the tunnel at first deploy.
 - Daemon writes `replica_url` into `appMeta` — from there the EXP-E
-  supervisor + CAS lease + drills work unchanged. This is why EXP-E
+  supervisor + drills work unchanged (litestream config has no lease field — fencing is CP-side per ADR-014). This is why EXP-E
   shipped first.
 
 ### 6. Webhook relay

@@ -62,8 +62,8 @@ func TestLitestreamStartStop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("yml not written: %v", err)
 	}
-	if got := string(body); !contains(got, "s3://bucket/app") || !contains(got, "lease:") {
-		t.Fatalf("s3 replica should emit CAS lease stanza, got:\n%s", got)
+	if got := string(body); !contains(got, "s3://bucket/app") || contains(got, "lease:") {
+		t.Fatalf("s3 replica should emit url+creds and no lease stanza (unsupported by litestream config), got:\n%s", got)
 	}
 
 	s.Stop("org-alpha/micro-crm")

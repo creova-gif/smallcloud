@@ -11,7 +11,7 @@ roadmap item "Edge read replicas". Companion to
 ## Problem
 
 Litestream already replicates every configured app's SQLite to
-`replica_url` (EXP-E supervisor, S3 CAS lease, RPO drills). But the
+`replica_url` (EXP-E supervisor, RPO drills). But the
 replica only serves *disaster recovery* — `litestream restore` runs
 inside `Drill`. Reads still hit the single primary container on the
 primary daemon. For read-heavy apps the platform can do better: keep a
@@ -183,5 +183,5 @@ renders the route and asserts the method matcher (mesh_test pattern).
 - Write forwarding / read-your-writes — edge is strictly stale reads.
 - Apps without `replica_url` — nothing to restore from.
 - Cross-cloud replica types beyond what litestream already supports
-  (s3 lease shipped; GCS lease still deferred per EXP-E).
+  (litestream config has no lease field through 0.5.x — fencing is the CP fence token per ADR-014, not litestream leasing).
 - Replacing the primary — this is a cache tier, not multi-master.

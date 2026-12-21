@@ -18,11 +18,14 @@ process, no health, no measured replication.
    app whose config carries `[storage] replica_url`. Restart-on-exit with
    bounded backoff; stop on `DeleteApp`; recreate on boot from persisted
    `appMeta` (same pattern as the preview reaper).
-2. **CAS lease config.** When `replica_url` is `s3://`, the generated config
-   includes `lease: {type: s3}` — upstream already ships the S3 `If-Match`
-   lease (litestream#617); our work is emitting the config + surfacing lease
-   state from `litestream` output, not writing a leaser. GCS/other schemes:
-   no lease stanza (documented gap — GCS needs generation preconditions).
+2. **Replica fencing.** Litestream's config schema has no `lease` field
+   through 0.5.x — distributed leasing exists only in its Go library API
+   (litestream#617 stayed draft; the config key is rejected as
+   "unrecognized" at runtime). An earlier revision emitted a `lease:`
+   stanza that litestream ignored with a warning; removed once verified
+   against the pinned binary. Replica fencing is therefore CP-side
+   (ADR-014 fence token), not litestream leasing — a known gap vs the
+   original EXP-E assumption, surfaced by the P3a soak.
 3. **Health surface.** `GET /v1/status` gains `litestream`:
    `{state: running|stopped|missing_binary|no_replica|backoff, restarts,
    replica_url, last_error}`. `missing_binary`/`no_replica` are declared
