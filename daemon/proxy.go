@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -130,11 +132,17 @@ type RouteEntry struct {
 	// GET/HEAD-only route (edge read replicas P2). Populated per-render
 	// by the read-replica provider — never persisted, since the replica
 	// port is re-allocated on every daemon boot.
-	ReadUpstream string          `json:"-"`
-	Halted       bool            `json:"halted"`
-	Private      bool            `json:"private,omitempty"`
-	UpdatedAt    time.Time       `json:"updated_at"`
-	History      []ReleaseRecord `json:"history,omitempty"`
+	ReadUpstream string `json:"-"`
+	// SteerUpstream is the CP-directed failover proxy target (edge
+	// replicas P3c, ADR-017): when set, every request reverse-proxies
+	// to it regardless of method — the local writer was demoted and
+	// the promoted node owns the domain now. Persisted with the route
+	// so steering survives daemon restarts; a fresh SwapRoute clears it.
+	SteerUpstream string          `json:"steer_upstream,omitempty"`
+	Halted        bool            `json:"halted"`
+	Private       bool            `json:"private,omitempty"`
+	UpdatedAt     time.Time       `json:"updated_at"`
+	History       []ReleaseRecord `json:"history,omitempty"`
 }
 
 func appendReleaseHistory(history []ReleaseRecord, rec ReleaseRecord) []ReleaseRecord {
@@ -489,6 +497,77 @@ func (r *CaddyRouter) ResumeRoute(orgID, appName string) error {
 	return nil
 }
 
+// SteerRoute points an existing route's traffic at a CP-directed
+// upstream (ADR-017). The demoted node keeps the domain and proxies to
+// the promoted writer instead of deleting the route — public traffic
+// survives the failover. Requires an existing route: a node that never
+// served the app has nothing to hand off. Idempotent.
+func (r *CaddyRouter) SteerRoute(orgID, appName, upstream string) error {
+	if err := validateTenantSlugs(orgID, appName); err != nil {
+		return err
+	}
+	if !validSteerAddr(upstream) {
+		return errors.New("invalid steer upstream")
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	key := tenantKey(orgID, appName)
+	curr, exists := r.routes[key]
+	if !exists {
+		return fmt.Errorf("%w for %s/%s", ErrNoRouteFound, orgID, appName)
+	}
+	if curr.SteerUpstream == upstream {
+		return nil
+	}
+	prev := *curr
+	curr.SteerUpstream = upstream
+	curr.UpdatedAt = time.Now().UTC()
+	if err := r.applyTableLocked(); err != nil {
+		*curr = prev
+		return err
+	}
+	return nil
+}
+
+// validSteerAddr is the ADR-017 trust-edge check: a steer upstream is
+// a CP-supplied URL the route table will proxy to, so it must be a
+// plain http(s) URL — no userinfo, fragment, whitespace, or exotic
+// schemes that could smuggle credentials or non-HTTP targets into the
+// proxy config.
+func validSteerAddr(s string) bool {
+	if s == "" || len(s) > 300 || strings.ContainsAny(s, " \t\r\n") {
+		return false
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.User != nil || u.Fragment != "" {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	return u.Hostname() != ""
+}
+
+// steerAddrFor computes the address peers should proxy to reach this
+// node's writer for an app (ADR-017): the node's advertised public edge
+// (SMALLCLOUD_PUBLIC_HOST) when set — the promoted daemon's own Caddy
+// holds the domain route — else the app's loopback upstream, correct
+// only when the demoted node shares the host or LAN.
+func (d *Daemon) steerAddrFor(upstream string) string {
+	if h := strings.TrimSpace(os.Getenv("SMALLCLOUD_PUBLIC_HOST")); h != "" {
+		if !strings.Contains(h, "://") {
+			h = "https://" + h
+		}
+		return h
+	}
+	if upstream == "" {
+		return ""
+	}
+	return "http://" + upstream
+}
+
 func (r *CaddyRouter) GetRoute(orgID, appName string) (RouteEntry, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -591,7 +670,8 @@ func writeShareKeyLogSkip(b *strings.Builder, private bool) {
 func renderCaddyfile(entry RouteEntry, healthPath, accessLogDir, gateAddr string) string {
 	var b strings.Builder
 	b.Grow(512)
-	if entry.Halted {
+	steered := entry.SteerUpstream != ""
+	if entry.Halted && !steered {
 		b.WriteString(entry.Domain)
 		b.WriteString(" {\n")
 		writeAccessLog(&b, entry.Domain, accessLogDir)
@@ -630,6 +710,24 @@ func renderCaddyfile(entry RouteEntry, healthPath, accessLogDir, gateAddr string
 		b.WriteString("\n\t}\n")
 	}
 	b.WriteString("\tencode zstd gzip\n")
+	if steered {
+		// Edge replicas P3c (ADR-017): this node was demoted — proxy
+		// every request to the promoted writer CP directed us at.
+		// Budget halt doesn't apply: no local containers serve traffic.
+		b.WriteString("\treverse_proxy ")
+		b.WriteString(entry.SteerUpstream)
+		b.WriteString(" {\n")
+		if strings.HasPrefix(entry.SteerUpstream, "https://") {
+			// App-edge certs are internal-CA today — the proxy can't
+			// verify them. A public-CA deployment can drop this once
+			// certs are real (ADR-017).
+			b.WriteString("\t\ttransport http {\n\t\t\ttls_insecure_skip_verify\n\t\t}\n")
+		}
+		b.WriteString("\t\thealth_uri ")
+		b.WriteString(healthPath)
+		b.WriteString("\n\t\thealth_interval 5s\n\t\tlb_try_duration 2s\n\t}\n}\n")
+		return b.String()
+	}
 	if entry.ReadUpstream != "" {
 		// Edge read replicas P2: GET/HEAD go to the read-only replica,
 		// everything else falls through to the primary route below.

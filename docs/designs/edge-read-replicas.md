@@ -1,11 +1,11 @@
 # Edge read replicas — serving app reads off Litestream replicas
 
-Status: P1 + P2 + P3a + P3b implemented — manual fenced failover
-promotion and primary demotion shipped (ADR-016) and drill-verified on
-the staging two-daemon stack (receipt `fence_93fa4eb61d13f2d4`,
-`split_brain_window_ms=0`); P3c traffic steering designed (ADR-017,
-proxy-handoff via the demoted node's Caddy); failback and automatic
-failover outstanding
+Status: P1 + P2 + P3a + P3b + P3c implemented — manual fenced failover
+promotion, primary demotion, and proxy-handoff traffic steering
+shipped (ADR-016, ADR-017); the fence→promote→demote→receipt cycle is
+drill-verified on the staging two-daemon stack (receipt
+`fence_93fa4eb61d13f2d4`, `split_brain_window_ms=0`); failback and
+automatic failover outstanding
 Gate: this doc precedes implementation (per-phase design-doc gate)
 Plan ref: next-wave EXP-E "edge reads" (deferred from EXP-E lifecycle
 scope to EXP-B, now unblocked — hosted CP + managed buckets shipped);
@@ -165,19 +165,34 @@ implements every constraint below:
   primary; receipts are the measured `split_brain_window_ms`
   evidence. Manual promote only — no automatic path exists.
 
-### P3c — traffic steering (designed, ADR-017)
+### P3c — traffic steering (implemented, ADR-017)
 
 The P3b drill proved the data-plane flip but exposed the traffic-plane
 gap: the app's public domain lived on the *previous* primary's Caddy,
 which deletes the route on demotion — post-failover the domain is dark
-while the promoted node serves on its own edge. ADR-017 designs
+while the promoted node serves on its own edge. P3c implements
 **proxy-handoff steering**: the demoted node's Caddy keeps the domain
-and reverse-proxies to a `steer_addr` the promoted daemon advertises
-on its want report (`SMALLCLOUD_PUBLIC_HOST`-derived edge URL, or the
-app's local upstream for same-host deployments). CP carries the addr
-in the demotion directive; the daemon validates scheme/host before it
-reaches the route table. DNS/LB cutover and public app-port exposure
-are explicitly rejected alternatives.
+and reverse-proxies to a `steer_addr`.
+
+- Shadows advertise `steer_addr` on their replica-status reports
+  while still RO (`SMALLCLOUD_PUBLIC_HOST`-derived edge URL, or the
+  app's loopback upstream for same-host/LAN deployments); the CP
+  stores it on the assignment.
+- CP carries `steer_addr` in the demotion directive — both the tunnel
+  fast-path and the poll-carried `demotions` row — and keeps
+  publishing the promoted node's advertised addr on a `steers` list
+  that rides every assignments poll, so a demoted node re-learns or
+  updates its proxy target after the fence row closes.
+- The demoted daemon validates the addr (plain http(s) URL — no
+  userinfo, fragment, or exotic schemes) before it reaches the route
+  table, installs `RouteEntry.SteerUpstream`, and renders a
+  `reverse_proxy` branch. Invalid or absent addrs fall back to the
+  P3b behavior (route deleted, domain dark).
+- `ReconcileContainers` skips demoted *and* shadow metas so a kept
+  steer route can never resurrect writer containers; `Status` reports
+  the steered route honestly.
+- DNS/LB cutover and public app-port exposure remain rejected
+  alternatives.
 
 ### P3 non-goals (explicit)
 
@@ -197,7 +212,7 @@ are explicitly rejected alternatives.
 | Restore fails / replica stale | edge keeps last good generation, marks `stale`; phase-2 lag guard drops it from routing |
 | Replica generation older than primary | expected — that's the point; lag metric makes it visible |
 | App writes through RO mount | app's problem — contract is `SC_READ_REPLICA=1` ⇒ read-only; templates honor it, arbitrary apps must opt in knowingly |
-| Primary down | P3b promotes the shadow to writer (manual promote or drill); P3c (ADR-017) steers the public domain via proxy-handoff on the demoted node's Caddy — until implemented, direct-port access works but the domain is dark |
+| Primary down | P3b promotes the shadow to writer (manual promote or drill); P3c (ADR-017) steers the public domain via proxy-handoff on the demoted node's Caddy — if no steer addr was advertised (pre-P3c deploy, invalid addr), the domain goes dark and direct-port access is the fallback |
 
 ## Test seams
 

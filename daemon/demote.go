@@ -37,10 +37,21 @@ func (d *Daemon) applyReplicaDemotion(ctx context.Context, dm cpReplicaDemotion)
 	// new traffic is admitted, then both release containers, then the
 	// replication child. Order matters — a container stopped after
 	// litestream could still take a write the replica never sees.
+	// P3c (ADR-017): when CP supplied a steer target the route is kept
+	// and repointed at the promoted writer — the domain keeps serving
+	// through the failover instead of going dark.
 	route, hasRoute := d.router.GetRoute(dm.Org, dm.App)
 	rt := d.Runtime()
+	steerAddr := ""
 	if hasRoute {
-		d.router.DeleteRoute(dm.Org, dm.App)
+		if validSteerAddr(dm.SteerAddr) {
+			if err := d.router.SteerRoute(dm.Org, dm.App, dm.SteerAddr); err == nil {
+				steerAddr = dm.SteerAddr
+			}
+		}
+		if steerAddr == "" {
+			d.router.DeleteRoute(dm.Org, dm.App)
+		}
 		for _, pair := range [][2]string{
 			{route.ActiveReleaseID, route.ActiveUpstream},
 			{route.StandbyReleaseID, route.StandbyUpstream},
@@ -77,7 +88,7 @@ func (d *Daemon) applyReplicaDemotion(ctx context.Context, dm cpReplicaDemotion)
 	d.metaMu.Unlock()
 
 	d.audit.Record(AuditEvent{Type: "edge_demoted", OrgID: dm.Org, AppName: dm.App,
-		Detail: fmt.Sprintf("fence=%s%s", dm.FenceToken, restoreNote)})
+		Detail: fmt.Sprintf("fence=%s steer=%s%s", dm.FenceToken, steerAddr, restoreNote)})
 	d.persistNow()
 	// Ack immediately — CP closes the fence cycle and writes the
 	// failover receipt on this report, not on the next 2-minute tick.
@@ -167,15 +178,17 @@ func (d *Daemon) handleInternalDemote(w http.ResponseWriter, r *http.Request) {
 		appName = r.URL.Query().Get("app")
 	}
 	fence := r.URL.Query().Get("fence_token")
+	steer := r.URL.Query().Get("steer_addr")
 	// CP sends the directive as JSON — decode whenever a body is
 	// present so fence_token is picked up even when org/app ride the
 	// query string. decodeJSONBody errors are fatal only when nothing
 	// else supplied the fields.
 	if r.Body != nil && r.ContentLength != 0 {
 		var body struct {
-			OrgID    string `json:"org_id"`
-			AppName  string `json:"app_name"`
-			FenceTok string `json:"fence_token"`
+			OrgID     string `json:"org_id"`
+			AppName   string `json:"app_name"`
+			FenceTok  string `json:"fence_token"`
+			SteerAddr string `json:"steer_addr"`
 		}
 		if !decodeJSONBody(w, r, &body) {
 			return // decodeJSONBody already wrote the error
@@ -189,11 +202,14 @@ func (d *Daemon) handleInternalDemote(w http.ResponseWriter, r *http.Request) {
 		if fence == "" {
 			fence = body.FenceTok
 		}
+		if steer == "" {
+			steer = body.SteerAddr
+		}
 	}
 	if err := validateTenantSlugs(orgID, appName); err != nil {
 		writeHTTPError(w, http.StatusBadRequest, "org and app required")
 		return
 	}
-	d.applyReplicaDemotion(r.Context(), cpReplicaDemotion{Org: orgID, App: appName, FenceToken: fence})
+	d.applyReplicaDemotion(r.Context(), cpReplicaDemotion{Org: orgID, App: appName, FenceToken: fence, SteerAddr: steer})
 	writeHTTPJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }

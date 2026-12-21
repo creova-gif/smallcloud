@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 )
@@ -40,7 +41,11 @@ type ReplicaWant struct {
 	// FenceToken is echoed by a promoted node so CP can confirm the
 	// promotion survived a daemon restart (ADR-016).
 	FenceToken string `json:"fence_token,omitempty"`
-	UpdatedAt  int64  `json:"-"`
+	// SteerAddr is the promoted writer's proxy address (ADR-017) —
+	// published on wants so the steers poll list can reach a demoted
+	// node even after the fence row has closed.
+	SteerAddr string `json:"steer_addr,omitempty"`
+	UpdatedAt int64  `json:"-"`
 }
 
 // ReplicaAssignment is one CP-issued placement row, keyed org/app —
@@ -68,14 +73,31 @@ type ReplicaAssignment struct {
 	DemotedAt         int64  `json:"demoted_at,omitempty"`
 	Drill             bool   `json:"drill,omitempty"`
 	PrevPrimaryDaemon string `json:"prev_primary_daemon,omitempty"`
+	// SteerAddr is where the promoted writer can be reached (ADR-017),
+	// learned from the shadow's pre-fence status reports — it rides the
+	// demotion directive so the old primary proxies the domain instead
+	// of deleting the route.
+	SteerAddr string `json:"steer_addr,omitempty"`
 }
 
 // ReplicaDemotion is the CP→daemon directive telling a fenced
 // previous-primary to stop writes, re-restore, and never resume.
+// SteerAddr (ADR-017) is the promoted writer's proxy target — the
+// demoted daemon keeps the domain and reverse-proxies to it.
 type ReplicaDemotion struct {
 	Org        string `json:"org"`
 	App        string `json:"app"`
 	FenceToken string `json:"fence_token"`
+	SteerAddr  string `json:"steer_addr,omitempty"`
+}
+
+// ReplicaSteer is a CP-published proxy target for one app's domain —
+// served on every assignments poll so demoted nodes learn (or
+// re-learn) where the promoted writer lives (ADR-017).
+type ReplicaSteer struct {
+	Org       string `json:"org"`
+	App       string `json:"app"`
+	SteerAddr string `json:"steer_addr"`
 }
 
 // FailoverReceipt is the measured evidence a completed fence cycle
@@ -101,6 +123,10 @@ type replicaStatusReport struct {
 	App        string  `json:"app"`
 	State      string  `json:"state"`
 	LagSeconds float64 `json:"lag_seconds"`
+	// SteerAddr is the shadow's advertised proxy target (ADR-017),
+	// reported while still RO so the assignment knows where traffic
+	// should go the moment a fence lands.
+	SteerAddr string `json:"steer_addr,omitempty"`
 }
 
 const (
@@ -322,7 +348,7 @@ func (s *Store) DemotionsFor(daemonID string) []ReplicaDemotion {
 	var out []ReplicaDemotion
 	for _, a := range s.replicaAssignments {
 		if a.PrevPrimaryDaemon == daemonID && a.DemotedAt == 0 && replicaClosing(a) {
-			out = append(out, ReplicaDemotion{Org: a.OrgID, App: a.App, FenceToken: a.FenceToken})
+			out = append(out, ReplicaDemotion{Org: a.OrgID, App: a.App, FenceToken: a.FenceToken, SteerAddr: a.SteerAddr})
 		}
 	}
 	return out
@@ -344,6 +370,30 @@ func (s *Store) ackReplicaDemotionLocked(daemonID, org, app string, now int64) {
 	if a.PromotedAt != 0 {
 		s.closeFailoverLocked(key, a)
 	}
+}
+
+// SteerAddrs publishes every advertised steer target (ADR-017) —
+// sourced from replica wants, which outlive the fence row, so a
+// demoted node learns the promoted writer's address even after the
+// failover receipt closed the assignment.
+func (s *Store) SteerAddrs() []ReplicaSteer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []ReplicaSteer
+	for key, w := range s.replicaWants {
+		if w.SteerAddr == "" {
+			continue
+		}
+		org, app, _ := strings.Cut(key, "/")
+		out = append(out, ReplicaSteer{Org: org, App: app, SteerAddr: w.SteerAddr})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Org != out[j].Org {
+			return out[i].Org < out[j].Org
+		}
+		return out[i].App < out[j].App
+	})
+	return out
 }
 
 // FailoverReceiptsFor returns persisted failover receipts for one
@@ -475,6 +525,12 @@ func (s *Store) UpdateReplicaStatuses(daemonID string, reports []replicaStatusRe
 			a.State = rep.State
 		}
 		a.LagSeconds = rep.LagSeconds
+		// Steering addr refreshes while the row is live — once fenced
+		// the value is frozen (the shadow's last pre-fence report is
+		// what the demotion carries).
+		if rep.SteerAddr != "" {
+			a.SteerAddr = rep.SteerAddr
+		}
 		a.LastSeenAt = now
 		s.replicaAssignments[key] = a
 		changed = true
@@ -595,6 +651,7 @@ func (s *Server) handleDaemonReplicaAssignments(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, map[string]any{
 		"assignments": out,
 		"demotions":   s.store.DemotionsFor(d.ID),
+		"steers":      s.store.SteerAddrs(),
 	})
 }
 
@@ -679,6 +736,7 @@ func (s *Server) relayReplicaDemote(a ReplicaAssignment) {
 	}
 	body, _ := json.Marshal(map[string]string{
 		"org_id": a.OrgID, "app_name": a.App, "fence_token": a.FenceToken,
+		"steer_addr": a.SteerAddr,
 	})
 	task := TunnelTask{ID: newID("task"), Method: http.MethodPost,
 		Path: "/v1/internal/demote",

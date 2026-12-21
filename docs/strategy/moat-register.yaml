@@ -52,9 +52,9 @@ moats:
     commercial_value: "core paid tier justification; reduces support burden per tenant"
     risks:
       - "Litestream restore correctness under real network partitions unproven at scale"
-      - "P3b fenced promotion is unit-verified but not yet drilled on staging; split-brain window unmeasured in production"
-      - "Traffic steering to the promoted node (DNS/LB cutover) unbuilt — promotion is reachable, not routed"
-    next_milestone: "P3b promote drill on deploy/staging → traffic steering to promoted edge + failback path"
+      - "P3b fenced promotion drill-verified on staging (receipt fence_93fa4eb61d13f2d4, split_brain_window_ms=0); P3c steering implemented but not yet re-drilled"
+      - "Steering depends on SMALLCLOUD_PUBLIC_HOST for cross-host proxying; same-host/LAN falls back to loopback upstreams"
+    next_milestone: "P3c staging re-drill (steered domain stays live post-failover) + failback path"
 
   - id: MOAT-COMP-02
     name: Hard-cap billing and sovereign edge footprint
@@ -206,8 +206,9 @@ moats:
         daemon-authed spec pull, managed-bucket-only, routeless RO twin
       - P3b fenced failover promotion (ADR-016): CP fence token, want-confirmed
         promotion, poll+tunnel demotion channel, failover receipts
-      - P3c traffic steering design (ADR-017): proxy-handoff via demoted
-        node's Caddy, steer_addr advertised on replica wants
+      - P3c traffic steering (ADR-017): proxy-handoff via demoted
+        node's Caddy, steer_addr advertised on replica wants/statuses,
+        CP steers poll list, validated SteerUpstream route branch
     code_locations:
       - daemon/edge_replica.go
       - daemon/edge_shadow.go
@@ -216,7 +217,7 @@ moats:
       - cp/replica.go
       - pkg/config/config.go
     maturity: M2
-    maturity_note: "P1+P2+P3a+P3b shipped and drill-verified on staging: fence→promote→demote→receipt cycle ran live on the two-daemon stack (receipt fence_93fa4eb61d13f2d4, split_brain_window_ms=0), roles swapped and shadow re-placed. P3c steering designed (ADR-017), not implemented; no production cost/latency measurement yet."
+    maturity_note: "P1+P2+P3a+P3b+P3c shipped: fence→promote→demote→steer→receipt cycle implemented and unit-tested; P3b drill-verified on staging (receipt fence_93fa4eb61d13f2d4, split_brain_window_ms=0), roles swapped and shadow re-placed. P3c staging re-drill pending; no production cost/latency measurement yet."
     evaluation:
       method: "edge_replica_test.go + edge_shadow_test.go + edge_promote_test.go + cp/replica_test.go; staging drill receipt (split_brain_window_ms=0); pending production latency/cost measurement"
       baseline: "single primary serving all reads"
@@ -228,8 +229,8 @@ moats:
     risks:
       - "Stale-read semantics must be opt-in and bounded (P2 lag guard)"
       - "Restore bandwidth cost may exceed savings for low-traffic apps"
-      - "P3a/P3b replicas are reachable and promotable but not yet traffic-steered — value is placement readiness + health visibility + fenced failover capability, not served reads at distance"
-    next_milestone: "P3c traffic steering implementation (ADR-017) + failback design + production cost/latency measurement"
+      - "P3a/P3b/P3c replicas are reachable, promotable, and traffic-steered — remaining gaps are failback automation and production cost/latency measurement"
+    next_milestone: "P3c staging re-drill (steered domain stays live post-failover) + failback design + production cost/latency measurement"
 
   - id: MOAT-NET-06
     name: GitHub-native workflow gravity

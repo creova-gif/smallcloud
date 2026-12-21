@@ -76,6 +76,10 @@ type AppMeta struct {
 	// reconcile never restarts its container or replicate child.
 	Demoted     bool   `json:"demoted,omitempty"`
 	DemoteFence string `json:"demote_fence,omitempty"`
+	// SteerAddr is the promoted writer's proxy address this node
+	// advertises once promoted (ADR-017) — reported on replica wants
+	// so CP can steer the demoted node's domain here.
+	SteerAddr string `json:"steer_addr,omitempty"`
 	// MaxMonthlyUSD/AlertAtPct carry the deploy-time budget cap so a
 	// promoted node (ADR-016) can re-register the same hard stop —
 	// the budget tracker is per-daemon and shadows never had one.
@@ -978,6 +982,16 @@ func (d *Daemon) ReconcileContainers(ctx context.Context) {
 		if route.Halted {
 			continue
 		}
+		d.metaMu.RLock()
+		meta, hasMeta := d.appMeta[tenantKey(route.OrgID, route.AppName)]
+		d.metaMu.RUnlock()
+		// A demoted node keeps its route only as a P3c steering proxy
+		// (ADR-017) — its containers must never be resurrected here.
+		// Shadows own no route containers either; a leftover steer
+		// route from a prior demotion must not spawn releases.
+		if hasMeta && (meta.Demoted || meta.Shadow) {
+			continue
+		}
 		for _, pair := range [][2]string{
 			{route.ActiveReleaseID, route.ActiveUpstream},
 			{route.StandbyReleaseID, route.StandbyUpstream},
@@ -991,9 +1005,6 @@ func (d *Daemon) ReconcileContainers(ctx context.Context) {
 				})
 			}
 		}
-		d.metaMu.RLock()
-		meta, hasMeta := d.appMeta[tenantKey(route.OrgID, route.AppName)]
-		d.metaMu.RUnlock()
 		if hasMeta && meta.ReadReplicas && route.ActiveReleaseID != "" {
 			d.restartEdgeReplica(route.OrgID, route.AppName, meta, route.ActiveReleaseID)
 		}
@@ -1595,6 +1606,7 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 		// token itself is not carried: its cycle already closed.
 		Promoted:       prevMeta.Promoted,
 		PromotedDBPath: prevMeta.PromotedDBPath,
+		SteerAddr:      prevMeta.SteerAddr,
 		Visibility:     prevMeta.Visibility,
 		ShareHashes:    prevMeta.ShareHashes,
 		// Carry release spec snapshots forward — rebuilding the map
@@ -2059,11 +2071,14 @@ func (d *Daemon) Status(orgID, appName string) (AppStatus, error) {
 		}, nil
 	}
 	if demoted {
-		// A fenced previous primary has no route and no budget —
-		// report the demotion honestly instead of ErrNoRouteFound.
-		return AppStatus{
-			OrgID: orgID, AppName: appName, Demoted: true,
-		}, nil
+		// A fenced previous primary has no budget — report the demotion
+		// honestly. It may still hold a route: P3c steering (ADR-017)
+		// keeps the domain as a proxy to the promoted writer.
+		st := AppStatus{OrgID: orgID, AppName: appName, Demoted: true}
+		if route, ok := d.router.GetRoute(orgID, appName); ok {
+			st.Route = route
+		}
+		return st, nil
 	}
 
 	budgetState, hasBudget := d.budget.State(orgID, appName)
