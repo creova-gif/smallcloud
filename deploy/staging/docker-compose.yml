@@ -169,6 +169,11 @@ services:
       SMALLCLOUD_GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
       # Uncomment for managed-bucket replica assignments (needs S3 creds on CP too)
       # SMALLCLOUD_HOSTED_COMPUTE: "true"
+      # Edge-read capability on the primary too: after a P3b drill the
+      # demoted node becomes eligible as the promoted writer's next
+      # shadow (failback-as-shadow), which is what makes the soak
+      # exercise the full replica re-placement cycle.
+      SMALLCLOUD_EDGE_READS: "1"
     volumes:
       - ../..:/app
       # NOT a named volume: the daemon spawns app containers with
