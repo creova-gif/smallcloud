@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -39,12 +41,27 @@ func (a HTTPAdminApplier) ApplyConfig(_ string, caddyfile string) error {
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Second}
 	}
-	endpoint := strings.TrimRight(a.AdminURL, "/") + "/load"
-	req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(caddyfile))
+	endpoint := strings.TrimRight(a.AdminURL, "/")
+	body := []byte(caddyfile)
+	contentType := "text/caddyfile"
+	if strings.TrimSpace(caddyfile) == "" {
+		// An empty route table renders to an empty Caddyfile, which the
+		// caddyfile adapter rejects with EOF. Load an empty apps map as
+		// JSON instead, preserving the running admin/logging config — a
+		// bare {"apps":{}} would reset the admin endpoint to its :2019
+		// default and strand non-default admin listeners.
+		cfg, err := a.emptyAppsConfig(client, endpoint)
+		if err != nil {
+			return err
+		}
+		body = cfg
+		contentType = "application/json"
+	}
+	req, err := http.NewRequest(http.MethodPost, endpoint+"/load", bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build caddy admin request: %w", err)
 	}
-	req.Header.Set("Content-Type", "text/caddyfile")
+	req.Header.Set("Content-Type", contentType)
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -59,6 +76,34 @@ func (a HTTPAdminApplier) ApplyConfig(_ string, caddyfile string) error {
 		return fmt.Errorf("caddy admin rejected config (status %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	return nil
+}
+
+// emptyAppsConfig fetches the running config and returns it with the apps
+// map emptied, so an empty route table unloads every site without touching
+// admin, logging, or TLS automation settings.
+func (a HTTPAdminApplier) emptyAppsConfig(client *http.Client, endpoint string) ([]byte, error) {
+	req, err := http.NewRequest(http.MethodGet, endpoint+"/config/", nil)
+	if err != nil {
+		return nil, fmt.Errorf("build caddy config read: %w", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("read caddy config for empty route table: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("caddy admin config read failed (status %d)", resp.StatusCode)
+	}
+	var cfg map[string]any
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&cfg); err != nil {
+		return nil, fmt.Errorf("decode caddy config: %w", err)
+	}
+	cfg["apps"] = map[string]any{}
+	out, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("encode empty caddy config: %w", err)
+	}
+	return out, nil
 }
 
 type ReleaseRecord struct {
