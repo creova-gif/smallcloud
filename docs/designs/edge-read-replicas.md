@@ -1,8 +1,11 @@
 # Edge read replicas — serving app reads off Litestream replicas
 
 Status: P1 + P2 + P3a + P3b implemented — manual fenced failover
-promotion and primary demotion shipped (ADR-016); traffic steering
-(DNS/LB cutover), failback, and automatic failover outstanding
+promotion and primary demotion shipped (ADR-016) and drill-verified on
+the staging two-daemon stack (receipt `fence_93fa4eb61d13f2d4`,
+`split_brain_window_ms=0`); P3c traffic steering designed (ADR-017,
+proxy-handoff via the demoted node's Caddy); failback and automatic
+failover outstanding
 Gate: this doc precedes implementation (per-phase design-doc gate)
 Plan ref: next-wave EXP-E "edge reads" (deferred from EXP-E lifecycle
 scope to EXP-B, now unblocked — hosted CP + managed buckets shipped);
@@ -162,6 +165,20 @@ implements every constraint below:
   primary; receipts are the measured `split_brain_window_ms`
   evidence. Manual promote only — no automatic path exists.
 
+### P3c — traffic steering (designed, ADR-017)
+
+The P3b drill proved the data-plane flip but exposed the traffic-plane
+gap: the app's public domain lived on the *previous* primary's Caddy,
+which deletes the route on demotion — post-failover the domain is dark
+while the promoted node serves on its own edge. ADR-017 designs
+**proxy-handoff steering**: the demoted node's Caddy keeps the domain
+and reverse-proxies to a `steer_addr` the promoted daemon advertises
+on its want report (`SMALLCLOUD_PUBLIC_HOST`-derived edge URL, or the
+app's local upstream for same-host deployments). CP carries the addr
+in the demotion directive; the daemon validates scheme/host before it
+reaches the route table. DNS/LB cutover and public app-port exposure
+are explicitly rejected alternatives.
+
 ### P3 non-goals (explicit)
 
 - Write forwarding / read-your-writes (unchanged from top-level).
@@ -180,7 +197,7 @@ implements every constraint below:
 | Restore fails / replica stale | edge keeps last good generation, marks `stale`; phase-2 lag guard drops it from routing |
 | Replica generation older than primary | expected — that's the point; lag metric makes it visible |
 | App writes through RO mount | app's problem — contract is `SC_READ_REPLICA=1` ⇒ read-only; templates honor it, arbitrary apps must opt in knowingly |
-| Primary down | P3b promotes the shadow to writer (manual promote or drill); traffic reaches it via its route/port — DNS/LB cutover is the deferred steering milestone |
+| Primary down | P3b promotes the shadow to writer (manual promote or drill); P3c (ADR-017) steers the public domain via proxy-handoff on the demoted node's Caddy — until implemented, direct-port access works but the domain is dark |
 
 ## Test seams
 
