@@ -47,15 +47,24 @@ directives it issues.
   cannot confirm.
 - **Demotion ack** rides the same wants channel: the demoted primary
   posts `demoted:[{org,app}]` once `meta.Demoted` is set (and again
-  each report until acked — idempotent). CP stamps `demoted_at`,
-  writes a `FailoverReceipt` (fence→promote→demote timestamps,
-  `split_brain_window_ms = demoted_at - fenced_at`), and deletes the
-  assignment row. The promoted node's fresh want then auto-assigns a
-  *new* replica — possibly the just-demoted daemon, which transitions
-  shadow→replica through the normal P3a path.
-- **Reconcile rule:** a fenced/promoted row with an unacked demotion
-  ("closing") survives want-mismatch and spec drift — it exists only
-  to deliver the demotion. It dies on the demotion ack.
+  each report until acked — idempotent). CP stamps `demoted_at`.
+  The assignment row closes — `FailoverReceipt` written
+  (fence→promote→demote timestamps, `split_brain_window_ms =
+  demoted_at - fenced_at`), row deleted — only when the *second* of
+  {promotion confirm, demotion ack} lands, in either order. An early
+  ack (the common drill case: the tunnel demote lands in ms, long
+  before the edge's next poll) must not delete the fence row — the
+  edge would never see `state=fenced`, its shadow would be torn down
+  by the assignment sweep, and the app would be left with no writer.
+  The promoted node's fresh want then auto-assigns a *new* replica —
+  possibly the just-demoted daemon, which transitions shadow→replica
+  through the normal P3a path.
+- **Reconcile rule:** a fenced/promoted row survives want-mismatch,
+  spec drift, health-status reports, and a demotion ack until both
+  halves of the cycle land — it exists to deliver the fence to the
+  edge and the demotion to the primary. It dies when the second half
+  arrives. A row whose edge never confirms leaks bounded (one per
+  app) — the same accepted bound as "app deleted while fenced".
 - **Fast path:** promote also enqueues a tunnel task
   `POST /v1/internal/demote` to the previous primary (best-effort,
   ~15s). When the primary is alive-but-partitioned (the drill case)
@@ -136,9 +145,9 @@ its own writer. `Releases["promoted-<sha>"]` lets
 |---|---|
 | Primary truly dead | Fence issued; edge promotes on next poll (≤30s); old primary demotes whenever it returns (poll backstop); window = measured `split_brain_window_ms` |
 | Primary alive (drill) | Tunnel demote lands in ms; window ≈ poll+apply latency |
-| Edge never confirms | Row stays `fenced`; re-promote is idempotent (same token returned); no automatic retry storm |
+| Edge never confirms | Row stays `fenced` (even after the primary's ack — the row only closes on promotion confirm); re-promote is idempotent (same token returned); no automatic retry storm; bounded one-row leak per app |
 | Promoted node dies mid-promote | Meta flip happens only after container+replicate start; partial failure audits `edge_promote_failed` and retries next poll (fence-claimed flag prevents audit spam) |
-| Demotion ack never arrives | Row stays closing — honest "awaiting demotion" state; receipt written only on ack |
+| Demotion ack never arrives | Row stays closing — honest "awaiting demotion" state; receipt written when the ack finally lands (or never, if the primary never returns) |
 | App deleted while fenced | Closing row persists (no meta to ack from); bounded to one row per app, visible in state |
 | Old primary lacks `edge_reads` | It demotes but is never re-assigned as replica; stays `Demoted` until redeploy — documented |
 | Traffic steering | NOT in scope — promoted app is reachable on its port/route; DNS/LB cutover is the deferred traffic-steering milestone |
