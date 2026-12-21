@@ -26,6 +26,7 @@ import (
 
 // replicaWant is one app's replication desire as reported to CP.
 type replicaWant struct {
+	Org         string `json:"org"`
 	App         string `json:"app"`
 	ReadReplica bool   `json:"read_replicas"`
 	ReplicaURL  string `json:"replica_url,omitempty"`
@@ -86,7 +87,7 @@ func (d *Daemon) replicaWantsSnapshot() (wants []replicaWant, statuses []replica
 		}
 		managed := m.ReplicaURL != "" && m.ReplicaURL == d.managedReplicaURL(m.OrgID, m.AppName)
 		wants = append(wants, replicaWant{
-			App: m.AppName, ReadReplica: true,
+			Org: m.OrgID, App: m.AppName, ReadReplica: true,
 			ReplicaURL: m.ReplicaURL,
 			Repo:       d.repoForApp(m.AppName),
 			SHA:        m.CommitSHA,

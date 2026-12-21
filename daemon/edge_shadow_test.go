@@ -70,7 +70,7 @@ func TestReplicaWantsSnapshot(t *testing.T) {
 		t.Fatalf("wants=%+v", wants)
 	}
 	w := wants[0]
-	if w.App != "web" || !w.ReadReplica || w.Repo != "acme/web" ||
+	if w.Org != "acme" || w.App != "web" || !w.ReadReplica || w.Repo != "acme/web" ||
 		w.SHA != "deadbeef" || !w.Managed {
 		t.Fatalf("want: %+v", w)
 	}
