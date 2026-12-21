@@ -563,3 +563,45 @@ func TestIdempotentDeployDetectsEnvAndStorageChanges(t *testing.T) {
 		t.Fatalf("sqlite path change: got %v, want ErrReleaseExists", err)
 	}
 }
+
+// GitHub codeload tarballs open with a pax_global_header entry ('g').
+// extractTar must skip it — real gitops fetches were rejected with
+// "unsupported entry type" before this was handled.
+func TestSourceStoreSkipsPaxGlobalHeader(t *testing.T) {
+	store := NewSourceStore(t.TempDir(), 1<<20)
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{
+		Name:       "pax_global_header",
+		Typeflag:   tar.TypeXGlobalHeader,
+		PAXRecords: map[string]string{"comment": "from-codeload"},
+	}); err != nil {
+		t.Fatalf("write pax header: %v", err)
+	}
+	body := []byte("package main\n")
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     "repo-main/app/main.go",
+		Typeflag: tar.TypeReg,
+		Size:     int64(len(body)),
+		Mode:     0o644,
+	}); err != nil {
+		t.Fatalf("write file header: %v", err)
+	}
+	if _, err := tw.Write(body); err != nil {
+		t.Fatalf("write file body: %v", err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("close tar: %v", err)
+	}
+
+	ref, dir, err := store.StageUpload("acme", "web", "", &buf)
+	if err != nil {
+		t.Fatalf("StageUpload with pax_global_header: %v", err)
+	}
+	if !strings.HasPrefix(ref, "sha256:") {
+		t.Fatalf("expected sha256 ref, got %q", ref)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "repo-main/app/main.go")); err != nil {
+		t.Fatalf("expected extracted file: %v", err)
+	}
+}
