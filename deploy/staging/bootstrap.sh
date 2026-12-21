@@ -13,17 +13,24 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 : "${CP_DOMAIN:?set CP_DOMAIN (see .env.example)}"
+: "${CP_HTTPS_PORT:=8443}"
 : "${DAEMON_API_TOKEN:?set DAEMON_API_TOKEN (see .env.example)}"
 EMAIL="${STAGING_EMAIL:-staging@smallcloud.local}"
 ORG_NAME="${STAGING_ORG:-staging}"
 DAEMON_LABEL="${STAGING_DAEMON_LABEL:-staging-daemon-1}"
-CP="https://${CP_DOMAIN}"
+CP="https://${CP_DOMAIN}:${CP_HTTPS_PORT}"
 
 die() { echo "bootstrap: $*" >&2; exit 1; }
 
 command -v curl >/dev/null || die "curl required"
 command -v python3 >/dev/null || die "python3 required (JSON parsing)"
 command -v docker >/dev/null || die "docker required"
+
+# Self-signed CP cert — generate on first run, then trust it for curl.
+if [ ! -f certs/cp.crt ]; then
+  ./gen-certs.sh
+fi
+CURL_OPTS=(--cacert certs/cp.crt -fsS)
 
 # field '<json>' '<dotted.path>' — prints the value at path.
 field() {
@@ -34,27 +41,29 @@ for k in sys.argv[2].split("."):
 print(d)' "$1" "$2"
 }
 
+api() { curl "${CURL_OPTS[@]}" "$@"; }
+
 echo "==> waiting for CP healthz at $CP"
-for i in $(seq 1 60); do
-  if curl -fsS "$CP/healthz" >/dev/null 2>&1; then break; fi
-  if [ "$i" = 60 ]; then die "CP not healthy after 60s — check: docker compose logs smallcloud-cp caddy-cp"; fi
+for i in $(seq 1 90); do
+  if api "$CP/healthz" >/dev/null 2>&1; then break; fi
+  if [ "$i" = 90 ]; then die "CP not healthy after ~3min — check: docker compose logs smallcloud-cp caddy-cp"; fi
   sleep 2
 done
 
 echo "==> creating account ($EMAIL)"
-ACCT_JSON=$(curl -fsS -X POST "$CP/v1/accounts" -H 'Content-Type: application/json' \
+ACCT_JSON=$(api -X POST "$CP/v1/accounts" -H 'Content-Type: application/json' \
   -d "{\"email\":\"$EMAIL\"}")
 TOKEN=$(field "$ACCT_JSON" token)
 ACCT_ID=$(field "$ACCT_JSON" account.id)
 AUTH="Authorization: Bearer $TOKEN"
 
 echo "==> creating org '$ORG_NAME' (compute=linked)"
-ORG_JSON=$(curl -fsS -X POST "$CP/v1/orgs" -H "$AUTH" -H 'Content-Type: application/json' \
+ORG_JSON=$(api -X POST "$CP/v1/orgs" -H "$AUTH" -H 'Content-Type: application/json' \
   -d "{\"name\":\"$ORG_NAME\",\"compute\":\"linked\"}")
 ORG_ID=$(field "$ORG_JSON" id)
 
 echo "==> creating daemon link for org $ORG_ID"
-LINK_JSON=$(curl -fsS -X POST "$CP/v1/links" -H "$AUTH" -H 'Content-Type: application/json' \
+LINK_JSON=$(api -X POST "$CP/v1/links" -H "$AUTH" -H 'Content-Type: application/json' \
   -d "{\"org_id\":\"$ORG_ID\"}")
 CODE=$(field "$LINK_JSON" code)
 
@@ -67,5 +76,5 @@ echo
 echo "bootstrap complete."
 echo "  account token (shown once — store it): $TOKEN"
 echo "  org_id: $ORG_ID   account_id: $ACCT_ID"
-echo "  console: $CP/console"
+echo "  console: $CP/console  (browser will warn — self-signed cert)"
 echo "Verify tunnel: docker compose logs -f smallcloud | grep -i tunnel"
