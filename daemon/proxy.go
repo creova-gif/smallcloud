@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -59,6 +60,15 @@ func (a HTTPAdminApplier) ApplyConfig(_ string, caddyfile string) error {
 		body = cfg
 		contentType = "application/json"
 	}
+	if contentType == "text/caddyfile" {
+		// /load replaces the whole config, so a bare site list resets
+		// the admin endpoint to its :2019 default — stranding any
+		// non-default admin listener (e.g. an isolated second Caddy).
+		// Pin it in a global options block instead.
+		if dir := a.adminDirective(); dir != "" {
+			body = []byte(dir + string(body))
+		}
+	}
 	req, err := http.NewRequest(http.MethodPost, endpoint+"/load", bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build caddy admin request: %w", err)
@@ -78,6 +88,22 @@ func (a HTTPAdminApplier) ApplyConfig(_ string, caddyfile string) error {
 		return fmt.Errorf("caddy admin rejected config (status %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	return nil
+}
+
+// adminDirective renders the Caddyfile global-options block pinning the
+// admin listener to this applier's endpoint. Returns "" when AdminURL
+// carries no host (unparseable or unset) — the adapter then keeps its
+// default, matching prior behavior.
+func (a HTTPAdminApplier) adminDirective() string {
+	u, err := url.Parse(a.AdminURL)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	host := u.Host
+	if u.Port() == "" {
+		host = net.JoinHostPort(u.Hostname(), "2019")
+	}
+	return "{\n\tadmin " + host + "\n}\n"
 }
 
 // emptyAppsConfig fetches the running config and returns it with the apps
@@ -503,6 +529,22 @@ func (r *CaddyRouter) ResumeRoute(orgID, appName string) error {
 // survives the failover. Requires an existing route: a node that never
 // served the app has nothing to hand off. Idempotent.
 func (r *CaddyRouter) SteerRoute(orgID, appName, upstream string) error {
+	return r.steerRoute(orgID, appName, "", upstream)
+}
+
+// InstallSteerRoute is SteerRoute for a node whose route is already
+// gone — a demotion that arrived without a steer addr deletes the
+// route, and the steers-poll backstop (ADR-017) must be able to
+// recreate it. The rebuilt entry carries only domain + steer target;
+// release fields stay empty because no local container serves traffic.
+func (r *CaddyRouter) InstallSteerRoute(orgID, appName, domain, upstream string) error {
+	if domain == "" {
+		return errors.New("domain required")
+	}
+	return r.steerRoute(orgID, appName, domain, upstream)
+}
+
+func (r *CaddyRouter) steerRoute(orgID, appName, domain, upstream string) error {
 	if err := validateTenantSlugs(orgID, appName); err != nil {
 		return err
 	}
@@ -516,7 +558,19 @@ func (r *CaddyRouter) SteerRoute(orgID, appName, upstream string) error {
 	key := tenantKey(orgID, appName)
 	curr, exists := r.routes[key]
 	if !exists {
-		return fmt.Errorf("%w for %s/%s", ErrNoRouteFound, orgID, appName)
+		if domain == "" {
+			return fmt.Errorf("%w for %s/%s", ErrNoRouteFound, orgID, appName)
+		}
+		next := RouteEntry{
+			OrgID: orgID, AppName: appName, Domain: domain,
+			SteerUpstream: upstream, UpdatedAt: time.Now().UTC(),
+		}
+		r.routes[key] = &next
+		if err := r.applyTableLocked(); err != nil {
+			delete(r.routes, key)
+			return err
+		}
+		return nil
 	}
 	if curr.SteerUpstream == upstream {
 		return nil

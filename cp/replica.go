@@ -348,10 +348,20 @@ func (s *Store) DemotionsFor(daemonID string) []ReplicaDemotion {
 	var out []ReplicaDemotion
 	for _, a := range s.replicaAssignments {
 		if a.PrevPrimaryDaemon == daemonID && a.DemotedAt == 0 && replicaClosing(a) {
-			out = append(out, ReplicaDemotion{Org: a.OrgID, App: a.App, FenceToken: a.FenceToken, SteerAddr: a.SteerAddr})
+			out = append(out, ReplicaDemotion{Org: a.OrgID, App: a.App, FenceToken: a.FenceToken, SteerAddr: s.steerAddrFor(a.OrgID+"/"+a.App, a.SteerAddr)})
 		}
 	}
 	return out
+}
+
+// steerAddrFor prefers the promoted node's want-advertised address —
+// authoritative and current — over the assignment's status-reported
+// value, which is the shadow's RO upstream and dies at promotion.
+func (s *Store) steerAddrFor(key, fallback string) string {
+	if w, ok := s.replicaWants[key]; ok && w.SteerAddr != "" {
+		return w.SteerAddr
+	}
+	return fallback
 }
 
 // ackReplicaDemotionLocked stamps the demotion. The row closes —
@@ -736,7 +746,7 @@ func (s *Server) relayReplicaDemote(a ReplicaAssignment) {
 	}
 	body, _ := json.Marshal(map[string]string{
 		"org_id": a.OrgID, "app_name": a.App, "fence_token": a.FenceToken,
-		"steer_addr": a.SteerAddr,
+		"steer_addr": s.store.steerAddrFor(a.OrgID+"/"+a.App, a.SteerAddr),
 	})
 	task := TunnelTask{ID: newID("task"), Method: http.MethodPost,
 		Path: "/v1/internal/demote",

@@ -328,13 +328,30 @@ func (d *Daemon) applyReplicaSteer(st cpSteer) {
 	d.metaMu.RLock()
 	meta, ok := d.appMeta[key]
 	d.metaMu.RUnlock()
-	if !ok || !meta.Demoted {
+	if !ok {
 		return
 	}
-	if route, has := d.router.GetRoute(st.Org, st.App); has && route.SteerUpstream == st.SteerAddr {
+	route, has := d.router.GetRoute(st.Org, st.App)
+	if has && route.SteerUpstream == st.SteerAddr {
 		return
 	}
-	if err := d.router.SteerRoute(st.Org, st.App, st.SteerAddr); err != nil {
+	// Steer applies to demoted metas, and to any meta still holding a
+	// steered route after failback — a shadow that took over a demoted
+	// node's proxy route keeps it fresh instead of going stale.
+	if !meta.Demoted && !(has && route.SteerUpstream != "") {
+		return
+	}
+	var err error
+	if has {
+		err = d.router.SteerRoute(st.Org, st.App, st.SteerAddr)
+	} else {
+		// The demotion deleted the route before the steer target was
+		// known — recreate it from the meta's domain or the backstop
+		// can never heal (observed on staging: edge_steer_failed
+		// "no route registered" left the domain dark).
+		err = d.router.InstallSteerRoute(st.Org, st.App, meta.Domain, st.SteerAddr)
+	}
+	if err != nil {
 		d.audit.Record(AuditEvent{Type: "edge_steer_failed", OrgID: st.Org, AppName: st.App,
 			Detail: "upstream=" + st.SteerAddr + " error=" + err.Error()})
 		return

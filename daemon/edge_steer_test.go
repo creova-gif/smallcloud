@@ -143,12 +143,92 @@ func TestApplyReplicaSteer(t *testing.T) {
 func TestApplyReplicaSteerNoRouteAuditsFailure(t *testing.T) {
 	d, _, _ := promoteTestDaemon(t)
 	d.metaMu.Lock()
+	// Demoted meta without a domain can't rebuild a route — the steer
+	// fails honestly instead of inventing one.
 	d.appMeta[tenantKey("acme", "web")] = AppMeta{OrgID: "acme", AppName: "web", Demoted: true}
 	d.metaMu.Unlock()
 
 	d.applyReplicaSteer(cpSteer{Org: "acme", App: "web", SteerAddr: "http://127.0.0.1:19000"})
 	if !auditHas(d, "edge_steer_failed") {
 		t.Fatal("missing edge_steer_failed audit for route-less steer")
+	}
+}
+
+// A demotion that landed before the steer target was known deletes
+// the route; the steers-poll backstop must resurrect it from the
+// meta's domain or the domain stays dark forever.
+func TestApplyReplicaSteerResurrectsDeletedRoute(t *testing.T) {
+	d, _, _ := promoteTestDaemon(t)
+	seedRoutedPrimary(t, d)
+	d.router.DeleteRoute("acme", "web")
+	d.metaMu.Lock()
+	m := d.appMeta[tenantKey("acme", "web")]
+	m.Demoted = true
+	d.appMeta[tenantKey("acme", "web")] = m
+	d.metaMu.Unlock()
+
+	d.applyReplicaSteer(cpSteer{Org: "acme", App: "web", SteerAddr: "http://127.0.0.1:19000"})
+	route, ok := d.router.GetRoute("acme", "web")
+	if !ok {
+		t.Fatal("steer did not resurrect the deleted route")
+	}
+	if route.Domain != "web.acme.test" || route.SteerUpstream != "http://127.0.0.1:19000" {
+		t.Fatalf("resurrected route: %+v", route)
+	}
+	if !auditHas(d, "edge_route_steered") {
+		t.Fatal("missing edge_route_steered audit")
+	}
+}
+
+// A repeated demotion carrying a steer addr must still apply it —
+// the fast tunnel demote usually lands before CP knows the promoted
+// writer's address, so the steer only arrives on a later directive.
+func TestDemotionRepeatAppliesLateSteer(t *testing.T) {
+	d, _, _ := promoteTestDaemon(t)
+	seedRoutedPrimary(t, d)
+
+	d.applyReplicaDemotion(context.Background(), cpReplicaDemotion{
+		Org: "acme", App: "web", FenceToken: "fence_s",
+	})
+	if _, ok := d.router.GetRoute("acme", "web"); ok {
+		t.Fatal("route survived steerless demotion")
+	}
+
+	// Second demote (poll or tunnel retry) now carries the steer.
+	d.applyReplicaDemotion(context.Background(), cpReplicaDemotion{
+		Org: "acme", App: "web", FenceToken: "fence_s",
+		SteerAddr: "http://127.0.0.1:19000",
+	})
+	route, ok := d.router.GetRoute("acme", "web")
+	if !ok || route.SteerUpstream != "http://127.0.0.1:19000" {
+		t.Fatalf("late steer not applied: %+v", route)
+	}
+}
+
+// After failback a former demoted node can hold a steered route as a
+// shadow — the poll keeps it pointed at the current writer instead of
+// letting it go stale.
+func TestApplyReplicaSteerRefreshesPostFailbackRoute(t *testing.T) {
+	d, _, _ := promoteTestDaemon(t)
+	seedRoutedPrimary(t, d)
+	d.metaMu.Lock()
+	m := d.appMeta[tenantKey("acme", "web")]
+	m.Demoted = true
+	d.appMeta[tenantKey("acme", "web")] = m
+	d.metaMu.Unlock()
+	d.router.SteerRoute("acme", "web", "http://127.0.0.1:19000")
+
+	// Failback: meta is now a shadow, route still steered.
+	d.metaMu.Lock()
+	m = d.appMeta[tenantKey("acme", "web")]
+	m.Demoted, m.Shadow = false, true
+	d.appMeta[tenantKey("acme", "web")] = m
+	d.metaMu.Unlock()
+
+	d.applyReplicaSteer(cpSteer{Org: "acme", App: "web", SteerAddr: "http://127.0.0.1:19001"})
+	route, _ := d.router.GetRoute("acme", "web")
+	if route.SteerUpstream != "http://127.0.0.1:19001" {
+		t.Fatalf("post-failback steer not refreshed: %+v", route)
 	}
 }
 

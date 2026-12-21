@@ -658,6 +658,15 @@ func TestReplicaSteerPropagation(t *testing.T) {
 	edgeWant.FenceToken = fence
 	edgeWant.SteerAddr = "http://127.0.0.1:19001"
 	postWants(t, h, edge.Daemon.ID, edge.Secret, []ReplicaWant{edgeWant}, nil)
+
+	// Once the promoted want advertises its addr, a poll-carried
+	// demotion prefers it over the shadow's stale RO upstream —
+	// the RO container is halted at promotion, so 19000 is dead.
+	_, demotions = pollAssignments(t, h, primary.Daemon.ID, primary.Secret, "")
+	if len(demotions) != 1 || demotions[0].SteerAddr != "http://127.0.0.1:19001" {
+		t.Fatalf("post-confirm demotion steer: %+v", demotions)
+	}
+
 	postReport(t, h, primary.Daemon.ID, primary.Secret, nil, nil,
 		[]replicaDemotionAck{{Org: org.Name, App: "web"}})
 
