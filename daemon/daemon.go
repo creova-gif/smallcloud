@@ -58,6 +58,29 @@ type AppMeta struct {
 	// twin hosted on this daemon for another node's app. Never owns a
 	// route, budget entry, or domain.
 	Shadow bool `json:"shadow,omitempty"`
+	// Repo is the gitops source ref (owner/repo) — persisted on shadow
+	// metas so a promoted node can advertise a fetchable want (P3b).
+	Repo string `json:"repo,omitempty"`
+	// Promoted marks a former shadow that accepted the P3b fence and
+	// flipped to writer (ADR-016): RO container stopped, app container
+	// RW on the restored DB, litestream replicate on the same
+	// replica_url. PromoteFence binds the flip to the CP-issued token.
+	Promoted     bool   `json:"promoted,omitempty"`
+	PromoteFence string `json:"promote_fence,omitempty"`
+	// PromotedDBPath is the host path of the restored DB a promoted
+	// node writes — it lives under the edge replica root, not the
+	// primary resolveHostSQLitePath location.
+	PromotedDBPath string `json:"promoted_db_path,omitempty"`
+	// Demoted marks a previous primary fenced by CP (ADR-016): writes
+	// are fenced off permanently until a fresh deploy or failback —
+	// reconcile never restarts its container or replicate child.
+	Demoted     bool   `json:"demoted,omitempty"`
+	DemoteFence string `json:"demote_fence,omitempty"`
+	// MaxMonthlyUSD/AlertAtPct carry the deploy-time budget cap so a
+	// promoted node (ADR-016) can re-register the same hard stop —
+	// the budget tracker is per-daemon and shadows never had one.
+	MaxMonthlyUSD float64 `json:"max_monthly_usd,omitempty"`
+	AlertAtPct    float64 `json:"alert_at_pct,omitempty"`
 	// LastDrill is the most recent failover-drill receipt (EXP-E) —
 	// persisted so the measured RPO survives restarts and surfaces in
 	// status/console (MOAT-TRUST-04).
@@ -85,6 +108,8 @@ type AppStatus struct {
 	Visibility    string             `json:"visibility,omitempty"`
 	SourceRef     string             `json:"source_ref,omitempty"`
 	Shadow        bool               `json:"shadow,omitempty"`
+	Promoted      bool               `json:"promoted,omitempty"`
+	Demoted       bool               `json:"demoted,omitempty"`
 	LastDrill     *DrillReceipt      `json:"last_drill,omitempty"`
 	DrillHistory  []DrillReceipt     `json:"drill_history,omitempty"`
 }
@@ -192,6 +217,7 @@ type Daemon struct {
 	edgeGuardOnce  sync.Once
 	edgeGuardMu    sync.Mutex
 	edgeRouteSig   string
+	promoteAudit   promoteAuditDedup
 }
 
 // egressConfig is the daemon-level EdgeGate wiring (SMALLCLOUD_EGRESS=
@@ -415,13 +441,25 @@ func (d *Daemon) ReconcileReplicas() {
 	}
 	d.metaMu.RUnlock()
 	for _, m := range metas {
-		if m.ReplicaURL == "" {
+		// Shadows are restore-only (ADR-014): a replicate child here
+		// would be a second writer to the primary's replica prefix —
+		// stale generations could be pushed back and served by the
+		// restore loop. Demoted metas keep ReplicaURL for forensics
+		// but must never restart a writer either (ADR-016).
+		if m.ReplicaURL == "" || m.Demoted || m.Shadow {
 			continue
 		}
-		dbPath := d.resolveHostSQLitePath(m.OrgID, m.AppName, m.SQLitePath)
-		if _, err := d.secureSQLiteHostPath(m.OrgID, m.AppName, dbPath); err != nil {
+		dbPath := m.PromotedDBPath
+		var pathErr error
+		if dbPath == "" {
+			dbPath = d.resolveHostSQLitePath(m.OrgID, m.AppName, m.SQLitePath)
+			_, pathErr = d.secureSQLiteHostPath(m.OrgID, m.AppName, dbPath)
+		} else {
+			_, pathErr = d.securePromotedDBPath(m.OrgID, m.AppName, dbPath)
+		}
+		if pathErr != nil {
 			d.audit.Record(AuditEvent{Type: "litestream_degraded", OrgID: m.OrgID,
-				AppName: m.AppName, Detail: "sqlite path rejected: " + err.Error()})
+				AppName: m.AppName, Detail: "sqlite path rejected: " + pathErr.Error()})
 			continue
 		}
 		safeURL, err := d.secureReplicaURL(m.OrgID, m.AppName, m.ReplicaURL)
@@ -899,6 +937,10 @@ func (d *Daemon) ensureReleaseRunning(ctx context.Context, route RouteEntry, rel
 	if port == 0 {
 		return false, fmt.Errorf("cannot parse upstream port %q", upstream)
 	}
+	sqliteHost := meta.PromotedDBPath
+	if sqliteHost == "" {
+		sqliteHost = d.resolveHostSQLitePath(route.OrgID, route.AppName, meta.SQLitePath)
+	}
 	newUpstream, err := rt.Start(ctx, ContainerSpec{
 		OrgID:          route.OrgID,
 		AppName:        route.AppName,
@@ -908,7 +950,7 @@ func (d *Daemon) ensureReleaseRunning(ctx context.Context, route RouteEntry, rel
 		CPUMillicores:  meta.CPUMillicores,
 		MemoryMB:       meta.MemoryMB,
 		SQLitePath:     meta.SQLitePath,
-		SQLiteHostPath: d.resolveHostSQLitePath(route.OrgID, route.AppName, meta.SQLitePath),
+		SQLiteHostPath: sqliteHost,
 		Healthcheck:    meta.Healthcheck,
 		Env:            d.containerEnv(route.OrgID, route.AppName, meta.Env),
 	})
@@ -1194,8 +1236,23 @@ func (d *Daemon) secureSQLiteHostPath(orgID, appName, hostPath string) (string, 
 	if hostPath == "" {
 		return "", nil
 	}
-	tenantRoot := filepath.Join(d.storage.ReplicaDir(), "hostdata", orgID, appName)
-	absRoot, err := filepath.Abs(tenantRoot)
+	return securePathUnderTenant(filepath.Join(d.storage.ReplicaDir(), "hostdata", orgID, appName), hostPath)
+}
+
+// securePromotedDBPath confines a promoted node's live DB path to its
+// edge-replica subtree (ADR-016) — same guarantees as
+// secureSQLiteHostPath, different root.
+func (d *Daemon) securePromotedDBPath(orgID, appName, hostPath string) (string, error) {
+	if hostPath == "" {
+		return "", nil
+	}
+	return securePathUnderTenant(filepath.Join(d.storage.ReplicaDir(), "edge", orgID, appName), hostPath)
+}
+
+// securePathUnderTenant is the shared containment check: lexical +
+// resolved containment under root, no symlink escape.
+func securePathUnderTenant(root, hostPath string) (string, error) {
+	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return "", err
 	}
@@ -1530,8 +1587,16 @@ func (d *Daemon) deployWithSourceNS(cfg *config.Config, releaseID, sourceRef, or
 		MemoryMB:      cfg.Resources.MemoryMB,
 		Env:           cfg.Env,
 		SourceRef:     sourceRef,
-		Visibility:    prevMeta.Visibility,
-		ShareHashes:   prevMeta.ShareHashes,
+		MaxMonthlyUSD: cfg.Budget.MaxMonthlyUSD,
+		AlertAtPct:    cfg.Budget.AlertAtPct,
+		// A redeploy on a promoted node (ADR-016) stays the writer and
+		// must keep writing the promoted DB path — dropping it would
+		// silently point sqlite at an empty hostdata file. The fence
+		// token itself is not carried: its cycle already closed.
+		Promoted:       prevMeta.Promoted,
+		PromotedDBPath: prevMeta.PromotedDBPath,
+		Visibility:     prevMeta.Visibility,
+		ShareHashes:    prevMeta.ShareHashes,
 		// Carry release spec snapshots forward — rebuilding the map
 		// each deploy would orphan every older release's spec, and a
 		// standby/rollback restart would silently inherit the newest
@@ -1975,6 +2040,8 @@ func (d *Daemon) Status(orgID, appName string) (AppStatus, error) {
 	visibility := meta.Visibility
 	sourceRef := meta.SourceRef
 	shadow := meta.Shadow
+	promoted := meta.Promoted
+	demoted := meta.Demoted
 	var lastDrill *DrillReceipt
 	if meta.LastDrill != nil {
 		r := *meta.LastDrill
@@ -1991,9 +2058,19 @@ func (d *Daemon) Status(orgID, appName string) (AppStatus, error) {
 			EdgeReplica: d.edgeReplicaStatus(tenantKey(orgID, appName)),
 		}, nil
 	}
+	if demoted {
+		// A fenced previous primary has no route and no budget —
+		// report the demotion honestly instead of ErrNoRouteFound.
+		return AppStatus{
+			OrgID: orgID, AppName: appName, Demoted: true,
+		}, nil
+	}
 
-	budgetState, ok := d.budget.State(orgID, appName)
-	if !ok {
+	budgetState, hasBudget := d.budget.State(orgID, appName)
+	if !hasBudget && !promoted {
+		// A promoted app (ADR-016) has a route but may lack a budget
+		// entry when its deploy spec predates budget fields — report
+		// it honestly rather than 404ing a live route.
 		return AppStatus{}, fmt.Errorf("%w for %s/%s", ErrNoRouteFound, orgID, appName)
 	}
 	route, ok := d.router.GetRoute(orgID, appName)
@@ -2013,6 +2090,7 @@ func (d *Daemon) Status(orgID, appName string) (AppStatus, error) {
 		Usage:         d.usageFor(orgID, appName),
 		Visibility:    visibility,
 		SourceRef:     sourceRef,
+		Promoted:      promoted,
 		LastDrill:     lastDrill,
 		DrillHistory:  drillHistory,
 	}, nil
@@ -2096,6 +2174,9 @@ func (d *Daemon) ListApps() []AppStatus {
 			LastSnapshot: snap,
 			Visibility:   meta.Visibility,
 			SourceRef:    meta.SourceRef,
+			Shadow:       meta.Shadow,
+			Promoted:     meta.Promoted,
+			Demoted:      meta.Demoted,
 			LastDrill:    lastDrill,
 			DrillHistory: append([]DrillReceipt(nil), meta.DrillHistory...),
 		})

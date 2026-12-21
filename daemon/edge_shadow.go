@@ -33,6 +33,17 @@ type replicaWant struct {
 	Repo        string `json:"repo,omitempty"`
 	SHA         string `json:"sha,omitempty"`
 	Managed     bool   `json:"managed_bucket,omitempty"`
+	// FenceToken is echoed only by a promoted node — CP confirms the
+	// P3b fence cycle on it (ADR-016).
+	FenceToken string `json:"fence_token,omitempty"`
+}
+
+// replicaDemotionAck tells CP this daemon applied a demotion
+// directive — its app meta is marked Demoted and it will never
+// resume writes (ADR-016).
+type replicaDemotionAck struct {
+	Org string `json:"org"`
+	App string `json:"app"`
 }
 
 // replicaAppStatus is this daemon's live shadow-replica state for one
@@ -56,10 +67,12 @@ func (d *Daemon) repoForApp(appName string) string {
 	return ""
 }
 
-// replicaWantsSnapshot builds the wants + live shadow-status payload
-// from appMeta. Shadow entries are excluded from wants (a replica node
-// doesn't re-advertise the app it shadows).
-func (d *Daemon) replicaWantsSnapshot() (wants []replicaWant, statuses []replicaAppStatus) {
+// replicaWantsSnapshot builds the wants + live shadow-status +
+// demotion-ack payload from appMeta. Shadow entries are excluded from
+// wants (a replica node doesn't re-advertise the app it shadows);
+// demoted metas are excluded too — a fenced previous primary is not
+// a writer and must not re-advertise the want (ADR-016).
+func (d *Daemon) replicaWantsSnapshot() (wants []replicaWant, statuses []replicaAppStatus, demoted []replicaDemotionAck) {
 	d.metaMu.RLock()
 	metas := make([]AppMeta, 0, len(d.appMeta))
 	for _, m := range d.appMeta {
@@ -68,6 +81,10 @@ func (d *Daemon) replicaWantsSnapshot() (wants []replicaWant, statuses []replica
 	d.metaMu.RUnlock()
 	for _, m := range metas {
 		if m.Preview != nil {
+			continue
+		}
+		if m.Demoted {
+			demoted = append(demoted, replicaDemotionAck{Org: m.OrgID, App: m.AppName})
 			continue
 		}
 		if m.Shadow {
@@ -86,15 +103,26 @@ func (d *Daemon) replicaWantsSnapshot() (wants []replicaWant, statuses []replica
 			continue
 		}
 		managed := m.ReplicaURL != "" && m.ReplicaURL == d.managedReplicaURL(m.OrgID, m.AppName)
-		wants = append(wants, replicaWant{
+		w := replicaWant{
 			Org: m.OrgID, App: m.AppName, ReadReplica: true,
 			ReplicaURL: m.ReplicaURL,
-			Repo:       d.repoForApp(m.AppName),
+			Repo:       firstNonEmpty(m.Repo, d.repoForApp(m.AppName)),
 			SHA:        m.CommitSHA,
 			Managed:    managed,
-		})
+		}
+		if m.Promoted {
+			w.FenceToken = m.PromoteFence
+		}
+		wants = append(wants, w)
 	}
-	return wants, statuses
+	return wants, statuses, demoted
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 // replicaReportLoop posts wants + shadow statuses to CP on tunnel
@@ -105,8 +133,8 @@ func (d *Daemon) replicaReportLoop(ctx context.Context) {
 	// tells CP this daemon's wants/shadows are gone, so stale
 	// assignments get reconciled instead of lingering forever.
 	report := func() {
-		wants, statuses := d.replicaWantsSnapshot()
-		d.postReplicaReport(wants, statuses)
+		wants, statuses, demoted := d.replicaWantsSnapshot()
+		d.postReplicaReport(wants, statuses, demoted)
 	}
 	report()
 	ticker := time.NewTicker(replicaReportInterval)
@@ -123,7 +151,15 @@ func (d *Daemon) replicaReportLoop(ctx context.Context) {
 
 const replicaReportInterval = 2 * time.Minute
 
-func (d *Daemon) postReplicaReport(wants []replicaWant, statuses []replicaAppStatus) {
+// reportReplicasNow fires one wants report off the ticker — used after
+// a demotion so the ack reaches CP without waiting a full interval
+// (ADR-016).
+func (d *Daemon) reportReplicasNow() {
+	wants, statuses, demoted := d.replicaWantsSnapshot()
+	d.postReplicaReport(wants, statuses, demoted)
+}
+
+func (d *Daemon) postReplicaReport(wants []replicaWant, statuses []replicaAppStatus, demoted []replicaDemotionAck) {
 	d.cloudMu.Lock()
 	link := d.cloudLink
 	d.cloudMu.Unlock()
@@ -131,7 +167,7 @@ func (d *Daemon) postReplicaReport(wants []replicaWant, statuses []replicaAppSta
 		return
 	}
 	body, _ := json.Marshal(map[string]any{
-		"wants": wants, "replicas": statuses,
+		"wants": wants, "replicas": statuses, "demoted": demoted,
 	})
 	req, err := http.NewRequest(http.MethodPost, link.CPURL+"/v1/daemons/replica-wants", bytes.NewReader(body))
 	if err != nil {
@@ -148,7 +184,9 @@ func (d *Daemon) postReplicaReport(wants []replicaWant, statuses []replicaAppSta
 
 // --- assignments ---------------------------------------------------------
 
-// cpReplicaAssignment is one CP-issued placement row.
+// cpReplicaAssignment is one CP-issued placement row. State/FenceToken
+// carry the P3b fence lifecycle (ADR-016): fenced/promoted rows direct
+// this daemon to promote its shadow to writer.
 type cpReplicaAssignment struct {
 	Org        string          `json:"org"`
 	App        string          `json:"app"`
@@ -156,17 +194,24 @@ type cpReplicaAssignment struct {
 	SHA        string          `json:"sha"`
 	ReplicaURL string          `json:"replica_url"`
 	Managed    bool            `json:"managed_bucket"`
+	State      string          `json:"state"`
+	FenceToken string          `json:"fence_token"`
 	DeploySpec json.RawMessage `json:"deploy_spec,omitempty"`
 }
 
+// cpReplicaDemotion is the CP→daemon directive ordering this daemon
+// (as fenced previous primary) to stop writes and re-restore.
+type cpReplicaDemotion struct {
+	Org        string `json:"org"`
+	App        string `json:"app"`
+	FenceToken string `json:"fence_token"`
+}
+
 // fetchReplicaAssignmentsLoop polls CP for this daemon's assignments
-// and shadow-deploys each. Runs only when the daemon advertises
-// edge_reads capability (SMALLCLOUD_EDGE_READS) — CP may still send
-// rows; we just never ask.
+// and demotion directives. Every linked daemon polls — a fenced
+// primary must hear its demotion even without the edge_reads
+// capability (ADR-016); assignment application stays edge-gated.
 func (d *Daemon) fetchReplicaAssignmentsLoop(ctx context.Context) {
-	if !edgeReadsEnabled() {
-		return
-	}
 	for {
 		d.syncReplicaAssignments(ctx)
 		select {
@@ -186,8 +231,12 @@ func (d *Daemon) syncReplicaAssignments(ctx context.Context) {
 	if link == nil {
 		return
 	}
+	caps := ""
+	if edgeReadsEnabled() {
+		caps = "edge_reads"
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		link.CPURL+"/v1/daemons/replica-assignments?caps=edge_reads", nil)
+		link.CPURL+"/v1/daemons/replica-assignments?caps="+caps, nil)
 	if err != nil {
 		return
 	}
@@ -203,8 +252,17 @@ func (d *Daemon) syncReplicaAssignments(ctx context.Context) {
 	}
 	var out struct {
 		Assignments []cpReplicaAssignment `json:"assignments"`
+		Demotions   []cpReplicaDemotion   `json:"demotions"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+		return
+	}
+	// Demotion directives apply on every daemon — this is how a fenced
+	// previous primary learns to stop writes (ADR-016).
+	for _, dm := range out.Demotions {
+		d.applyReplicaDemotion(ctx, dm)
+	}
+	if !edgeReadsEnabled() {
 		return
 	}
 	assigned := make(map[string]bool)
@@ -251,7 +309,8 @@ func (d *Daemon) removeShadow(key string) {
 
 // applyReplicaAssignment shadow-deploys one assignment. Idempotent:
 // a live shadow with the same SHA is left alone; a newer SHA
-// restage+restarts via the supervisor's generation check.
+// restage+restarts via the supervisor's generation check. Fenced or
+// promoted rows (P3b, ADR-016) redirect to the promotion path.
 func (d *Daemon) applyReplicaAssignment(ctx context.Context, a cpReplicaAssignment) {
 	if a.Org == "" || a.App == "" {
 		return
@@ -260,6 +319,10 @@ func (d *Daemon) applyReplicaAssignment(ctx context.Context, a cpReplicaAssignme
 	d.metaMu.RLock()
 	meta, exists := d.appMeta[key]
 	d.metaMu.RUnlock()
+	if (a.State == "fenced" || a.State == "promoted") && a.FenceToken != "" {
+		d.maybePromoteShadow(ctx, a, meta, exists)
+		return
+	}
 	if exists && meta.Shadow && meta.CommitSHA == a.SHA && meta.SourceRef != "" {
 		// Idempotent only while the supervisor still holds a live
 		// entry — after a daemon restart the meta survives but the
@@ -341,6 +404,8 @@ func (d *Daemon) shadowDeploy(ctx context.Context, a cpReplicaAssignment, spec A
 		AppDir:             dir, SourceRef: ref, CommitSHA: a.SHA,
 		CPUMillicores: spec.CPUMillicores, MemoryMB: spec.MemoryMB,
 		Env: spec.Env, Shadow: true,
+		Repo:   a.Repo,
+		Domain: spec.Domain,
 	}
 	releaseID := "edge-" + shortSHA(a.SHA)
 	inputs, ctr, port, ok := d.edgeReplicaInputs(a.Org, a.App, meta, cfg, dir, releaseID)

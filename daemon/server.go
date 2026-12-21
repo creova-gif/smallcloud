@@ -127,6 +127,7 @@ func (d *Daemon) HandlerWithAuth(token string) http.Handler {
 	mux.HandleFunc("GET /v1/bindings", d.handleListBindings)
 	mux.HandleFunc("DELETE /v1/bindings", d.handleDeleteBinding)
 	mux.HandleFunc("GET /v1/internal/deploy-spec", d.handleDeploySpec)
+	mux.HandleFunc("POST /v1/internal/demote", d.handleInternalDemote)
 	mux.HandleFunc("POST /v1/drill", d.handleDrill)
 	mux.HandleFunc("GET /v1/cloud/link", d.handleGetCloudLink)
 	mux.HandleFunc("POST /v1/cloud/link", d.handlePostCloudLink)

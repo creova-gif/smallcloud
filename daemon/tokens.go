@@ -280,6 +280,7 @@ var scopedOrgRoutes = map[string]bool{
 	"GET /v1/alert-channels": true, "PUT /v1/alert-channels": true, "DELETE /v1/alert-channels": true,
 	"GET /v1/bindings": true, "PUT /v1/bindings": true, "DELETE /v1/bindings": true,
 	"GET /v1/internal/deploy-spec": true, // CP relay → edge replica spec (ADR-014)
+	"POST /v1/internal/demote":     true, // CP relay → fenced-primary demotion (ADR-016)
 	"GET /v1/export":               true, // org offboarding bundle — own-org data only
 	"GET /v1/tokens":               true, "PUT /v1/tokens": true, "DELETE /v1/tokens": true,
 }

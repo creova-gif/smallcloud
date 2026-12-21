@@ -212,6 +212,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/apps/{org}/{app}/env/reveal", s.handleAppEnvReveal)
 	mux.HandleFunc("POST /v1/apps/{org}/{app}/budget", s.handleAppBudget)
 	mux.HandleFunc("POST /v1/apps/{org}/{app}/restore", s.handleAppRestore)
+	mux.HandleFunc("POST /v1/apps/{org}/{app}/promote", s.handleAppPromote)
+	mux.HandleFunc("GET /v1/apps/{org}/{app}/failover", s.handleAppFailover)
 	mux.HandleFunc("GET /v1/apps/{org}/{app}/previews", s.handleAppPreviewsList)
 	mux.HandleFunc("POST /v1/apps/{org}/{app}/previews", s.handleAppPreviewCreate)
 	mux.HandleFunc("DELETE /v1/apps/{org}/{app}/previews", s.handleAppPreviewDelete)

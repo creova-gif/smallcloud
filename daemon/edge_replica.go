@@ -331,6 +331,48 @@ func (s *EdgeReplicaSupervisor) stopReplica(e *edgeReplica) {
 	}
 }
 
+// Halt stops the replica's restore loop and RO container for a P3b
+// promotion (ADR-016) but keeps the entry, the restored DB file, and
+// the rendered yml — the promoted node's writer container and
+// litestream child take over those paths. State reports "halted" so
+// read-routing never selects the dead upstream. Returns the halted
+// entry (db path, port reservation, yml) or nil when no replica
+// exists for the key.
+func (s *EdgeReplicaSupervisor) Halt(key string) *edgeReplica {
+	s.mu.Lock()
+	e, ok := s.reps[key]
+	s.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	s.stopReplica(e)
+	e.mu.Lock()
+	e.state = "halted"
+	e.mu.Unlock()
+	return e
+}
+
+// Release drops a halted entry after promotion (ADR-016): stops any
+// leftover state, frees the port reservation, and deletes the rendered
+// restore config — but KEEPS the restored DB file, which the promoted
+// node's writer container and litestream child now own. Remove would
+// delete that live database.
+func (s *EdgeReplicaSupervisor) Release(key string) {
+	s.mu.Lock()
+	e, ok := s.reps[key]
+	delete(s.reps, key)
+	s.mu.Unlock()
+	if !ok {
+		return
+	}
+	s.stopReplica(e)
+	if s.releasePort != nil && e.port > 0 {
+		s.releasePort(e.port)
+	}
+	_ = os.Remove(e.ymlPath)
+	_ = os.Remove(e.dbPath + ".incoming")
+}
+
 // Remove stops the replica, releases its port reservation, and deletes
 // the rendered config (it can embed replica credentials).
 func (s *EdgeReplicaSupervisor) Remove(key string) {
@@ -450,6 +492,11 @@ func (d *Daemon) edgeReplicaContainerSpec(cfg *config.Config, buildDir, releaseI
 // replicaURL is meta-authoritative like startReplica — the managed
 // bucket URL may be injected at deploy when config left it unset.
 func (d *Daemon) edgeReplicaInputs(orgID, appName string, meta AppMeta, cfg *config.Config, buildDir, releaseID string) (ReplicaSpec, ContainerSpec, int, bool) {
+	// Promoted metas are writers (ADR-016) — never re-enter RO replica
+	// mode against a node's own primary DB.
+	if meta.Promoted || meta.Demoted {
+		return ReplicaSpec{}, ContainerSpec{}, 0, false
+	}
 	if !edgeReadsEnabled() || !meta.ReadReplicas {
 		return ReplicaSpec{}, ContainerSpec{}, 0, false
 	}
@@ -485,11 +532,10 @@ func (d *Daemon) edgeReplicaInputs(orgID, appName string, meta AppMeta, cfg *con
 		dir = meta.AppDir
 	}
 	port := d.allocatePort(d.seq)
-	ctr := d.edgeReplicaContainerSpec(cfg, dir, releaseID, "", port)
 	// Host path for the restored DB — mirror under edge/<org>/<app> so
 	// the container sees it at its configured sqlite_path.
 	hostDB := filepath.Join(d.storage.ReplicaDir(), "edge", orgID, appName, filepath.Base(strings.TrimSpace(sqlitePath)))
-	ctr.SQLiteHostPath = hostDB
+	var ctr ContainerSpec
 	if cfg == nil {
 		// restartEdgeReplica path: rebuild cfg-shaped fields from meta.
 		ctr = ContainerSpec{
@@ -506,6 +552,9 @@ func (d *Daemon) edgeReplicaInputs(orgID, appName string, meta AppMeta, cfg *con
 		}
 		ro["SC_READ_REPLICA"] = "1"
 		ctr.Env = ro
+	} else {
+		ctr = d.edgeReplicaContainerSpec(cfg, dir, releaseID, "", port)
+		ctr.SQLiteHostPath = hostDB
 	}
 	return spec, ctr, port, true
 }

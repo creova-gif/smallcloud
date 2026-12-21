@@ -210,6 +210,9 @@ type Store struct {
 	// replicaSpecs caches relayed deploy specs in memory only — they
 	// carry sealed app env and must never reach the durable snapshot.
 	replicaSpecs map[string]cachedReplicaSpec
+	// failoverReceipts is the bounded P3b evidence log (ADR-016):
+	// fence→promote→demote timings per completed failover, capped at 50.
+	failoverReceipts []FailoverReceipt
 	// hostedEnabled mirrors Server.SetHostedEnabled for store-level
 	// gates (replica auto-assign) that can't see the Server.
 	hostedEnabled bool
@@ -241,14 +244,15 @@ type persisted struct {
 	RepoVerified map[string]map[string]bool  `json:"repo_verified,omitempty"`
 	// RepoClaimProofs maps repo → daemonID → the claimant's webhook
 	// proof (HMAC of the repo name keyed by its webhook secret).
-	RepoClaimProofs map[string]map[string]string `json:"repo_claim_proofs,omitempty"`
-	Subs            map[string]Subscription      `json:"subs"`
-	Metering        []MeteredSpend               `json:"metering"`
-	Buckets         map[string]ManagedBucket     `json:"buckets"`
-	Placements      map[string]Placement         `json:"placements"`
-	GitHubApps      map[string]OrgGitHubApp      `json:"github_apps,omitempty"`
-	ReplicaWants    map[string]ReplicaWant       `json:"replica_wants,omitempty"`
-	ReplicaAssigns  map[string]ReplicaAssignment `json:"replica_assignments,omitempty"`
+	RepoClaimProofs  map[string]map[string]string `json:"repo_claim_proofs,omitempty"`
+	Subs             map[string]Subscription      `json:"subs"`
+	Metering         []MeteredSpend               `json:"metering"`
+	Buckets          map[string]ManagedBucket     `json:"buckets"`
+	Placements       map[string]Placement         `json:"placements"`
+	GitHubApps       map[string]OrgGitHubApp      `json:"github_apps,omitempty"`
+	ReplicaWants     map[string]ReplicaWant       `json:"replica_wants,omitempty"`
+	ReplicaAssigns   map[string]ReplicaAssignment `json:"replica_assignments,omitempty"`
+	FailoverReceipts []FailoverReceipt            `json:"failover_receipts,omitempty"`
 }
 
 func NewStore(path string) *Store {
@@ -430,6 +434,9 @@ func (s *Store) applyPersisted(p *persisted) {
 	if p.ReplicaAssigns != nil {
 		s.replicaAssignments = p.ReplicaAssigns
 	}
+	if p.FailoverReceipts != nil {
+		s.failoverReceipts = p.FailoverReceipts
+	}
 }
 
 // persistLocked writes the durable snapshot. Caller holds s.mu. Unlike the
@@ -445,6 +452,7 @@ func (s *Store) persistLocked() error {
 		Metering: s.metering, Buckets: s.buckets, Placements: s.placements,
 		GitHubApps:   s.githubApps,
 		ReplicaWants: s.replicaWants, ReplicaAssigns: s.replicaAssignments,
+		FailoverReceipts: s.failoverReceipts,
 	})
 	if err != nil {
 		s.lastPersistErr = err

@@ -4,7 +4,7 @@
 # Rules: never claim a level without an evidence reference; update on every
 # meaningful merge. See docs/strategy/COMPETITIVE_MOATS.md for narrative.
 version: 1
-updated: "2026-12-03"
+updated: "2026-12-21"
 moats:
   - id: MOAT-PROC-01
     name: Deterministic deploy-and-verify pipeline
@@ -23,6 +23,8 @@ moats:
       - cli eval-saas harness: deploy→mutate→rollback→verify WAL bytes
       - daemon/edge_replica.go restore-loop + RO instance (edge P1)
       - daemon/edge_shadow.go CP-driven shadow replica placement (edge P3a, ADR-014)
+      - daemon/edge_promote.go + daemon/demote.go fenced failover promotion/demotion (edge P3b, ADR-016)
+      - cp/replica.go promote endpoint + fence token + demotion channel + failover receipts
       - pkg/githubapp + daemon gitops deploy path (EXP-F P1–P3)
       - deploy/staging compose stack — hosted CP + workload daemon + dual-Caddy edges for soak
     code_locations:
@@ -31,6 +33,9 @@ moats:
       - daemon/litestream.go
       - daemon/edge_replica.go
       - daemon/edge_shadow.go
+      - daemon/edge_promote.go
+      - daemon/demote.go
+      - cp/replica.go
       - cli/cli.go
     maturity: M2
     maturity_note: >-
@@ -47,8 +52,9 @@ moats:
     commercial_value: "core paid tier justification; reduces support burden per tenant"
     risks:
       - "Litestream restore correctness under real network partitions unproven at scale"
-      - "Shadow replicas placed but unreachable by traffic; fenced failover (P3b) unbuilt pending soak"
-    next_milestone: "P3a soak on deploy/staging (or production) → P3b fenced failover drill + traffic steering to edge replicas"
+      - "P3b fenced promotion is unit-verified but not yet drilled on staging; split-brain window unmeasured in production"
+      - "Traffic steering to the promoted node (DNS/LB cutover) unbuilt — promotion is reachable, not routed"
+    next_milestone: "P3b promote drill on deploy/staging → traffic steering to promoted edge + failback path"
 
   - id: MOAT-COMP-02
     name: Hard-cap billing and sovereign edge footprint
@@ -198,26 +204,30 @@ moats:
       - P2 GET/HEAD split + lag guard (Caddy @reads matcher)
       - P3a CP-driven shadow placement (ADR-014): replica_wants/assignments,
         daemon-authed spec pull, managed-bucket-only, routeless RO twin
+      - P3b fenced failover promotion (ADR-016): CP fence token, want-confirmed
+        promotion, poll+tunnel demotion channel, failover receipts
     code_locations:
       - daemon/edge_replica.go
       - daemon/edge_shadow.go
+      - daemon/edge_promote.go
+      - daemon/demote.go
       - cp/replica.go
       - pkg/config/config.go
     maturity: M2
-    maturity_note: "P1+P2+P3a shipped: same-node replicas serve GET/HEAD; CP can now place shadow replicas on other edge daemons. Placement is unit-verified end-to-end (fake tunnel); no production measurement, P3b failover gated."
+    maturity_note: "P1+P2+P3a+P3b shipped: same-node replicas serve GET/HEAD; CP places shadow replicas on other edge daemons and can fence-promote one to writer with mandatory demotion of the old primary. Unit-verified end-to-end (fake tunnel + stub runtime); no production drill or cost/latency measurement yet."
     evaluation:
-      method: "edge_replica_test.go + edge_shadow_test.go + cp/replica_test.go; pending production latency/cost measurement"
+      method: "edge_replica_test.go + edge_shadow_test.go + edge_promote_test.go + cp/replica_test.go; pending production latency/cost measurement and staging drill"
       baseline: "single primary serving all reads"
-      acceptance_threshold: "GET/HEAD served from replica with lag guard; measured p95 read latency improvement"
-      latest_result: "P3a: wants→auto-assign→deploy-spec relay→shadow deploy verified in cp/replica_test.go (incl. spec cache, withdrawal, status reports); daemon-side guards unit-tested"
+      acceptance_threshold: "GET/HEAD served from replica with lag guard; measured p95 read latency improvement; drill receipt with bounded split_brain_window_ms"
+      latest_result: "P3b: fence→promote→demote→receipt cycle verified in cp/replica_test.go (incl. health-report race guard); daemon promote/demote paths unit-tested with stub runtime + fake litestream"
     evidence:
-      - "PRs #17, #21, #28; docs/designs/edge-read-replicas.md; docs/adr/014-edge-replica-shadow-deploy.md"
+      - "PRs #17, #21, #28, #30; docs/designs/edge-read-replicas.md; docs/adr/014-edge-replica-shadow-deploy.md; docs/adr/016-edge-replica-failover-promotion.md"
     commercial_value: "margin expansion + tier differentiator at scale"
     risks:
       - "Stale-read semantics must be opt-in and bounded (P2 lag guard)"
       - "Restore bandwidth cost may exceed savings for low-traffic apps"
-      - "P3a replicas are reachable but not yet traffic-steered — value is placement readiness + health visibility, not served reads"
-    next_milestone: "P3b fenced failover (drill-first) + traffic steering to edge replicas + production cost/latency measurement"
+      - "P3a/P3b replicas are reachable and promotable but not yet traffic-steered — value is placement readiness + health visibility + fenced failover capability, not served reads at distance"
+    next_milestone: "P3b drill on staging (failover receipt with measured split_brain_window_ms) + traffic steering to edge replicas + production cost/latency measurement"
 
   - id: MOAT-NET-06
     name: GitHub-native workflow gravity
