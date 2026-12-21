@@ -234,6 +234,13 @@ func (s *SourceStore) extractTar(r io.Reader, stageDir string) (int64, error) {
 			}
 			return n, fmt.Errorf("%w: read tar: %v", ErrSourceInvalid, err)
 		}
+		// PAX global headers ('g') precede real entries in tarballs
+		// produced by git/codeload — metadata, not files. Per-file 'x'
+		// headers are already merged into the following entry by
+		// archive/tar and never surface here.
+		if hdr.Typeflag == tar.TypeXGlobalHeader {
+			continue
+		}
 		if entries++; entries > maxTarEntries {
 			return n, ErrSourceTooLarge
 		}
