@@ -16,13 +16,16 @@ if HAS_FASTAPI and HAS_HTTPX:
     from fastapi.testclient import TestClient
 
 
-def _load_app_module(db_path: str) -> types.ModuleType:
+def _load_app_module(db_path: str, read_replica: bool = False) -> types.ModuleType:
     app_path = pathlib.Path(__file__).resolve().with_name("app.py")
     spec = importlib.util.spec_from_file_location("smallcloud_fastapi_sqlite_app", app_path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Unable to load {app_path}")
     module = importlib.util.module_from_spec(spec)
-    with mock.patch.dict(os.environ, {"SMALLCLOUD_SQLITE_PATH": db_path}):
+    env = {"SMALLCLOUD_SQLITE_PATH": db_path}
+    if read_replica:
+        env["SC_READ_REPLICA"] = "1"
+    with mock.patch.dict(os.environ, env):
         spec.loader.exec_module(module)
     return module
 
@@ -79,6 +82,43 @@ class TestFastAPIApp(unittest.TestCase):
             with sqlite3.connect(db_path) as conn:
                 rows = conn.execute("SELECT id, org_id, name FROM items;").fetchall()
                 self.assertEqual(rows, [(body["id"], "acme", "widget")])
+
+    @unittest.skipUnless(HAS_FASTAPI and HAS_HTTPX, "fastapi or httpx is not installed")
+    def test_read_replica_mode_serves_reads_and_rejects_writes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "app.db")
+            primary = _load_app_module(db_path)
+            primary._init_db()
+            conn = sqlite3.connect(db_path)
+            conn.execute("INSERT INTO items (org_id, name) VALUES ('acme', 'widget');")
+            conn.commit()
+            # immutable=1 reads bypass the WAL — checkpoint so the row is
+            # in the main db file, matching a litestream-restored replica.
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            conn.close()
+
+            replica = _load_app_module(db_path, read_replica=True)
+            with TestClient(replica.app) as client:
+                health_res = client.get("/healthz")
+                self.assertEqual(health_res.status_code, 200)
+
+                list_res = client.get("/items")
+                self.assertEqual(list_res.status_code, 200)
+                self.assertEqual(
+                    list_res.json(),
+                    [{"id": 1, "org_id": "acme", "name": "widget"}],
+                )
+
+                create_res = client.post(
+                    "/items",
+                    json={"org_id": "acme", "name": "nope"},
+                )
+                self.assertEqual(create_res.status_code, 503)
+
+            # The replica must not have mutated the database file.
+            with sqlite3.connect(db_path) as conn:
+                rows = conn.execute("SELECT id, org_id, name FROM items;").fetchall()
+                self.assertEqual(rows, [(1, "acme", "widget")])
 
 
 if __name__ == "__main__":
