@@ -33,3 +33,6 @@ smallcloud-state/
 # Scratch
 .gstack/tmp/
 !.env.example
+
+# Staging soak daemon state (bind-mounted at identical host path)
+deploy/staging/.state/

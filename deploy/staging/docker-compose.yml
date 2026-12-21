@@ -1,19 +1,29 @@
-# SmallCloud staging stack — hosted CP + one workload daemon + edge Caddy.
+# SmallCloud staging stack — hosted CP + two workload daemons + edge
+# Caddies + S3-compatible object storage for managed replica buckets.
 #
-# Topology (two Caddies are required — the daemon's /load replaces the
-# whole Caddy config, so it cannot share an instance with the CP site):
+# Topology (the daemon's /load replaces the whole Caddy config, so app
+# routes and the CP site can never share an instance):
 #
 #   browser ──8443──> caddy-cp ──> smallcloud-cp:9100
 #   (console/API,    (self-signed cert from ./gen-certs.sh)
 #    self-signed)
-#   browser ──443───> caddy-apps (host network) <── /load ── smallcloud (daemon, host network)
+#   cli/daemon ─8088> caddy-cp :80 (plaintext loopback HTTP data path)
+#   browser ──443───> caddy-apps (host network) <── /load ── smallcloud (daemon-1, host net)
 #                          ▲
-#            app routes rendered by the daemon; upstreams are 127.0.0.1:port
+#            app routes rendered by daemon-1; upstreams are 127.0.0.1:port
 #            published by app containers on the host — hence host networking.
 #
+#   smallcloud-edge (daemon-2, host net) — replica node: reports wants,
+#   receives shadow-deploy assignments, restores replica DBs. It must
+#   NEVER write to caddy-apps' admin API (a /load would wipe daemon-1's
+#   routes), so it points at caddy-admin2 — an isolated admin+sink.
+#
+#   rustfs — S3-compatible store backing CP managed buckets; daemons
+#   pull per-org creds and litestream replicates <bucket>/<org>/<app>.
+#
 # No public DNS needed: everything uses *.localhost names (resolve to
-# loopback per RFC 6761) + a self-signed CP cert the daemon trusts via
-# SSL_CERT_FILE. App domains get Caddy internal-CA certs (browser warns).
+# loopback per RFC 6761). App domains get Caddy internal-CA certs
+# (browser warns).
 #
 # Prereqs: see README.md. Set CP_DOMAIN in deploy/staging/.env.
 
@@ -46,9 +56,20 @@ services:
       # cloud-link rejects http for non-literal-loopback hostnames.
       SMALLCLOUD_CP_PUBLIC_URL: http://localhost:${CP_HTTP_PORT:-8088}
       SMALLCLOUD_EXPORT_DIR: /data/exports
-      # Uncomment to exercise the hosted-compute gate (THREAT_MODEL §4.2)
-      # and enable replica auto-assignment for managed-bucket apps.
-      # SMALLCLOUD_HOSTED_COMPUTE: "true"
+      # Managed replica buckets (P3a soak): CP hands bucket-wide S3
+      # creds to linked daemons. SHARED_CREDS=1 is staging-only — it
+      # means any linked daemon can read every org's prefix; production
+      # must scope creds per daemon or use hosted compute.
+      SMALLCLOUD_S3_BUCKET: ${S3_BUCKET:-smallcloud-staging}
+      SMALLCLOUD_S3_REGION: ${S3_REGION:-us-east-1}
+      SMALLCLOUD_S3_ENDPOINT: http://localhost:${S3_PORT:-9000}
+      SMALLCLOUD_S3_ACCESS_KEY: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in deploy/staging/.env}
+      SMALLCLOUD_S3_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in deploy/staging/.env}
+      SMALLCLOUD_S3_SHARED_CREDS: "1"
+      # THREAT_MODEL §4.2 hosted-compute gate. Required for the P3a
+      # soak: multi-daemon orgs are compute=hosted (BYO orgs evict the
+      # prior daemon on re-register — deliberate single-node invariant).
+      SMALLCLOUD_HOSTED_COMPUTE: ${SMALLCLOUD_HOSTED_COMPUTE:-false}
       # Stripe rehearsal — test-mode keys only on staging.
       # STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       # STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
@@ -57,6 +78,44 @@ services:
       - ../..:/app
       - cp_state:/data
     restart: unless-stopped
+
+  # S3-compatible object storage for managed replica buckets. RustFS —
+  # MinIO's Docker Hub images are no longer publicly pullable. Access
+  # keys must be A-Z0-9 only (SigV4 credential scope is slash-delimited).
+  rustfs:
+    image: rustfs/rustfs:1.1.0
+    ports:
+      - "127.0.0.1:${S3_PORT:-9000}:9000"
+      - "127.0.0.1:${S3_CONSOLE_PORT:-9001}:9001"
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in deploy/staging/.env}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in deploy/staging/.env}
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_OBS_LOGGER_LEVEL: error
+    volumes:
+      - rustfs_data:/data
+    command: ["/data"]
+    restart: unless-stopped
+
+  # One-shot: create the managed bucket (CP records creds but never
+  # calls S3 — the bucket must exist before litestream replicates).
+  rustfs-init:
+    image: amazon/aws-cli:2.43.7
+    depends_on:
+      rustfs:
+        condition: service_started
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in deploy/staging/.env}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in deploy/staging/.env}
+      AWS_DEFAULT_REGION: ${S3_REGION:-us-east-1}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        aws --endpoint-url http://rustfs:9000 s3 mb "s3://${S3_BUCKET:-smallcloud-staging}"
+        || aws --endpoint-url http://rustfs:9000 s3 ls "s3://${S3_BUCKET:-smallcloud-staging}"
+    restart: "no"
 
   caddy-apps:
     # Host networking is required: the daemon renders upstreams as
@@ -75,9 +134,22 @@ services:
       - caddy_apps_config:/config
     restart: unless-stopped
 
+  # Isolated admin endpoint for daemon-2. Shadow replicas never need
+  # routes, but the daemon still reconciles its (empty) route table —
+  # pointing it here keeps a stray /load from wiping daemon-1's apps.
+  caddy-admin2:
+    image: caddy:2-alpine
+    network_mode: host
+    volumes:
+      - ./Caddyfile.admin2:/etc/caddy/Caddyfile:ro
+      - caddy_admin2_data:/data
+      - caddy_admin2_config:/config
+    restart: unless-stopped
+
   smallcloud:
-    # Host networking: reaches the host-loopback Caddy admin API and
-    # the CP edge via the *.localhost name (resolves to 127.0.0.1).
+    # Host networking: reaches the host-loopback Caddy admin API, the
+    # CP edge via the *.localhost name, and rustfs via localhost:9000
+    # (litestream runs in-container and resolves the same loopback).
     build:
       context: ../..
       dockerfile: deploy/staging/Dockerfile.daemon
@@ -86,15 +158,26 @@ services:
     working_dir: /app
     command: ["go", "run", "./cli/cmd/smallcloud", "serve", "--addr", "127.0.0.1:7420"]
     environment:
-      SMALLCLOUD_STATE_DIR: /var/lib/smallcloud
+      SMALLCLOUD_STATE_DIR: ${STAGING_STATE_DIR:?set STAGING_STATE_DIR in deploy/staging/.env}
       SMALLCLOUD_API_TOKEN: ${DAEMON_API_TOKEN:?set DAEMON_API_TOKEN in deploy/staging/.env}
       SMALLCLOUD_CADDY_ADMIN_URL: http://127.0.0.1:2019
       SMALLCLOUD_RUNTIME: docker
+      # PAT (or GitHub App envs) for gitops fetches — the same token
+      # vends repo tarballs to shadow replicas on daemon-2.
+      SMALLCLOUD_GIT_TOKEN: ${GIT_TOKEN:-}
+      # HMAC secret for POST /webhooks/github — gitops push deploys.
+      SMALLCLOUD_GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
       # Uncomment for managed-bucket replica assignments (needs S3 creds on CP too)
       # SMALLCLOUD_HOSTED_COMPUTE: "true"
     volumes:
       - ../..:/app
-      - smallcloud_state:/var/lib/smallcloud
+      # NOT a named volume: the daemon spawns app containers with
+      # `docker run -v <state path>:...` resolved by the HOST dockerd.
+      # The state dir must therefore be a host path mounted at the
+      # identical absolute path inside this container — otherwise the
+      # host side materializes as an empty root-owned dir and sqlite
+      # apps crash on first write. STAGING_STATE_DIR must be absolute.
+      - ${STAGING_STATE_DIR}:${STAGING_STATE_DIR}
       - /var/run/docker.sock:/var/run/docker.sock
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:7420/healthz"]
@@ -104,10 +187,48 @@ services:
       start_period: 30s
     restart: unless-stopped
 
+  # Second workload daemon — the P3a edge-replica node. Linked to the
+  # same org via ./bootstrap-edge.sh; receives shadow-deploy
+  # assignments from the CP and runs read-only replica containers.
+  smallcloud-edge:
+    build:
+      context: ../..
+      dockerfile: deploy/staging/Dockerfile.daemon
+    image: smallcloud-staging-daemon:dev
+    network_mode: host
+    working_dir: /app
+    command: ["go", "run", "./cli/cmd/smallcloud", "serve", "--addr", "127.0.0.1:7421"]
+    environment:
+      SMALLCLOUD_STATE_DIR: ${STAGING_EDGE_STATE_DIR:?set STAGING_EDGE_STATE_DIR in deploy/staging/.env}
+      SMALLCLOUD_API_TOKEN: ${DAEMON2_API_TOKEN:?set DAEMON2_API_TOKEN in deploy/staging/.env}
+      SMALLCLOUD_CADDY_ADMIN_URL: http://127.0.0.1:2020
+      SMALLCLOUD_RUNTIME: docker
+      SMALLCLOUD_GIT_TOKEN: ${GIT_TOKEN:-}
+      # Opt in to edge-read capability: polls the CP for shadow-replica
+      # assignments and reports replica health back.
+      SMALLCLOUD_EDGE_READS: "1"
+      # No webhook secret here — edge replicas are pull-only; inbound
+      # gitops webhooks belong to the primary daemon.
+    volumes:
+      - ../..:/app
+      # Same identical-path requirement as the primary daemon — shadow
+      # replica containers bind-mount the restored sqlite dir read-only.
+      - ${STAGING_EDGE_STATE_DIR}:${STAGING_EDGE_STATE_DIR}
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:7421/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
 volumes:
   cp_state:
-  smallcloud_state:
+  rustfs_data:
   caddy_cp_data:
   caddy_cp_config:
   caddy_apps_data:
   caddy_apps_config:
+  caddy_admin2_data:
+  caddy_admin2_config:
