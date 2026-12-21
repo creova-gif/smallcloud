@@ -16,8 +16,11 @@ if [ -f certs/cp.crt ] && [ -f certs/cp.key ]; then
 fi
 
 mkdir -p certs
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
-  -keyout certs/cp.key -out certs/cp.crt -days "$DAYS" \
+# LibreSSL's `req -newkey ec` writes EXPLICIT curve parameters, which
+# Go's x509 parser (Caddy) rejects — generate the key via ecparam so the
+# cert carries the named-curve OID (prime256v1) instead.
+openssl ecparam -name prime256v1 -genkey -noout -out certs/cp.key
+openssl req -x509 -new -key certs/cp.key -out certs/cp.crt -days "$DAYS" \
   -subj "/CN=${CP_DOMAIN}" \
   -addext "subjectAltName=DNS:${CP_DOMAIN}" \
   -addext "basicConstraints=critical,CA:FALSE" \

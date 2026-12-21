@@ -21,6 +21,7 @@ services:
   caddy-cp:
     image: caddy:2-alpine
     ports:
+      - "${CP_HTTP_PORT:-8088}:80"
       - "${CP_HTTPS_PORT:-8443}:443"
     environment:
       CP_DOMAIN: ${CP_DOMAIN:?set CP_DOMAIN in deploy/staging/.env}
@@ -39,7 +40,11 @@ services:
       SMALLCLOUD_CP_ADDR: 0.0.0.0:9100
       SMALLCLOUD_CP_STATE: /data/state.json
       SMALLCLOUD_CP_STORE: json
-      SMALLCLOUD_CP_PUBLIC_URL: https://${CP_DOMAIN}:${CP_HTTPS_PORT:-8443}
+      # Canonical public URL for links/callbacks. The daemon data path
+      # (cloud link + tunnel) uses http://localhost:$CP_HTTP_PORT —
+      # plaintext is acceptable because it never leaves loopback, and
+      # cloud-link rejects http for non-literal-loopback hostnames.
+      SMALLCLOUD_CP_PUBLIC_URL: http://localhost:${CP_HTTP_PORT:-8088}
       SMALLCLOUD_EXPORT_DIR: /data/exports
       # Uncomment to exercise the hosted-compute gate (THREAT_MODEL §4.2)
       # and enable replica auto-assignment for managed-bucket apps.
@@ -73,7 +78,10 @@ services:
   smallcloud:
     # Host networking: reaches the host-loopback Caddy admin API and
     # the CP edge via the *.localhost name (resolves to 127.0.0.1).
-    image: golang:1.26-alpine
+    build:
+      context: ../..
+      dockerfile: deploy/staging/Dockerfile.daemon
+    image: smallcloud-staging-daemon:dev
     network_mode: host
     working_dir: /app
     command: ["go", "run", "./cli/cmd/smallcloud", "serve", "--addr", "127.0.0.1:7420"]
@@ -82,15 +90,10 @@ services:
       SMALLCLOUD_API_TOKEN: ${DAEMON_API_TOKEN:?set DAEMON_API_TOKEN in deploy/staging/.env}
       SMALLCLOUD_CADDY_ADMIN_URL: http://127.0.0.1:2019
       SMALLCLOUD_RUNTIME: docker
-      # Trust the self-signed CP cert; SSL_CERT_DIR keeps public CAs
-      # for GitHub/source fetches.
-      SSL_CERT_FILE: /etc/smallcloud-certs/cp.crt
-      SSL_CERT_DIR: /etc/ssl/certs
       # Uncomment for managed-bucket replica assignments (needs S3 creds on CP too)
       # SMALLCLOUD_HOSTED_COMPUTE: "true"
     volumes:
       - ../..:/app
-      - ./certs:/etc/smallcloud-certs:ro
       - smallcloud_state:/var/lib/smallcloud
       - /var/run/docker.sock:/var/run/docker.sock
     healthcheck:

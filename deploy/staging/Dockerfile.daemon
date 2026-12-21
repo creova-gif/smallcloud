@@ -1,0 +1,8 @@
+# Staging daemon image: Go toolchain (for `go run`) + docker CLI so the
+# daemon can drive the host daemon via the mounted socket. Staging only —
+# production ships a compiled binary.
+FROM golang:1.26-alpine
+
+RUN apk add --no-cache docker-cli
+
+WORKDIR /app

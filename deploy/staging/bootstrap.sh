@@ -12,13 +12,16 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-: "${CP_DOMAIN:?set CP_DOMAIN (see .env.example)}"
+: "${CP_DOMAIN:=cp.staging.localhost}"
+: "${CP_HTTP_PORT:=8088}"
 : "${CP_HTTPS_PORT:=8443}"
 : "${DAEMON_API_TOKEN:?set DAEMON_API_TOKEN (see .env.example)}"
 EMAIL="${STAGING_EMAIL:-staging@smallcloud.local}"
 ORG_NAME="${STAGING_ORG:-staging}"
 DAEMON_LABEL="${STAGING_DAEMON_LABEL:-staging-daemon-1}"
-CP="https://${CP_DOMAIN}:${CP_HTTPS_PORT}"
+# Loopback HTTP is the data path: cloud-link rejects http for
+# non-literal-loopback hostnames, and plaintext never leaves the host.
+CP="http://localhost:${CP_HTTP_PORT}"
 
 die() { echo "bootstrap: $*" >&2; exit 1; }
 
@@ -26,11 +29,13 @@ command -v curl >/dev/null || die "curl required"
 command -v python3 >/dev/null || die "python3 required (JSON parsing)"
 command -v docker >/dev/null || die "docker required"
 
-# Self-signed CP cert — generate on first run, then trust it for curl.
+# The TLS listener needs certs/cp.{crt,key} — generate on first run so
+# `docker compose up` doesn't crash caddy-cp. The data path below is
+# plaintext loopback and needs no cert.
 if [ ! -f certs/cp.crt ]; then
   ./gen-certs.sh
 fi
-CURL_OPTS=(--cacert certs/cp.crt -fsS)
+CURL_OPTS=(-fsS)
 
 # field '<json>' '<dotted.path>' — prints the value at path.
 field() {
