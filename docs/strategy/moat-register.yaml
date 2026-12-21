@@ -206,6 +206,8 @@ moats:
         daemon-authed spec pull, managed-bucket-only, routeless RO twin
       - P3b fenced failover promotion (ADR-016): CP fence token, want-confirmed
         promotion, poll+tunnel demotion channel, failover receipts
+      - P3c traffic steering design (ADR-017): proxy-handoff via demoted
+        node's Caddy, steer_addr advertised on replica wants
     code_locations:
       - daemon/edge_replica.go
       - daemon/edge_shadow.go
@@ -214,20 +216,20 @@ moats:
       - cp/replica.go
       - pkg/config/config.go
     maturity: M2
-    maturity_note: "P1+P2+P3a+P3b shipped: same-node replicas serve GET/HEAD; CP places shadow replicas on other edge daemons and can fence-promote one to writer with mandatory demotion of the old primary. Unit-verified end-to-end (fake tunnel + stub runtime); no production drill or cost/latency measurement yet."
+    maturity_note: "P1+P2+P3a+P3b shipped and drill-verified on staging: fence→promote→demote→receipt cycle ran live on the two-daemon stack (receipt fence_93fa4eb61d13f2d4, split_brain_window_ms=0), roles swapped and shadow re-placed. P3c steering designed (ADR-017), not implemented; no production cost/latency measurement yet."
     evaluation:
-      method: "edge_replica_test.go + edge_shadow_test.go + edge_promote_test.go + cp/replica_test.go; pending production latency/cost measurement and staging drill"
+      method: "edge_replica_test.go + edge_shadow_test.go + edge_promote_test.go + cp/replica_test.go; staging drill receipt (split_brain_window_ms=0); pending production latency/cost measurement"
       baseline: "single primary serving all reads"
       acceptance_threshold: "GET/HEAD served from replica with lag guard; measured p95 read latency improvement; drill receipt with bounded split_brain_window_ms"
-      latest_result: "P3b: fence→promote→demote→receipt cycle verified in cp/replica_test.go (incl. health-report race guard); daemon promote/demote paths unit-tested with stub runtime + fake litestream"
+      latest_result: "P3b staging drill: real failover receipt with split_brain_window_ms=0; write #122 accepted post-failover on promoted writer; RO writes correctly rejected during fence; old primary restored and re-placed as shadow replica"
     evidence:
-      - "PRs #17, #21, #28, #30; docs/designs/edge-read-replicas.md; docs/adr/014-edge-replica-shadow-deploy.md; docs/adr/016-edge-replica-failover-promotion.md"
+      - "PRs #17, #21, #28, #30, #49, #52-#56; docs/designs/edge-read-replicas.md; docs/adr/014-edge-replica-shadow-deploy.md; docs/adr/016-edge-replica-failover-promotion.md; docs/adr/017-edge-replica-traffic-steering.md"
     commercial_value: "margin expansion + tier differentiator at scale"
     risks:
       - "Stale-read semantics must be opt-in and bounded (P2 lag guard)"
       - "Restore bandwidth cost may exceed savings for low-traffic apps"
       - "P3a/P3b replicas are reachable and promotable but not yet traffic-steered — value is placement readiness + health visibility + fenced failover capability, not served reads at distance"
-    next_milestone: "P3b drill on staging (failover receipt with measured split_brain_window_ms) + traffic steering to edge replicas + production cost/latency measurement"
+    next_milestone: "P3c traffic steering implementation (ADR-017) + failback design + production cost/latency measurement"
 
   - id: MOAT-NET-06
     name: GitHub-native workflow gravity
