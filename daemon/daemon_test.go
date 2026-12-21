@@ -436,8 +436,12 @@ func TestDaemonContainerRuntimeWiringAndRolloverAll(t *testing.T) {
 		t.Fatalf("expected 1 Start call, got %d", len(rt.started))
 	}
 	spec := rt.started[0]
+	// The host port is allocated dynamically — 18001 is only the
+	// base; anything already bound on the host (e.g. a live staging
+	// replica) pushes the allocation upward.
 	if spec.OrgID != cfg.App.OrgID || spec.AppName != cfg.App.Name || spec.ReleaseID != "v1.0.0" ||
-		spec.AppDir != "." || spec.Port != 18001 || spec.CPUMillicores != cfg.Resources.CPUMillicores ||
+		spec.AppDir != "." || spec.Port < upstreamPortBase || spec.Port >= upstreamPortBase+upstreamPortRange ||
+		spec.CPUMillicores != cfg.Resources.CPUMillicores ||
 		spec.MemoryMB != cfg.Resources.MemoryMB || spec.SQLitePath != cfg.Storage.SQLitePath {
 		t.Fatalf("unexpected ContainerSpec: %+v", spec)
 	}

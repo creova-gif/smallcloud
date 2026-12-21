@@ -181,6 +181,11 @@ func (d *Daemon) promoteShadow(ctx context.Context, a cpReplicaAssignment, meta 
 	d.audit.Record(AuditEvent{Type: "edge_promoted", OrgID: a.Org, AppName: a.App,
 		Detail: fmt.Sprintf("fence=%s sha=%s upstream=%s%s", a.FenceToken, a.SHA, upstream, routeNote)})
 	d.persistNow()
+	// Confirm the fence now — the want carrying PromoteFence is what
+	// CP matches to close the cycle; waiting for the 2-minute wants
+	// tick would leave the row open (and the receipt unwritten) far
+	// longer than the failover itself took (ADR-016).
+	d.reportReplicasNow()
 	return nil
 }
 

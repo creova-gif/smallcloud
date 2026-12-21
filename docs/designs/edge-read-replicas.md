@@ -145,8 +145,11 @@ implements every constraint below:
   best-effort tunnel fast-path `POST /v1/internal/demote`. The
   demoted daemon stops route+containers+litestream, best-effort
   restores its DB copy, sets sticky `meta.Demoted`, and acks via the
-  wants channel's `demoted` list. CP writes the receipt —
-  `split_brain_window_ms = demoted_at − fenced_at` — on ack.
+  wants channel's `demoted` list. The fence row closes — receipt
+  written (`split_brain_window_ms = demoted_at − fenced_at`),
+  assignment deleted — when the *second* of {edge promotion confirm,
+  demotion ack} lands; an early ack never deletes the fence the edge
+  still needs to see.
 - **Promotion = config flip, not new machinery.** The edge daemon
   halts the RO replica (keeping the restored DB), starts the same
   build RW on the same port, points `litestream replicate` at the

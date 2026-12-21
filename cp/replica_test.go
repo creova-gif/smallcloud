@@ -491,6 +491,95 @@ func TestReplicaPromoteDrillBypassesHeartbeat(t *testing.T) {
 	}
 }
 
+// TestReplicaPromoteAckBeforeConfirm covers the drill-realistic
+// ordering: the tunnel demote lands in milliseconds, so the previous
+// primary's demotion ack usually arrives BEFORE the edge's next
+// assignments poll promotes the shadow. The fence row must survive
+// the early ack — deleting it would strand the app with no writer —
+// and the shadow's continued "serving" status reports must not
+// corrupt the fenced state the promotion confirm matches on.
+func TestReplicaPromoteAckBeforeConfirm(t *testing.T) {
+	_, h, org, primary, edge, acctToken := replicaFixtureToken(t, true)
+	pollCaps(t, h, edge.Daemon.ID, edge.Secret)
+	// The old primary is edge-capable too — it becomes the new
+	// shadow once the promoted node's want drives re-placement.
+	pollCaps(t, h, primary.Daemon.ID, primary.Secret)
+	postWants(t, h, primary.Daemon.ID, primary.Secret, []ReplicaWant{wantFixture(org.Name)}, nil)
+	if got := getAssignments(t, h, edge.Daemon.ID, edge.Secret); len(got) != 1 {
+		t.Fatalf("setup: want 1 assignment, got %+v", got)
+	}
+
+	rec := postAuth(t, h, "/v1/apps/"+org.Name+"/web/promote",
+		map[string]any{"drill": true}, acctToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("promote: %d %s", rec.Code, rec.Body)
+	}
+	var promoteOut struct {
+		FenceToken string `json:"fence_token"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&promoteOut)
+	fence := promoteOut.FenceToken
+
+	// Primary acks the demotion while the row is still fenced —
+	// the row must NOT close: the edge has not confirmed promotion.
+	postReport(t, h, primary.Daemon.ID, primary.Secret, nil, nil,
+		[]replicaDemotionAck{{Org: org.Name, App: "web"}})
+	got := getAssignments(t, h, edge.Daemon.ID, edge.Secret)
+	if len(got) != 1 || got[0].State != "fenced" || got[0].FenceToken != fence {
+		t.Fatalf("early ack deleted fence row: %+v", got)
+	}
+	if rec := getAuth(t, h, "/v1/apps/"+org.Name+"/web/failover", acctToken); rec.Code != http.StatusOK {
+		t.Fatalf("failover mid-cycle: %d", rec.Code)
+	} else {
+		var receipts struct {
+			Receipts []FailoverReceipt `json:"receipts"`
+		}
+		_ = json.NewDecoder(rec.Body).Decode(&receipts)
+		if len(receipts.Receipts) != 0 {
+			t.Fatalf("receipt before promotion confirm: %+v", receipts.Receipts)
+		}
+	}
+
+	// The shadow's health reports keep flowing while it waits for
+	// its poll — they must not flip fenced→serving (which would
+	// break the want-confirm match).
+	edgeWant := wantFixture(org.Name)
+	postWants(t, h, edge.Daemon.ID, edge.Secret, nil,
+		[]replicaStatusReport{{Org: org.Name, App: "web", State: "serving"}})
+	got = getAssignments(t, h, edge.Daemon.ID, edge.Secret)
+	if got[0].State != "fenced" {
+		t.Fatalf("status report corrupted fenced state: %+v", got[0])
+	}
+
+	// Edge confirms → second half of the cycle → receipt + row gone.
+	edgeWant.FenceToken = fence
+	postWants(t, h, edge.Daemon.ID, edge.Secret, []ReplicaWant{edgeWant}, nil)
+	if got := getAssignments(t, h, edge.Daemon.ID, edge.Secret); len(got) != 0 {
+		t.Fatalf("confirmed row survived close: %+v", got)
+	}
+	rec = getAuth(t, h, "/v1/apps/"+org.Name+"/web/failover", acctToken)
+	var receipts struct {
+		Receipts []FailoverReceipt `json:"receipts"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&receipts)
+	if len(receipts.Receipts) != 1 {
+		t.Fatalf("receipts: %+v", receipts.Receipts)
+	}
+	r := receipts.Receipts[0]
+	if r.FenceToken != fence || r.PromotedAt == 0 || r.DemotedAt == 0 ||
+		r.SplitBrainWindowMs < 0 {
+		t.Fatalf("receipt missing timestamps: %+v", r)
+	}
+
+	// The promoted node's standing want (still carrying the fence
+	// token) drives a fresh assignment — roles swapped.
+	got = getAssignments(t, h, primary.Daemon.ID, primary.Secret)
+	if len(got) != 1 || got[0].PrimaryDaemon != edge.Daemon.ID ||
+		got[0].ReplicaDaemon != primary.Daemon.ID {
+		t.Fatalf("post-failover placement: %+v", got)
+	}
+}
+
 // TestReplicaPromoteNoAssignment covers the 404 gate.
 func TestReplicaPromoteNoAssignment(t *testing.T) {
 	_, h, org, _, _, acctToken := replicaFixtureToken(t, true)

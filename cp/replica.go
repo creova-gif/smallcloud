@@ -144,12 +144,34 @@ type replicaDemotionAck struct {
 }
 
 // replicaClosing reports whether the assignment is mid-failover: a
-// fence was issued and the previous primary has not yet acked its
-// demotion. Closing rows ignore want drift — they exist only to
-// deliver the demotion and collect the receipt.
+// fence was issued and the cycle has not fully closed. The row must
+// survive until BOTH halves land — the edge's promotion confirm
+// (PromotedAt) and the previous primary's demotion ack (DemotedAt) —
+// in either order. Closing early on the demotion ack would delete
+// the fence row before the edge's next poll ever sees it: the shadow
+// would be torn down with no promoted writer anywhere (ADR-016).
 func replicaClosing(a ReplicaAssignment) bool {
-	return a.FenceToken != "" && a.DemotedAt == 0 &&
-		(a.State == "fenced" || a.State == "promoted")
+	return a.FenceToken != "" && (a.PromotedAt == 0 || a.DemotedAt == 0)
+}
+
+// closeFailoverLocked writes the failover receipt and deletes the
+// assignment — invoked when the second half of the fence cycle
+// lands, whichever arrives last.
+func (s *Store) closeFailoverLocked(key string, a ReplicaAssignment) {
+	if s.failoverReceipts == nil {
+		s.failoverReceipts = make([]FailoverReceipt, 0, 8)
+	}
+	s.failoverReceipts = append(s.failoverReceipts, FailoverReceipt{
+		OrgID: a.OrgID, App: a.App, FenceToken: a.FenceToken,
+		PrimaryDaemon: a.PrimaryDaemon, PromotedDaemon: a.ReplicaDaemon,
+		Drill: a.Drill, FencedAt: a.FencedAt, PromotedAt: a.PromotedAt,
+		DemotedAt: a.DemotedAt, SplitBrainWindowMs: (a.DemotedAt - a.FencedAt) * 1000,
+	})
+	// Bound the receipt log — newest last, cap at 50.
+	if len(s.failoverReceipts) > 50 {
+		s.failoverReceipts = s.failoverReceipts[len(s.failoverReceipts)-50:]
+	}
+	delete(s.replicaAssignments, key)
 }
 
 // UpsertReplicaWants replaces the reporting daemon's want set (the
@@ -216,7 +238,13 @@ func (s *Store) reconcileReplicaAssignmentsLocked(now int64) {
 					w.FenceToken == a.FenceToken && a.State == "fenced" {
 					a.State = "promoted"
 					a.PromotedAt = now
-					s.replicaAssignments[k] = a
+					if a.DemotedAt != 0 {
+						// Demotion acked first — this confirm is the
+						// second half of the cycle; close it now.
+						s.closeFailoverLocked(k, a)
+					} else {
+						s.replicaAssignments[k] = a
+					}
 				}
 				break
 			}
@@ -300,29 +328,22 @@ func (s *Store) DemotionsFor(daemonID string) []ReplicaDemotion {
 	return out
 }
 
-// ackReplicaDemotionLocked stamps the demotion and, when the row was
-// closing, emits the failover receipt and deletes the assignment so
-// the promoted node's want can drive a fresh replica placement.
+// ackReplicaDemotionLocked stamps the demotion. The row closes —
+// receipt written, assignment deleted — only when the edge has also
+// confirmed promotion; an early ack (the common drill case, where
+// the tunnel demote lands in milliseconds) must leave the fence row
+// in place so the edge's next poll still sees state=fenced.
 func (s *Store) ackReplicaDemotionLocked(daemonID, org, app string, now int64) {
-	a, ok := s.replicaAssignments[org+"/"+app]
+	key := org + "/" + app
+	a, ok := s.replicaAssignments[key]
 	if !ok || a.PrevPrimaryDaemon != daemonID || a.DemotedAt != 0 || !replicaClosing(a) {
 		return
 	}
 	a.DemotedAt = now
-	if s.failoverReceipts == nil {
-		s.failoverReceipts = make([]FailoverReceipt, 0, 8)
+	s.replicaAssignments[key] = a
+	if a.PromotedAt != 0 {
+		s.closeFailoverLocked(key, a)
 	}
-	s.failoverReceipts = append(s.failoverReceipts, FailoverReceipt{
-		OrgID: a.OrgID, App: a.App, FenceToken: a.FenceToken,
-		PrimaryDaemon: a.PrimaryDaemon, PromotedDaemon: a.ReplicaDaemon,
-		Drill: a.Drill, FencedAt: a.FencedAt, PromotedAt: a.PromotedAt,
-		DemotedAt: now, SplitBrainWindowMs: (now - a.FencedAt) * 1000,
-	})
-	// Bound the receipt log — newest last, cap at 50.
-	if len(s.failoverReceipts) > 50 {
-		s.failoverReceipts = s.failoverReceipts[len(s.failoverReceipts)-50:]
-	}
-	delete(s.replicaAssignments, org+"/"+app)
 }
 
 // FailoverReceiptsFor returns persisted failover receipts for one
@@ -442,12 +463,12 @@ func (s *Store) UpdateReplicaStatuses(daemonID string, reports []replicaStatusRe
 		if !ok || a.ReplicaDaemon != daemonID {
 			continue
 		}
-		// Fence lifecycle owns state while a demotion is unacked
-		// (ADR-016): the shadow keeps reporting "serving" until its
-		// next poll flips it to promoted, and overwriting
-		// fenced/promoted with a health state would strand the
-		// demotion undelivered.
-		if a.FenceToken != "" && a.DemotedAt == 0 {
+		// Fence lifecycle owns state until the row closes — the
+		// shadow keeps reporting "serving" until its next poll flips
+		// it to promoted, and overwriting fenced/promoted with a
+		// health state would both strand the demotion and break the
+		// want-confirm match (ADR-016).
+		if a.FenceToken != "" {
 			continue
 		}
 		if rep.State != "" {
