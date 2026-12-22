@@ -1,0 +1,60 @@
+# SmallCloud workload node — one daemon + one app-edge Caddy per host.
+# Deploy identically on every node; per-node values come from .env.
+#
+# Topology per node:
+#   internet ─443─> caddy-apps (host net) <── /load ── smallcloud daemon
+#   app routes upstreams are 127.0.0.1:<port> published by app containers
+#   on THIS host — hence host networking (same constraint as staging).
+#
+# ADR-017 steering: SMALLCLOUD_PUBLIC_HOST is this node's public edge
+# hostname (e.g. node1.apps.example.com). After a failover the demoted
+# node's Caddy keeps the app domain and reverse-proxies to the promoted
+# node's advertised https://<SMALLCLOUD_PUBLIC_HOST>, Host header
+# preserved. For that hop to work the promoted node's Caddy must hold a
+# cert the proxy trusts for the APP domain — see README (wildcard cert).
+#
+# Prereqs: see README.md. Set values in deploy/prod/.env on each node.
+
+services:
+  caddy-apps:
+    image: caddy:2-alpine
+    network_mode: host
+    volumes:
+      - caddy_apps_data:/data
+      - caddy_apps_config:/config
+    restart: unless-stopped
+
+  smallcloud:
+    build:
+      context: ../..
+      dockerfile: deploy/prod/Dockerfile.daemon
+    image: smallcloud-prod-daemon:dev
+    network_mode: host
+    environment:
+      SMALLCLOUD_STATE_DIR: ${NODE_STATE_DIR:?set NODE_STATE_DIR in deploy/prod/.env}
+      SMALLCLOUD_API_TOKEN: ${DAEMON_API_TOKEN:?set DAEMON_API_TOKEN in deploy/prod/.env}
+      SMALLCLOUD_CADDY_ADMIN_URL: http://127.0.0.1:2019
+      SMALLCLOUD_RUNTIME: docker
+      SMALLCLOUD_GIT_TOKEN: ${GIT_TOKEN:-}
+      SMALLCLOUD_GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+      SMALLCLOUD_EDGE_READS: "1"
+      # This node's public edge hostname — advertised on replica wants
+      # as serve_host; the promoted daemon derives steer_addr from it.
+      # Must be a name whose :443 reaches THIS node's caddy-apps.
+      SMALLCLOUD_PUBLIC_HOST: ${NODE_PUBLIC_HOST:?set NODE_PUBLIC_HOST in deploy/prod/.env}
+      # Optional per-node extra Caddyfile snippet dir is not supported —
+      # app routes are daemon-rendered; node identity lives in DNS.
+    volumes:
+      - ${NODE_STATE_DIR}:${NODE_STATE_DIR}
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:${DAEMON_HTTP_PORT:-7420}/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+volumes:
+  caddy_apps_data:
+  caddy_apps_config:

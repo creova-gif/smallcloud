@@ -1,0 +1,100 @@
+# SmallCloud production control plane — hosted CP + S3-compatible object
+# storage for managed replica buckets. Runs on the CP host; workload
+# daemons on other nodes link to it over the public CP_DOMAIN.
+#
+# TLS is real ACME (Let's Encrypt) via Caddy — cloud-link requires
+# https outside loopback, so there is deliberately NO plaintext :80
+# data path here (unlike staging).
+#
+# Prereqs: see README.md. Set values in deploy/prod/.env.
+
+services:
+  caddy-cp:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      CP_DOMAIN: ${CP_DOMAIN:?set CP_DOMAIN in deploy/prod/.env}
+    volumes:
+      - ./Caddyfile.cp:/etc/caddy/Caddyfile:ro
+      - caddy_cp_data:/data
+      - caddy_cp_config:/config
+    restart: unless-stopped
+
+  smallcloud-cp:
+    build:
+      context: ../..
+      dockerfile: deploy/prod/Dockerfile.cp
+    image: smallcloud-prod-cp:dev
+    environment:
+      SMALLCLOUD_CP_ADDR: 0.0.0.0:9100
+      SMALLCLOUD_CP_STATE: /data/state.json
+      SMALLCLOUD_CP_STORE: json
+      # Canonical public URL — must be https://<CP_DOMAIN> so remote
+      # daemons' cloud-link accepts it.
+      SMALLCLOUD_CP_PUBLIC_URL: https://${CP_DOMAIN}
+      SMALLCLOUD_EXPORT_DIR: /data/exports
+      # Managed replica buckets: production MUST scope creds per daemon
+      # or use hosted compute — SMALLCLOUD_S3_SHARED_CREDS=1 hands every
+      # linked daemon read access to every org's prefix (staging-only).
+      SMALLCLOUD_S3_BUCKET: ${S3_BUCKET:?set S3_BUCKET in deploy/prod/.env}
+      SMALLCLOUD_S3_REGION: ${S3_REGION:-us-east-1}
+      SMALLCLOUD_S3_ENDPOINT: ${S3_ENDPOINT:?set S3_ENDPOINT in deploy/prod/.env}
+      SMALLCLOUD_S3_ACCESS_KEY: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in deploy/prod/.env}
+      SMALLCLOUD_S3_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in deploy/prod/.env}
+      SMALLCLOUD_S3_SHARED_CREDS: "0"
+      SMALLCLOUD_HOSTED_COMPUTE: ${SMALLCLOUD_HOSTED_COMPUTE:-true}
+      # Stripe rehearsal — live keys belong here only after test-mode
+      # rehearsal passes (MOAT-COMP-02).
+      # STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      # STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
+      # SMALLCLOUD_STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+    volumes:
+      - cp_state:/data
+    restart: unless-stopped
+
+  # Optional self-hosted S3 for measurement runs where no managed bucket
+  # exists yet. For real measurement prefer real S3/R2/MinIO — set
+  # S3_ENDPOINT accordingly and remove this service.
+  rustfs:
+    profiles: ["selfhost-s3"]
+    image: rustfs/rustfs:1.1.0
+    ports:
+      - "127.0.0.1:${S3_PORT:-9000}:9000"
+      - "127.0.0.1:${S3_CONSOLE_PORT:-9001}:9001"
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in deploy/prod/.env}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in deploy/prod/.env}
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_OBS_LOGGER_LEVEL: error
+    volumes:
+      - rustfs_data:/data
+    command: ["/data"]
+    restart: unless-stopped
+
+  # One-shot: create the managed bucket when using selfhost-s3.
+  rustfs-init:
+    profiles: ["selfhost-s3"]
+    image: amazon/aws-cli:2.43.7
+    depends_on:
+      rustfs:
+        condition: service_started
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in deploy/prod/.env}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in deploy/prod/.env}
+      AWS_DEFAULT_REGION: ${S3_REGION:-us-east-1}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        aws --endpoint-url http://${RUSTFS_HOST:-localhost}:${S3_PORT:-9000} s3 mb "s3://${S3_BUCKET}"
+        || aws --endpoint-url http://${RUSTFS_HOST:-localhost}:${S3_PORT:-9000} s3 ls "s3://${S3_BUCKET}"
+    restart: "no"
+
+volumes:
+  cp_state:
+  rustfs_data:
+  caddy_cp_data:
+  caddy_cp_config:
