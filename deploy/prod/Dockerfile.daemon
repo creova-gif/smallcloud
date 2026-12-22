@@ -1,0 +1,26 @@
+# Production daemon image: compiled smallcloud binary + docker CLI
+# (drives the host daemon via mounted socket) + litestream (managed-bucket
+# replication runs as a host-side process).
+FROM golang:1.26-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/smallcloud ./cli/cmd/smallcloud
+
+FROM alpine:3.21
+RUN apk add --no-cache docker-cli ca-certificates wget \
+ && case "$(uname -m)" in \
+      x86_64) arch=x86_64 ;; \
+      aarch64|arm64) arch=arm64 ;; \
+      *) echo "unsupported arch" >&2; exit 1 ;; \
+    esac \
+ && base="https://github.com/benbjohnson/litestream/releases/download/v0.5.21" \
+ && wget -q "$base/litestream-0.5.21-linux-${arch}.tar.gz" -O /tmp/litestream.tgz \
+ && wget -q "$base/checksums.txt" -O /tmp/checksums.txt \
+ && expected=$(grep " litestream-0.5.21-linux-${arch}.tar.gz$" /tmp/checksums.txt | awk '{print $1}') \
+ && [ "$(sha256sum /tmp/litestream.tgz | awk '{print $1}')" = "$expected" ] \
+ && tar -xzf /tmp/litestream.tgz -C /usr/local/bin litestream \
+ && rm /tmp/litestream.tgz /tmp/checksums.txt
+COPY --from=build /out/smallcloud /usr/local/bin/smallcloud
+ENTRYPOINT ["smallcloud"]
