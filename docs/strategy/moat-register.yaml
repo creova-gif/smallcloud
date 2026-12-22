@@ -52,9 +52,9 @@ moats:
     commercial_value: "core paid tier justification; reduces support burden per tenant"
     risks:
       - "Litestream restore correctness under real network partitions unproven at scale"
-      - "P3b fenced promotion drill-verified on staging (receipt fence_93fa4eb61d13f2d4, split_brain_window_ms=0); P3c steering implemented but not yet re-drilled"
+      - "P3c steering drill-verified on staging in both directions (receipts fence_7b3797e1e91a4398 failover, fence_a60bb7a735dd132d failback); steered domain served 200s and writes throughout"
       - "Steering depends on SMALLCLOUD_PUBLIC_HOST for cross-host proxying; same-host/LAN falls back to loopback upstreams"
-    next_milestone: "P3c staging re-drill (steered domain stays live post-failover) + failback path"
+    next_milestone: "production measurement: real SMALLCLOUD_PUBLIC_HOST multi-node deployment with cost/latency numbers"
 
   - id: MOAT-COMP-02
     name: Hard-cap billing and sovereign edge footprint
@@ -217,20 +217,20 @@ moats:
       - cp/replica.go
       - pkg/config/config.go
     maturity: M2
-    maturity_note: "P1+P2+P3a+P3b+P3c shipped: fence→promote→demote→steer→receipt cycle implemented and unit-tested; P3b drill-verified on staging (receipt fence_93fa4eb61d13f2d4, split_brain_window_ms=0), roles swapped and shadow re-placed. P3c staging re-drill pending; no production cost/latency measurement yet."
+    maturity_note: "P1+P2+P3a+P3b+P3c shipped and staging drill-verified end-to-end: fence→promote→demote→steer→receipt cycle in both directions (failover fence_7b3797e1e91a4398, failback fence_a60bb7a735dd132d), steered domain live throughout, roles swapped and shadow re-placed each time. No production cost/latency measurement yet."
     evaluation:
-      method: "edge_replica_test.go + edge_shadow_test.go + edge_promote_test.go + cp/replica_test.go; staging drill receipt (split_brain_window_ms=0); pending production latency/cost measurement"
+      method: "edge_replica_test.go + edge_shadow_test.go + edge_promote_test.go + cp/replica_test.go; staging drill receipts (split_brain_window_ms=0, 7000, 1000); pending production latency/cost measurement"
       baseline: "single primary serving all reads"
       acceptance_threshold: "GET/HEAD served from replica with lag guard; measured p95 read latency improvement; drill receipt with bounded split_brain_window_ms"
-      latest_result: "P3b staging drill: real failover receipt with split_brain_window_ms=0; write #122 accepted post-failover on promoted writer; RO writes correctly rejected during fence; old primary restored and re-placed as shadow replica"
+      latest_result: "P3c staging re-drill: steered domain soak-app.apps.staging.localhost served 200s and accepted writes through failover fence_7b3797e1e91a4398; failback fence_a60bb7a735dd132d verified with roles swapped back; soak loop accumulated 340+ writes with replica lag ~1-12s"
     evidence:
-      - "PRs #17, #21, #28, #30, #49, #52-#56; docs/designs/edge-read-replicas.md; docs/adr/014-edge-replica-shadow-deploy.md; docs/adr/016-edge-replica-failover-promotion.md; docs/adr/017-edge-replica-traffic-steering.md"
+      - "PRs #17, #21, #28, #30, #49, #52-#61; docs/designs/edge-read-replicas.md; docs/adr/014-edge-replica-shadow-deploy.md; docs/adr/016-edge-replica-failover-promotion.md; docs/adr/017-edge-replica-traffic-steering.md"
     commercial_value: "margin expansion + tier differentiator at scale"
     risks:
       - "Stale-read semantics must be opt-in and bounded (P2 lag guard)"
       - "Restore bandwidth cost may exceed savings for low-traffic apps"
-      - "P3a/P3b/P3c replicas are reachable, promotable, and traffic-steered — remaining gaps are failback automation and production cost/latency measurement"
-    next_milestone: "P3c staging re-drill (steered domain stays live post-failover) + failback design + production cost/latency measurement"
+      - "P3a/P3b/P3c replicas are reachable, promotable, traffic-steered, and failback-verified on staging — remaining gap is production cost/latency measurement on real multi-node infrastructure"
+    next_milestone: "production cost/latency measurement on a real SMALLCLOUD_PUBLIC_HOST multi-node deployment"
 
   - id: MOAT-NET-06
     name: GitHub-native workflow gravity
