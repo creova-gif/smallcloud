@@ -348,19 +348,28 @@ func (s *Store) DemotionsFor(daemonID string) []ReplicaDemotion {
 	var out []ReplicaDemotion
 	for _, a := range s.replicaAssignments {
 		if a.PrevPrimaryDaemon == daemonID && a.DemotedAt == 0 && replicaClosing(a) {
-			out = append(out, ReplicaDemotion{Org: a.OrgID, App: a.App, FenceToken: a.FenceToken, SteerAddr: s.steerAddrFor(a.OrgID+"/"+a.App, a.FenceToken, a.SteerAddr)})
+			out = append(out, ReplicaDemotion{Org: a.OrgID, App: a.App, FenceToken: a.FenceToken, SteerAddr: s.steerAddrForLocked(a.OrgID+"/"+a.App, a.FenceToken, a.SteerAddr)})
 		}
 	}
 	return out
 }
 
-// steerAddrFor prefers the want that confirms THIS fence — only the
-// promoted node's post-fence want carries the new writer's address.
-// The standing want's SteerAddr belongs to the writer being demoted
-// (steering there would proxy the domain to its own dead container),
-// and the assignment fallback is the shadow's RO upstream — a bridge
-// that stays alive until promotion halts it (ADR-017).
+// steerAddrFor is the locked entry point for callers outside the
+// store lock (the tunnel-relay demote path).
 func (s *Store) steerAddrFor(key, fenceToken, fallback string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.steerAddrForLocked(key, fenceToken, fallback)
+}
+
+// steerAddrForLocked prefers the want that confirms THIS fence — only
+// the promoted node's post-fence want carries the new writer's
+// address. The standing want's SteerAddr belongs to the writer being
+// demoted (steering there would proxy the domain to its own dead
+// container), and the assignment fallback is the shadow's RO upstream
+// — a bridge that stays alive until promotion halts it (ADR-017).
+// Caller must hold s.mu.
+func (s *Store) steerAddrForLocked(key, fenceToken, fallback string) string {
 	if w, ok := s.replicaWants[key]; ok && w.FenceToken == fenceToken && w.SteerAddr != "" {
 		return w.SteerAddr
 	}
