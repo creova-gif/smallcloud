@@ -70,6 +70,15 @@ func (d *Daemon) applyReplicaDemotion(ctx context.Context, dm cpReplicaDemotion)
 			}
 		}
 	}
+	// A promoted meta's writer container is named promoted-<sha> and
+	// may not appear in the route pairs: promote's SwapRoute can fail
+	// (unreachable Caddy admin) leaving no route while the RW
+	// container keeps running. Stop it by derivation or the demoted
+	// node keeps a zombie writer that also collides with the next
+	// failback's container name (observed on staging).
+	if meta.Promoted && meta.CommitSHA != "" {
+		_ = rt.Stop(ctx, dm.Org, dm.App, "promoted-"+shortSHA(meta.CommitSHA))
+	}
 	// Defensive: a demoted node is never a replica of anything. A
 	// promoted meta's halted edge entry shares its DB path with the
 	// live writer — Release keeps the file; Remove would delete it.

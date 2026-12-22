@@ -330,6 +330,59 @@ func TestApplyReplicaDemotionStopsWriter(t *testing.T) {
 	}
 }
 
+// A promoted meta demoted while its route is missing (promote's
+// SwapRoute failed — e.g. unreachable Caddy admin) must still stop the
+// promoted-<sha> writer container: the route-pair stop loop never
+// runs, and the RW container otherwise survives as a zombie writer
+// that also collides with the next failback's container name.
+func TestApplyReplicaDemotionStopsPromotedContainerWithoutRoute(t *testing.T) {
+	d, dir, rt := promoteTestDaemon(t)
+	key := tenantKey("acme", "web")
+
+	d.metaMu.Lock()
+	d.appMeta[key] = AppMeta{
+		OrgID: "acme", AppName: "web", Promoted: true, PromoteFence: "fence_old",
+		CommitSHA: "abc1234deadbeef", Domain: "web.acme.test",
+		PromotedDBPath: filepath.Join(dir, "replicas", "edge", "acme", "web", "app.db"),
+	}
+	d.metaMu.Unlock()
+	// No SwapRoute — mirrors the staging promote whose route apply
+	// failed against the sink admin.
+
+	if err := os.MkdirAll(filepath.Join(dir, "replicas", "hostdata", "acme", "web"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	fixture := filepath.Join(dir, "fixture.db")
+	if err := os.WriteFile(fixture, []byte("restored"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SMALLCLOUD_LITESTREAM_BIN", fakeLitestreamBin(t, fixture))
+
+	d.applyReplicaDemotion(context.Background(), cpReplicaDemotion{
+		Org: "acme", App: "web", FenceToken: "fence_new",
+	})
+
+	rt.mu.Lock()
+	stopped := append([]string(nil), rt.stopped...)
+	rt.mu.Unlock()
+	want := "acme/web/promoted-abc1234"
+	found := false
+	for _, s := range stopped {
+		if s == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("promoted container not stopped; stopped=%v", stopped)
+	}
+	d.metaMu.RLock()
+	m := d.appMeta[key]
+	d.metaMu.RUnlock()
+	if !m.Demoted {
+		t.Fatalf("meta not demoted: %+v", m)
+	}
+}
+
 func TestHandleInternalDemote(t *testing.T) {
 	d, dir, _ := promoteTestDaemon(t)
 	key := tenantKey("acme", "web")
