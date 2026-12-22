@@ -348,17 +348,20 @@ func (s *Store) DemotionsFor(daemonID string) []ReplicaDemotion {
 	var out []ReplicaDemotion
 	for _, a := range s.replicaAssignments {
 		if a.PrevPrimaryDaemon == daemonID && a.DemotedAt == 0 && replicaClosing(a) {
-			out = append(out, ReplicaDemotion{Org: a.OrgID, App: a.App, FenceToken: a.FenceToken, SteerAddr: s.steerAddrFor(a.OrgID+"/"+a.App, a.SteerAddr)})
+			out = append(out, ReplicaDemotion{Org: a.OrgID, App: a.App, FenceToken: a.FenceToken, SteerAddr: s.steerAddrFor(a.OrgID+"/"+a.App, a.FenceToken, a.SteerAddr)})
 		}
 	}
 	return out
 }
 
-// steerAddrFor prefers the promoted node's want-advertised address —
-// authoritative and current — over the assignment's status-reported
-// value, which is the shadow's RO upstream and dies at promotion.
-func (s *Store) steerAddrFor(key, fallback string) string {
-	if w, ok := s.replicaWants[key]; ok && w.SteerAddr != "" {
+// steerAddrFor prefers the want that confirms THIS fence — only the
+// promoted node's post-fence want carries the new writer's address.
+// The standing want's SteerAddr belongs to the writer being demoted
+// (steering there would proxy the domain to its own dead container),
+// and the assignment fallback is the shadow's RO upstream — a bridge
+// that stays alive until promotion halts it (ADR-017).
+func (s *Store) steerAddrFor(key, fenceToken, fallback string) string {
+	if w, ok := s.replicaWants[key]; ok && w.FenceToken == fenceToken && w.SteerAddr != "" {
 		return w.SteerAddr
 	}
 	return fallback
@@ -746,7 +749,7 @@ func (s *Server) relayReplicaDemote(a ReplicaAssignment) {
 	}
 	body, _ := json.Marshal(map[string]string{
 		"org_id": a.OrgID, "app_name": a.App, "fence_token": a.FenceToken,
-		"steer_addr": s.store.steerAddrFor(a.OrgID+"/"+a.App, a.SteerAddr),
+		"steer_addr": s.store.steerAddrFor(a.OrgID+"/"+a.App, a.FenceToken, a.SteerAddr),
 	})
 	task := TunnelTask{ID: newID("task"), Method: http.MethodPost,
 		Path: "/v1/internal/demote",
