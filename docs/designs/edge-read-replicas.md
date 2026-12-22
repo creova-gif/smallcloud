@@ -1,11 +1,14 @@
 # Edge read replicas — serving app reads off Litestream replicas
 
 Status: P1 + P2 + P3a + P3b + P3c implemented — manual fenced failover
-promotion, primary demotion, and proxy-handoff traffic steering
-shipped (ADR-016, ADR-017); the fence→promote→demote→receipt cycle is
-drill-verified on the staging two-daemon stack (receipt
-`fence_93fa4eb61d13f2d4`, `split_brain_window_ms=0`); failback and
-automatic failover outstanding
+promotion, primary demotion, proxy-handoff traffic steering, and
+failback all shipped (ADR-016, ADR-017); the full
+fence→promote→demote→steer→receipt cycle is drill-verified on the
+staging two-daemon stack in both directions — failover receipt
+`fence_7b3797e1e91a4398` (steered domain served 200s and accepted
+writes throughout) and failback receipt `fence_a60bb7a735dd132d`;
+automatic (unattended) failover and production measurement
+outstanding
 Gate: this doc precedes implementation (per-phase design-doc gate)
 Plan ref: next-wave EXP-E "edge reads" (deferred from EXP-E lifecycle
 scope to EXP-B, now unblocked — hosted CP + managed buckets shipped);
