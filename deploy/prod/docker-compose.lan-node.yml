@@ -1,0 +1,82 @@
+# LAN-scope "node-2" for the single-host multi-node drill.
+#
+# Runs INSIDE a privileged DinD container (deploy/prod/README.md §LAN
+# drill): the inner dockerd gives this stack its own network namespace,
+# so its caddy-apps can own :443 without colliding with the host's
+# staging caddy-apps. The outer container publishes dind :443→host
+# :9443 and dind :7421→host :7422.
+#
+# Two loopback forwarders make the node look like a real remote host
+# to itself:
+#   cp-forward :8088 → host.docker.internal:8088  (staging CP)
+#   s3-forward :9000 → host.docker.internal:9000  (staging rustfs —
+#     Docker Desktop's host gateway reaches Mac loopback publishes)
+# The daemon links with cp_url=http://localhost:8088 (literal loopback
+# → plaintext allowed) and litestream's vendored endpoint=localhost:9000
+# resolves to s3-forward.
+#
+# Run from inside the DinD container:
+#   docker compose -f /src/deploy/prod/docker-compose.lan-node.yml up -d
+# with env: DAEMON_API_TOKEN, GIT_TOKEN, SMALLCLOUD_PUBLIC_HOST,
+# NODE_STATE_DIR=/state (mounted from the DinD host at /state).
+
+services:
+  cp-forward:
+    image: alpine/socat:latest
+    network_mode: host
+    command: ["TCP-LISTEN:8088,fork,reuseaddr", "TCP:host.docker.internal:8088"]
+    restart: unless-stopped
+
+  s3-forward:
+    image: alpine/socat:latest
+    network_mode: host
+    command: ["TCP-LISTEN:9000,fork,reuseaddr", "TCP:host.docker.internal:9000"]
+    restart: unless-stopped
+
+  caddy-apps:
+    image: caddy:2-alpine
+    network_mode: host
+    volumes:
+      - caddy_apps_data:/data
+      - caddy_apps_config:/config
+    restart: unless-stopped
+
+  smallcloud:
+    image: smallcloud-staging-daemon:dev
+    network_mode: host
+    working_dir: /app
+    # 0.0.0.0 (not 127.0.0.1): the outer DinD port publish forwards to
+    # the container's eth0, which loopback binds can't answer. The API
+    # is token-authenticated; the drill exposes it on Mac :7422.
+    command: ["go", "run", "./cli/cmd/smallcloud", "serve", "--addr", "0.0.0.0:7421"]
+    environment:
+      SMALLCLOUD_STATE_DIR: ${NODE_STATE_DIR:-/state}
+      SMALLCLOUD_API_TOKEN: ${DAEMON_API_TOKEN:?set DAEMON_API_TOKEN}
+      SMALLCLOUD_CADDY_ADMIN_URL: http://127.0.0.1:2019
+      SMALLCLOUD_RUNTIME: docker
+      SMALLCLOUD_GIT_TOKEN: ${GIT_TOKEN:-}
+      SMALLCLOUD_EDGE_READS: "1"
+      # This node's public edge — the Mac's LAN IP:9443 reaches the
+      # outer-published dind :443. Promoted-node steer_addr becomes
+      # https://<this>; the demoted node's caddy proxies across a real
+      # network hop (docker bridge → vpnkit → dind netns).
+      SMALLCLOUD_PUBLIC_HOST: ${SMALLCLOUD_PUBLIC_HOST:?set SMALLCLOUD_PUBLIC_HOST}
+    volumes:
+      - /src:/app:ro
+      - ${NODE_STATE_DIR:-/state}:${NODE_STATE_DIR:-/state}
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:7421/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+    depends_on:
+      - cp-forward
+      - s3-forward
+      - caddy-apps
+
+volumes:
+  caddy_apps_data:
+  caddy_apps_config:

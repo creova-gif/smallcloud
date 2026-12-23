@@ -772,10 +772,21 @@ func renderCaddyfile(entry RouteEntry, healthPath, accessLogDir, gateAddr string
 		b.WriteString(entry.SteerUpstream)
 		b.WriteString(" {\n")
 		if strings.HasPrefix(entry.SteerUpstream, "https://") {
+			// HTTPS upstreams get their Host rewritten to the upstream
+			// authority by the transport — the peer's edge routes on the
+			// app domain, so pin Host (and SNI below) back to it.
+			b.WriteString("\t\theader_up Host {http.request.host}\n")
 			// App-edge certs are internal-CA today — the proxy can't
 			// verify them. A public-CA deployment can drop this once
 			// certs are real (ADR-017).
-			b.WriteString("\t\ttransport http {\n\t\t\ttls_insecure_skip_verify\n\t\t}\n")
+			b.WriteString("\t\ttransport http {\n\t\t\ttls_insecure_skip_verify\n")
+			// The upstream is the promoted node's edge address (often an
+			// IP:port) — without an explicit SNI Caddy sends the IP as the
+			// TLS server name and the peer's cert lookup fails. The peer
+			// serves this app's domain, so ask for that cert by name.
+			b.WriteString("\t\t\ttls_server_name ")
+			b.WriteString(entry.Domain)
+			b.WriteString("\n\t\t}\n")
 		}
 		b.WriteString("\t\thealth_uri ")
 		b.WriteString(healthPath)

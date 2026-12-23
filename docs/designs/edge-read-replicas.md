@@ -6,8 +6,18 @@ failback all shipped (ADR-016, ADR-017); the full
 fence→promote→demote→steer→receipt cycle is drill-verified on the
 staging two-daemon stack in both directions — failover receipt
 `fence_7b3797e1e91a4398` (steered domain served 200s and accepted
-writes throughout) and failback receipt `fence_a60bb7a735dd132d`;
-automatic (unattended) failover and production measurement
+writes throughout) and failback receipt `fence_a60bb7a735dd132d`.
+A LAN-scope drill (`fence_1439a8a5b3b23202`) then exercised the real
+`SMALLCLOUD_PUBLIC_HOST=https://<lan-ip>:<port>` steer path: the
+replica ran on a privileged DinD "node-2" with its own network
+namespace (`deploy/prod/docker-compose.lan-node.yml`), the demoted
+primary's Caddy proxied the domain across a genuine network hop, and
+the cycle completed with `split_brain_window_ms=3000`. That drill
+surfaced a real bug — Caddy rewrites `Host` (and defaults SNI) to the
+HTTPS upstream authority, so IP-based steer addresses produced
+empty-200 responses; the steered render now pins
+`header_up Host {http.request.host}` and `tls_server_name <domain>`.
+automatic (unattended) failover and WAN production measurement
 outstanding
 Gate: this doc precedes implementation (per-phase design-doc gate)
 Plan ref: next-wave EXP-E "edge reads" (deferred from EXP-E lifecycle
