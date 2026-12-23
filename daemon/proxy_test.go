@@ -307,6 +307,30 @@ func TestRenderCaddyfileReadReplicaSplit(t *testing.T) {
 	}
 }
 
+func TestRenderCaddyfileSteeredSetsTLSServerName(t *testing.T) {
+	entry := RouteEntry{
+		Domain:        "web.acme.example",
+		SteerUpstream: "https://203.0.113.10:9443",
+	}
+	out := RenderCaddyfile(entry, "/readyz")
+	if !strings.Contains(out, "tls_server_name web.acme.example") {
+		t.Fatalf("steered https upstream must pin SNI to the app domain, got:\n%s", out)
+	}
+	if !strings.Contains(out, "header_up Host {http.request.host}") {
+		t.Fatalf("steered https upstream must pin Host to the app domain, got:\n%s", out)
+	}
+	if !strings.Contains(out, "tls_insecure_skip_verify") {
+		t.Fatalf("expected tls_insecure_skip_verify on steered https upstream, got:\n%s", out)
+	}
+	// Plain-http steer upstreams need no TLS transport at all.
+	httpEntry := entry
+	httpEntry.SteerUpstream = "http://127.0.0.1:19000"
+	plain := RenderCaddyfile(httpEntry, "/readyz")
+	if strings.Contains(plain, "tls_server_name") || strings.Contains(plain, "tls_insecure_skip_verify") {
+		t.Fatalf("http steer upstream must not render TLS transport, got:\n%s", plain)
+	}
+}
+
 func TestCaddyRouterReadReplicaProvider(t *testing.T) {
 	applier := &stubApplier{}
 	router := NewCaddyRouterWithApplier(applier)
