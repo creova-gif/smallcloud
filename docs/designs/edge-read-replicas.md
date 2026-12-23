@@ -17,8 +17,14 @@ surfaced a real bug — Caddy rewrites `Host` (and defaults SNI) to the
 HTTPS upstream authority, so IP-based steer addresses produced
 empty-200 responses; the steered render now pins
 `header_up Host {http.request.host}` and `tls_server_name <domain>`.
-automatic (unattended) failover and WAN production measurement
-outstanding
+A LAN-scope failback (`fence_5c264afb09288847`,
+`split_brain_window_ms=2000`) then promoted the Mac-local node back to
+writer and re-placed roles; it exposed a ~40s 503 window while the
+demoted DinD node's loopback steer fallback (`http://127.0.0.1:<port>`)
+couldn't reach the new writer across the namespace boundary — a
+test-harness limitation, not a code defect: production steer addresses
+are real hostnames reachable from every node. automatic (unattended)
+failover and WAN production measurement outstanding
 Gate: this doc precedes implementation (per-phase design-doc gate)
 Plan ref: next-wave EXP-E "edge reads" (deferred from EXP-E lifecycle
 scope to EXP-B, now unblocked — hosted CP + managed buckets shipped);

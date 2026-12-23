@@ -54,6 +54,7 @@ moats:
       - "Litestream restore correctness under real network partitions unproven at scale"
       - "P3c steering drill-verified on staging in both directions (receipts fence_7b3797e1e91a4398 failover, fence_a60bb7a735dd132d failback); steered domain served 200s and writes throughout"
       - "LAN-scope drill fence_1439a8a5b3b23202: steer through real SMALLCLOUD_PUBLIC_HOST=https://<lan-ip>:9443 hop into a DinD node-2 netns verified end-to-end; HTTPS-upstream Host/SNI rewrite bug found and fixed"
+      - "LAN-scope failback fence_5c264afb09288847 (split_brain_window_ms=2000): writer returned to a Mac-local node; ~40s 503 window observed while the demoted DinD node's loopback steer fallback couldn't reach the new writer — documented limitation, WAN deployments use real hostnames"
       - "Steering depends on SMALLCLOUD_PUBLIC_HOST for cross-host proxying; same-host/LAN falls back to loopback upstreams"
     next_milestone: "production measurement: real SMALLCLOUD_PUBLIC_HOST multi-node deployment with cost/latency numbers"
 
@@ -218,9 +219,9 @@ moats:
       - cp/replica.go
       - pkg/config/config.go
     maturity: M2
-    maturity_note: "P1+P2+P3a+P3b+P3c shipped and staging drill-verified end-to-end: fence→promote→demote→steer→receipt cycle in both directions (failover fence_7b3797e1e91a4398, failback fence_a60bb7a735dd132d), steered domain live throughout, roles swapped and shadow re-placed each time. LAN-scope drill fence_1439a8a5b3b23202 exercised the real SMALLCLOUD_PUBLIC_HOST=https://<lan-ip>:9443 steer path across a network namespace boundary (privileged DinD node) — surfaced and fixed an HTTPS-upstream Host/SNI rewrite bug. No WAN production cost/latency measurement yet."
+    maturity_note: "P1+P2+P3a+P3b+P3c shipped and staging drill-verified end-to-end: fence→promote→demote→steer→receipt cycle in both directions (failover fence_7b3797e1e91a4398, failback fence_a60bb7a735dd132d), steered domain live throughout, roles swapped and shadow re-placed each time. LAN-scope drill fence_1439a8a5b3b23202 exercised the real SMALLCLOUD_PUBLIC_HOST=https://<lan-ip>:9443 steer path across a network namespace boundary (privileged DinD node) — surfaced and fixed an HTTPS-upstream Host/SNI rewrite bug; LAN-scope failback fence_5c264afb09288847 (split_brain_window_ms=2000) returned the writer to a Mac-local node. No WAN production cost/latency measurement yet."
     evaluation:
-      method: "edge_replica_test.go + edge_shadow_test.go + edge_promote_test.go + cp/replica_test.go; staging drill receipts (split_brain_window_ms=0, 7000, 1000, 3000); LAN-scope receipt fence_1439a8a5b3b23202 with cross-netns steer; pending production latency/cost measurement"
+      method: "edge_replica_test.go + edge_shadow_test.go + edge_promote_test.go + cp/replica_test.go; staging drill receipts (split_brain_window_ms=0, 7000, 1000, 3000); LAN-scope receipts fence_1439a8a5b3b23202 (failover) and fence_5c264afb09288847 (failback); pending production latency/cost measurement"
       baseline: "single primary serving all reads"
       acceptance_threshold: "GET/HEAD served from replica with lag guard; measured p95 read latency improvement; drill receipt with bounded split_brain_window_ms"
       latest_result: "LAN-scope P3c drill: replica placed on a privileged-DinD node-2 (own netns, caddy :443→host :9443); promote fence_1439a8a5b3b23202 demoted the primary which steered soak-app.apps.staging.localhost to https://192.168.68.115:9443 across a real network hop — 200s + writes verified end-to-end after Host/SNI fix; split_brain_window_ms=3000"
