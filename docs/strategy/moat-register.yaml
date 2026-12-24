@@ -91,7 +91,7 @@ moats:
       method: "metering_test.go, budget_test.go, expg2_test.go, cp invoice endpoint tests"
       baseline: "incumbent usage-based billing (overage invoices)"
       acceptance_threshold: "cap breach prevents new container starts; metered usage reconciles with audit log"
-      latest_result: "unit-verified incl. invoice aggregation; live Stripe sandbox rehearsal 2026-12-24: webhook→subscription recorded, cancel→402 fail-closed on mutating relays, resubscribe→gate reopens, /v1/invoice + /v1/metering live with real metered spend"
+      latest_result: "unit-verified incl. invoice aggregation; live Stripe sandbox rehearsal 2026-12-24: webhook→subscription recorded, cancel→402 fail-closed on mutating relays, resubscribe→gate reopens, /v1/invoice + /v1/metering live with real metered spend; invoice.payment_failed→past_due rehearsed same day via signed sandbox webhook (org resolved by subscription id, mutating relay 402, subscription.updated→active restores)"
     evidence:
       - "daemon/budget_test.go, daemon/metering_test.go green under -race"
       - "cp/cp_test.go TestInvoiceEndpoint, TestInvoiceForValidation"
@@ -101,7 +101,7 @@ moats:
       - "Metering accuracy under clock skew / daemon restart needs audit-trail reconciliation proof"
       - "Invoice is a usage statement, not a Stripe invoice — metered-billing line items not yet pushed to Stripe"
       - "Checkout session endpoint still 501 — needs test-mode STRIPE_SECRET_KEY/STRIPE_PRICE_ID in CP env"
-    next_milestone: "checkout-session rehearsal (needs sk_test_ key) + invoice.payment_failed→past_due path + first paying org (M4)"
+    next_milestone: "checkout-session rehearsal (needs sk_test_ key) + first paying org (M4); payment_failed→past_due path rehearsed 2026-12-24"
 
   - id: MOAT-SWITCH-03
     name: Compounding operational state (audit, snapshots, gitops bindings)
