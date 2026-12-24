@@ -73,7 +73,7 @@ services:
       # Stripe rehearsal — test-mode keys only on staging.
       # STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       # STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
-      # SMALLCLOUD_STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      SMALLCLOUD_STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
     volumes:
       - ../..:/app
       - cp_state:/data
