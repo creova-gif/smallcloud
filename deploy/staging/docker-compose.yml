@@ -212,6 +212,11 @@ services:
       # Opt in to edge-read capability: polls the CP for shadow-replica
       # assignments and reports replica health back.
       SMALLCLOUD_EDGE_READS: "1"
+      # Scheduled failover drills (TRUST-04 ops-loop evidence): the
+      # promoted soak-app writer on this node has litestream replication,
+      # so it is an eligible drill target. Drills briefly stop the app
+      # container — expected blast radius on the soak stack.
+      SMALLCLOUD_DRILL_INTERVAL: "1h"
       # No webhook secret here — edge replicas are pull-only; inbound
       # gitops webhooks belong to the primary daemon.
     volumes:
