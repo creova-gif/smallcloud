@@ -166,12 +166,39 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 			"hosted compute requires compute isolation (THREAT_MODEL §4.2) — gate not lifted")
 		return
 	}
-	daemon := s.store.OnlineDaemonForOrg(org.ID)
-	if daemon == nil {
+	online := s.store.OnlineDaemonsForOrg(org.ID)
+	if len(online) == 0 {
 		writeErr(w, http.StatusServiceUnavailable, "no online daemon linked to org")
 		return
 	}
+	// Daemons that own a recorded placement but are offline can't be
+	// queried — declare them so the merged manifest can mark the export
+	// partial instead of silently omitting their apps (MOAT-SWITCH-03).
+	onlineIDs := make(map[string]bool, len(online))
+	for _, d := range online {
+		onlineIDs[d.ID] = true
+	}
+	var unreachable []string
+	seenOffline := map[string]bool{}
+	for _, p := range s.store.PlacementsForOrg(org.ID) {
+		if !onlineIDs[p.DaemonID] && !seenOffline[p.DaemonID] {
+			seenOffline[p.DaemonID] = true
+			unreachable = append(unreachable, p.DaemonID)
+		}
+	}
 
+	// Fast path: single online daemon and nothing expected offline —
+	// serve its bundle verbatim (byte-identical to the pre-merge flow).
+	if len(online) == 1 && len(unreachable) == 0 {
+		s.serveSingleDaemonExport(w, r, org, online[0])
+		return
+	}
+	s.serveMergedExport(w, r, org, online, unreachable)
+}
+
+// serveSingleDaemonExport is the original single-daemon export flow:
+// mint upload token → tunnel task → daemon push-upload → serve file.
+func (s *Server) serveSingleDaemonExport(w http.ResponseWriter, r *http.Request, org *Org, daemon *LinkedDaemon) {
 	tokenID := s.mintExportToken(daemon.ID, org)
 	defer s.finishExportToken(tokenID)
 

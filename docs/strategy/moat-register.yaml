@@ -119,6 +119,7 @@ moats:
       - daemon/export.go org export bundle (audit + snapshots + configs + bindings)
       - daemon/server.go GET /v1/export + cli `smallcloud export` (local + remote)
       - cp/export.go CP-side GET /v1/export + daemon push-upload (ADR-015, bypasses tunnel cap)
+      - cp/export_merge.go multi-daemon export fan-out + bundle merge (unreachable daemons declared partial)
       - daemon/server.go /metrics smallcloud_exports_total usage counter
       - daemon/gitops*.go GitHub webhook-driven deploy bindings (EXP-F P1)
       - state.json persistence + boot reconcile (incl. edge replica flag)
@@ -129,6 +130,8 @@ moats:
       - daemon/gitops.go
       - daemon/gitops_triggers.go
       - daemon/github_app.go
+      - cp/export.go
+      - cp/export_merge.go
     maturity: M2
     maturity_note: >-
       Offboarding path shipped and tested (export bundle + scoped-token
@@ -145,9 +148,8 @@ moats:
       - "cp/console/index.html exportOrg() — export surfaced in-product (PR #37)"
     commercial_value: "retention; reduces churn once operational history accumulates; export is also a trust signal that lowers switching anxiety"
     risks:
-      - "CP export covers the org's serving daemon (orgs are single-primary today); a hypothetical multi-primary org would need per-daemon bundles merged — documented gap"
       - "Maturity honestly M2 until offboarding is exercised by real usage"
-    next_milestone: "CP-side org export shipped via daemon push-upload (ADR-015): single-serving-daemon orgs fully covered; true multi-primary-daemon merge remains future work. Export usage measurable via smallcloud_exports_total — awaiting production scrape data"
+    next_milestone: "Multi-daemon org export merged (cp/export_merge.go): CP fans out to every online org daemon, merges audit/bindings/apps into one bundle, declares unreachable daemons as partial. Remaining: production scrape data for smallcloud_exports_total; real-customer offboarding exercise"
 
   - id: MOAT-TRUST-04
     name: Honest-state observability and verifiable claims

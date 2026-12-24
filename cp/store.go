@@ -876,6 +876,45 @@ func (s *Store) OnlineDaemonForOrg(orgID string) *LinkedDaemon {
 	return nil
 }
 
+// DaemonsForOrg returns every daemon ever linked to the org, sorted by
+// ID — liveness-agnostic (export needs the full set to declare
+// unreachable sources honestly).
+func (s *Store) DaemonsForOrg(orgID string) []*LinkedDaemon {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []*LinkedDaemon
+	for _, d := range s.Daemons {
+		if d.OrgID == orgID {
+			d := d
+			out = append(out, &d)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// OnlineDaemonsForOrg returns every linked daemon for the org that
+// polled within the liveness window, sorted by ID — the deterministic
+// fan-out order for multi-daemon org export (MOAT-SWITCH-03).
+func (s *Store) OnlineDaemonsForOrg(orgID string) []*LinkedDaemon {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cutoff := time.Now().Add(-90 * time.Second)
+	var out []*LinkedDaemon
+	for _, d := range s.Daemons {
+		if d.OrgID != orgID {
+			continue
+		}
+		seen, err := time.Parse(time.RFC3339, d.LastSeenAt)
+		if err == nil && seen.After(cutoff) {
+			d := d
+			out = append(out, &d)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
 // NoteSeen updates a daemon's liveness timestamp (called on tunnel poll).
 func (s *Store) NoteSeen(daemonID string) {
 	s.mu.Lock()
