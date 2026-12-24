@@ -217,6 +217,10 @@ services:
       # so it is an eligible drill target. Drills briefly stop the app
       # container — expected blast radius on the soak stack.
       SMALLCLOUD_DRILL_INTERVAL: "1h"
+      # Periodic WAL sync so drill receipts measure real snapshot
+      # freshness instead of -1 (promoted DB lives at PromotedDBPath,
+      # unreachable by deploy-time syncs alone).
+      SMALLCLOUD_WAL_SYNC_INTERVAL: "1m"
       # No webhook secret here — edge replicas are pull-only; inbound
       # gitops webhooks belong to the primary daemon.
     volumes:

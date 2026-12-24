@@ -95,3 +95,52 @@ func (d *Daemon) runScheduledDrills(ctx context.Context) {
 		_, _ = d.runDrill(ctx, orgID, appName, "scheduled")
 	}
 }
+
+// WALSyncIntervalFromEnv reads SMALLCLOUD_WAL_SYNC_INTERVAL — the
+// periodic SyncWAL cadence that keeps local snapshots fresh between
+// deploys/rollbacks/halt events. Without it, drill receipts measure the
+// age of the last deploy-time snapshot (or -1 when none exists, e.g. a
+// promoted node whose live DB only appears via PromotedDBPath). Empty =
+// event-driven syncs only. Same fail-loud contract as
+// DrillScheduleFromEnv: a malformed safety cadence refuses startup.
+func WALSyncIntervalFromEnv() (time.Duration, error) {
+	raw := strings.TrimSpace(os.Getenv("SMALLCLOUD_WAL_SYNC_INTERVAL"))
+	if raw == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("SMALLCLOUD_WAL_SYNC_INTERVAL must be a positive Go duration like 5m, got %q", raw)
+	}
+	return d, nil
+}
+
+// StartWALSyncScheduler runs SyncAllWAL every interval until ctx is
+// done. Opt-in via SMALLCLOUD_WAL_SYNC_INTERVAL — each tick copies every
+// app's sqlite file, so the cadence is an operator cost decision.
+func (d *Daemon) StartWALSyncScheduler(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				d.runWALSyncAll(ctx)
+			}
+		}
+	}()
+}
+
+func (d *Daemon) runWALSyncAll(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	if _, err := d.SyncAllWAL(); err != nil {
+		d.audit.Record(AuditEvent{Type: "wal_sync_failed", Detail: err.Error()})
+	}
+}

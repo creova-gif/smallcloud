@@ -786,6 +786,15 @@ func ServeWithContext(ctx context.Context, addr, stateDir string, stdout io.Writ
 	}
 	d.StartDrillScheduler(ctx, drillInterval)
 
+	// Periodic WAL sync (TRUST-04): keeps local snapshots fresh so drill
+	// RPO bounds are measurable between deploys — without it a promoted
+	// or long-lived app reports rpo_bound_ms=-1 forever.
+	walSyncInterval, err := daemon.WALSyncIntervalFromEnv()
+	if err != nil {
+		return err
+	}
+	d.StartWALSyncScheduler(ctx, walSyncInterval)
+
 	token := strings.TrimSpace(os.Getenv("SMALLCLOUD_API_TOKEN"))
 	if token == "" {
 		host, _, splitErr := net.SplitHostPort(addr)
