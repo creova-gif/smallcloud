@@ -289,7 +289,10 @@ func mergeExportBundles(sources []exportBundleSource, org *Org,
 					break
 				}
 				var sm sourceManifest
-				if json.Unmarshal(data, &sm) == nil && sm.OrgID == org.ID {
+				// Daemon manifests key org_id by the tenant slug (org.Name);
+				// accept the CP org ID too for forward compatibility.
+				if json.Unmarshal(data, &sm) == nil &&
+					(sm.OrgID == org.Name || sm.OrgID == org.ID) {
 					for _, a := range sm.Apps {
 						if _, seen := appEntries[a.AppName]; !seen {
 							appEntries[a.AppName] = mergedAppEntry{

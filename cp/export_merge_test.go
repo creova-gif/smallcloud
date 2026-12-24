@@ -130,7 +130,8 @@ func TestMergeExportBundles(t *testing.T) {
 		map[string]string{"notes.txt": "from-a"}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(srcB, buildTestBundle(t, org.ID,
+	// Source B keys org_id by slug (org.Name) — the real daemon behavior.
+	if err := os.WriteFile(srcB, buildTestBundle(t, org.Name,
 		[]string{"api", "shared"}, auditB, []string{bindB, bindC},
 		map[string]string{"notes.txt": "from-b", "extra/b-only.txt": "b"}), 0o600); err != nil {
 		t.Fatal(err)
