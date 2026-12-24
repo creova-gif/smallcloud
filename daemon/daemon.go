@@ -1343,12 +1343,22 @@ func (d *Daemon) syncWALIfPresent(orgID, appName string) (*SnapshotMetadata, err
 	d.metaMu.RLock()
 	meta, ok := d.appMeta[tenantKey(orgID, appName)]
 	d.metaMu.RUnlock()
-	if !ok || meta.SQLitePath == "" {
+	if !ok || (meta.SQLitePath == "" && meta.PromotedDBPath == "") {
 		return nil, nil
 	}
 
-	resolved := d.resolveHostSQLitePath(orgID, appName, meta.SQLitePath)
-	if _, err := d.secureSQLiteHostPath(orgID, appName, resolved); err != nil {
+	// A promoted node's live DB is the edge-replica restore, not the
+	// hostdata backing path — syncing the latter would snapshot a stale
+	// or absent file and leave every drill receipt at rpo_bound_ms=-1
+	// (ADR-016). Same resolution order as ensureReleaseRunning.
+	resolved := meta.PromotedDBPath
+	secure := d.secureSQLiteHostPath
+	if resolved == "" {
+		resolved = d.resolveHostSQLitePath(orgID, appName, meta.SQLitePath)
+	} else {
+		secure = d.securePromotedDBPath
+	}
+	if _, err := secure(orgID, appName, resolved); err != nil {
 		return nil, err
 	}
 	if _, err := os.Stat(resolved); err == nil {

@@ -99,6 +99,75 @@ func TestRunScheduledDrillsEmitsReceiptAndAuditsTrigger(t *testing.T) {
 	}
 }
 
+func TestWALSyncIntervalFromEnv(t *testing.T) {
+	t.Setenv("SMALLCLOUD_WAL_SYNC_INTERVAL", "")
+	if d, err := WALSyncIntervalFromEnv(); err != nil || d != 0 {
+		t.Fatalf("empty interval = %v, %v; want 0, nil", d, err)
+	}
+	t.Setenv("SMALLCLOUD_WAL_SYNC_INTERVAL", "5m")
+	if d, err := WALSyncIntervalFromEnv(); err != nil || d.Minutes() != 5 {
+		t.Fatalf("5m = %v, %v", d, err)
+	}
+	for _, bad := range []string{"abc", "-1h", "0s"} {
+		t.Setenv("SMALLCLOUD_WAL_SYNC_INTERVAL", bad)
+		if _, err := WALSyncIntervalFromEnv(); err == nil {
+			t.Fatalf("interval %q: expected error", bad)
+		}
+	}
+}
+
+func TestRunWALSyncAllProducesSnapshotForDrill(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	d.SetStateDir(t.TempDir(), 1<<20)
+	d.SetRuntime(&stubContainerRuntime{upstream: "127.0.0.1:18001"})
+	cfg := sampleConfig()
+	cfg.Storage.ReplicaURL = "s3://bucket/micro-crm"
+	cfg.Storage.SQLitePath = filepath.Join(t.TempDir(), "app.db")
+	if err := os.WriteFile(cfg.Storage.SQLitePath, []byte("sqlite-ish"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Deploy(cfg, "v1"); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	// Simulate a promoted node: the live DB lives under the replica
+	// dir's edge subtree (securePromotedDBPath's allowed root), not the
+	// hostdata backing path — only the promoted path can feed SyncWAL
+	// (the staging rpo_bound_ms=-1 bug).
+	key := tenantKey(cfg.App.OrgID, cfg.App.Name)
+	dbDir := filepath.Join(d.storage.ReplicaDir(), "edge", cfg.App.OrgID, cfg.App.Name)
+	if err := os.MkdirAll(dbDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	promotedPath := filepath.Join(dbDir, "app.db")
+	if err := os.WriteFile(promotedPath, []byte("promoted-live-db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.metaMu.Lock()
+	meta := d.appMeta[key]
+	meta.Promoted = true
+	meta.PromotedDBPath = promotedPath
+	meta.SQLitePath = ""
+	d.appMeta[key] = meta
+	d.metaMu.Unlock()
+
+	before, err := d.storage.ListSnapshots(cfg.App.OrgID, cfg.App.Name)
+	if err != nil {
+		t.Fatalf("list snapshots: %v", err)
+	}
+	d.runWALSyncAll(context.Background())
+
+	after, err := d.storage.ListSnapshots(cfg.App.OrgID, cfg.App.Name)
+	if err != nil {
+		t.Fatalf("list snapshots: %v", err)
+	}
+	// Deploy already snapshotted once via SQLitePath; the promoted-path
+	// sync must add a second — without the PromotedDBPath fix this stays
+	// at len(before).
+	if len(after) != len(before)+1 {
+		t.Fatalf("snapshots %d → %d, want +1 from promoted-path sync", len(before), len(after))
+	}
+}
+
 func TestDrillFailureCountedAndAudited(t *testing.T) {
 	d := NewDaemon(t.TempDir(), t.TempDir())
 	cfg := sampleConfig()

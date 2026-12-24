@@ -226,6 +226,59 @@ func TestDrillEmitsReceipt(t *testing.T) {
 	}
 }
 
+// A promoted edge node's live DB lives at PromotedDBPath (the edge
+// replica subtree), not the hostdata backing path. syncWALIfPresent
+// must prefer it — otherwise every scheduled drill on a promoted app
+// reports rpo_bound_ms=-1 forever (found by the TRUST-04 staging
+// drill enablement).
+func TestDrillEmitsReceiptForPromotedApp(t *testing.T) {
+	d := NewDaemon(t.TempDir(), t.TempDir())
+	d.SetStateDir(t.TempDir(), 1<<20)
+	d.SetRuntime(&stubContainerRuntime{upstream: "127.0.0.1:18001"})
+	cfg := sampleConfig()
+	cfg.Storage.ReplicaURL = "s3://bucket/micro-crm"
+	if _, err := d.Deploy(cfg, "v1"); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+
+	// Promote: live DB moves to the edge-replica path; hostdata stays
+	// absent, exactly like a real promotion on a former shadow node.
+	key := tenantKey(cfg.App.OrgID, cfg.App.Name)
+	dbDir := filepath.Join(d.storage.ReplicaDir(), "edge", cfg.App.OrgID, cfg.App.Name)
+	if err := os.MkdirAll(dbDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	promotedPath := filepath.Join(dbDir, "app.db")
+	if err := os.WriteFile(promotedPath, []byte("promoted-live-db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.metaMu.Lock()
+	m := d.appMeta[key]
+	m.Promoted = true
+	m.PromotedDBPath = promotedPath
+	d.appMeta[key] = m
+	d.metaMu.Unlock()
+
+	if _, err := d.SyncAllWAL(); err != nil {
+		t.Fatalf("sync wal: %v", err)
+	}
+	snaps, err := d.storage.ListSnapshots(cfg.App.OrgID, cfg.App.Name)
+	if err != nil || len(snaps) == 0 {
+		t.Fatalf("expected snapshot from promoted db path, snaps=%v err=%v", snaps, err)
+	}
+
+	rec, err := d.Drill(context.Background(), cfg.App.OrgID, cfg.App.Name)
+	if err != nil {
+		t.Fatalf("drill: %v", err)
+	}
+	if !rec.RestoredRunning {
+		t.Fatalf("drill must leave the app running: %+v", rec)
+	}
+	if rec.RPOBoundMs < 0 {
+		t.Fatalf("promoted app drill must measure rpo bound, got %+v", rec)
+	}
+}
+
 func TestDeployStartsReplicaProcess(t *testing.T) {
 	dir := t.TempDir()
 	d := NewDaemon(t.TempDir(), t.TempDir())
