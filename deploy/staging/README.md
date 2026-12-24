@@ -124,6 +124,17 @@ browser warns).
 - **Console**: `http://localhost:8088/console` (or `https://cp.staging.localhost:8443/console`) — org/daemon/billing views.
 - **Stripe rehearsal**: set `STRIPE_SECRET_KEY`/`STRIPE_PRICE_ID`/`SMALLCLOUD_STRIPE_WEBHOOK_SECRET` (test-mode keys) in `.env` before `up`; enables the COMP-02 billing loop without live charges.
 
+### Stripe rehearsal — verified run (2026-12-24, sandbox acct_1UcXZDJkbOdgWtEb)
+
+Webhook-only path verified live (`stripe listen --forward-to localhost:8088/v1/webhooks/stripe` + `SMALLCLOUD_STRIPE_WEBHOOK_SECRET` in `.env`):
+
+1. `customer.subscription.updated` on `sub_…` (metadata `org_id`/`org_name`) → `subs` record in CP state; `GET /v1/subscription?org_id=soak` returns `status=active`.
+2. `stripe delete /v1/subscriptions/sub_…` → `customer.subscription.deleted` → status `canceled` → mutating relays fail closed: `POST /v1/apps/soak/soak-app/budget` → **HTTP 402** "org subscription is not active"; `GET` status still 200.
+3. `stripe post /v1/subscriptions -d customer=… -d "items[0][price]=price_…" -d "metadata[org_id]=…"` → new sub `active`, webhook re-recorded, gate reopens.
+4. `GET /v1/invoice?org_id=soak&month=2026-12` returns metered line items ($0.20 soak-app) + subscription block; `GET /v1/metering` shows the delta ledger.
+
+Not yet exercised: `POST /v1/billing/checkout` (501 until `STRIPE_SECRET_KEY`+`STRIPE_PRICE_ID` are set — needs a test-mode `sk_test_` key) and `invoice.payment_failed` → `past_due` (needs a failing sandbox payment method).
+
 ## P3a soak: second daemon
 
 Edge read replicas need ≥2 linked daemons in one org. Easiest path:

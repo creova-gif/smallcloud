@@ -91,15 +91,17 @@ moats:
       method: "metering_test.go, budget_test.go, expg2_test.go, cp invoice endpoint tests"
       baseline: "incumbent usage-based billing (overage invoices)"
       acceptance_threshold: "cap breach prevents new container starts; metered usage reconciles with audit log"
-      latest_result: "unit-verified incl. invoice aggregation; live billing loop not yet exercised"
+      latest_result: "unit-verified incl. invoice aggregation; live Stripe sandbox rehearsal 2026-12-24: webhook→subscription recorded, cancel→402 fail-closed on mutating relays, resubscribe→gate reopens, /v1/invoice + /v1/metering live with real metered spend"
     evidence:
       - "daemon/budget_test.go, daemon/metering_test.go green under -race"
       - "cp/cp_test.go TestInvoiceEndpoint, TestInvoiceForValidation"
+      - "deploy/staging/README.md 'Stripe rehearsal — verified run' (sandbox acct_1UcXZDJkbOdgWtEb)"
     commercial_value: "primary pricing differentiator for cost-sensitive micro-SaaS"
     risks:
       - "Metering accuracy under clock skew / daemon restart needs audit-trail reconciliation proof"
       - "Invoice is a usage statement, not a Stripe invoice — metered-billing line items not yet pushed to Stripe"
-    next_milestone: "live Stripe rehearsal (test-mode checkout → webhook → subscription gate) + first paying org (M4)"
+      - "Checkout session endpoint still 501 — needs test-mode STRIPE_SECRET_KEY/STRIPE_PRICE_ID in CP env"
+    next_milestone: "checkout-session rehearsal (needs sk_test_ key) + invoice.payment_failed→past_due path + first paying org (M4)"
 
   - id: MOAT-SWITCH-03
     name: Compounding operational state (audit, snapshots, gitops bindings)
@@ -162,6 +164,7 @@ moats:
       - AppStatus.edge_replica declared states (syncing|serving|stale|missing_binary|no_replica|error)
       - AppMeta.LastDrill + DrillHistory (bounded, newest-first) → AppStatus.last_drill/drill_history → console storage tab
       - daemon/drill_schedule.go SMALLCLOUD_DRILL_INTERVAL scheduled drills (opt-in, trigger-audited, failure-counted)
+      - daemon/drill_schedule.go SMALLCLOUD_WAL_SYNC_INTERVAL periodic SyncWAL (keeps drill RPO measurable between deploys; promoted nodes sync from PromotedDBPath)
       - daemon/server.go /metrics smallcloud_drills_total + smallcloud_drill_failures_total + smallcloud_app_last_drill_rpo_bound_ms
       - daemon/doctor.go environment diagnostics
       - docs/THREAT_MODEL.md + docs/adr/* decision records
@@ -180,16 +183,17 @@ moats:
       method: "edge_replica_test.go state-transition coverage; expe_test.go drill receipt persistence; THREAT_MODEL review per release"
       baseline: "competitors that hide replica lag"
       acceptance_threshold: "every degraded mode reachable in tests and surfaced in status API"
-      latest_result: "state machine covered by unit tests; drill receipts persisted + surfaced in status API and console; scheduled drills + bounded receipt history shipped"
+      latest_result: "state machine covered by unit tests; drill receipts persisted + surfaced in status API and console; scheduled drills live on staging edge writer (1h interval) with 1m WAL sync — verified receipt rpo_bound_ms=34084 and smallcloud_app_last_drill_rpo_bound_ms gauge populated"
     evidence:
       - "daemon/edge_replica_test.go"
       - "daemon/expe_test.go TestDrillEmitsReceipt (status + reload assertions)"
-      - "daemon/drill_schedule_test.go (history bound, scheduler targets, trigger audit, failure counter)"
+      - "daemon/drill_schedule_test.go (history bound, scheduler targets, trigger audit, failure counter, WAL-sync env + promoted-path snapshot)"
+      - "deploy/staging/docker-compose.yml SMALLCLOUD_DRILL_INTERVAL + SMALLCLOUD_WAL_SYNC_INTERVAL on smallcloud-edge"
       - "docs/THREAT_MODEL.md"
     commercial_value: "enables enterprise/security-conscious segments; supports premium tier"
     risks:
       - "Trust moats are slow; cannot be claimed in marketing before external validation"
-    next_milestone: "external validation (reviews, audits); scheduled drills need a live deployment to prove the ops loop"
+    next_milestone: "external validation (reviews, audits); accumulate scheduled-drill receipts over days on staging"
 
   - id: MOAT-SCALE-05
     name: Edge read replicas reducing origin load
