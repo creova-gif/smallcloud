@@ -73,5 +73,5 @@ worker nodes. CP→daemon calls ride `/v1/relay/{daemonID}/…` over that tunnel
 
 No Kubernetes, no message queues, no microservices. The architecture bet
 (ADR-001) is single-binary simplicity for 1–100k req/day workloads. Scale
-items (CP→Postgres, GCS CAS leases, multi-region) are documented backlog,
+items (GCS CAS leases, multi-region) are documented backlog,
 not aspirational claims.

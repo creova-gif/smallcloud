@@ -63,14 +63,17 @@ discipline (honest degraded states is itself a moat — BRAND TRUST) held.
 - **Blocked on externals** (not code gaps): live Stripe production keys +
   first paying org; GCP billing for prod measurement; first external GitHub
   App install.
-- **Genuine code gaps**: email alert channel (G3), Boxlet runtime adapter
-  (G7), CP→Postgres (G8) — all documented as planned, none masquerading as done.
+- **Remaining code gap**: Boxlet runtime adapter (G7) — designed in
+  ADR-018, implementation gated on a Linux verification host (boxlet is
+  Linux-only). CP→Postgres (G8) was already shipped in PR #11; the
+  tracker row was stale and has been corrected. G3 (email alerts)
+  merged in PR #74.
 
 ## Repo hygiene
 
 - CI: `.github/workflows/ci.yml` + `release.yml`; PR template exists.
 - Docs: README, CONTRIBUTING, SECURITY, CHANGELOG (current through
-  edge-replicas/GitHub-App work), 17 ADRs, `docs/openapi.yaml` with drift test.
+  edge-replicas/GitHub-App work), 18 ADRs, `docs/openapi.yaml` with drift test.
 - Tags: v0.1.0–v0.3.0. Open PRs: none. Stale local branches exist but are
   merged work; remote has dependabot + old devin branches (housekeeping only).
 - Uncommitted: `PROJECT_SPEC.md` open-source→open-core wording (pre-existing,
