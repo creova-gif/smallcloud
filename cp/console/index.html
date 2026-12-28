@@ -6,13 +6,14 @@
 <title>SmallCloud Console</title>
 <style>
 :root{
-  --cloud:#EEF4EA; --mist:#D7E2D3; --sage:#81978C; --ink:#1A2420;
+  --cloud:#EEF4EA; --mist:#D7E2D3; --sage:#81978C; --sage-ink:#576B5D; --ink:#1A2420;
   --ink-secondary:#5A6B60; --forest:#12251F; --pine:#1B332A;
   --mint:#B7F3AC; --mint-deep:#3E7C4F; --evergreen:#26543B;
   --azure-deep:#11698A; --amber:#FFB454; --amber-deep:#8A5410; --red-deep:#B3261E;
   --tint-healthy:#E4F2DC; --tint-canary:#E3F2F8; --tint-warn:#FFF3E0; --tint-fail:#FBEAEA;
 }
 *{box-sizing:border-box;margin:0;padding:0}
+:focus-visible{outline:2px solid var(--evergreen);outline-offset:2px;border-radius:4px}
 body{font-family:"Inter",system-ui,sans-serif;background:var(--cloud);color:var(--ink);font-size:13px}
 .mono{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:12px}
 
@@ -32,9 +33,9 @@ nav a.active,nav a:hover{color:var(--ink);background:var(--mint)}
 
 main{flex:1;padding:24px 32px;max-width:1180px}
 .topbar{display:flex;justify-content:space-between;align-items:center;margin-bottom:22px;gap:16px}
-.crumbs{font-size:12px;color:var(--sage)}
+.crumbs{font-size:12px;color:var(--sage-ink)}
 .crumbs b{color:var(--ink);font-weight:500}
-.search{flex:1;max-width:340px;display:flex;align-items:center;gap:8px;background:#fff;border:1px solid var(--mist);border-radius:8px;padding:7px 12px;color:var(--sage);font-size:12px}
+.search{flex:1;max-width:340px;display:flex;align-items:center;gap:8px;background:#fff;border:1px solid var(--mist);border-radius:8px;padding:7px 12px;color:var(--sage-ink);font-size:12px}
 .search input{border:0;outline:0;flex:1;font:inherit;color:var(--ink);background:transparent}
 .avatar{width:30px;height:30px;border-radius:50%;background:var(--evergreen);color:#fff;display:grid;place-items:center;font-size:11px;font-weight:600}
 .btn{display:inline-block;padding:8px 16px;border:0;border-radius:8px;background:var(--evergreen);color:#fff;font:600 13px "Inter",sans-serif;cursor:pointer;text-decoration:none}
@@ -59,7 +60,7 @@ h2.sec{font-size:11px;font-weight:600;letter-spacing:.08em;color:var(--ink-secon
 .approw{display:grid;grid-template-columns:1.6fr 2fr 1fr;gap:12px;align-items:center;background:#fff;border:1px solid var(--mist);border-radius:12px;padding:14px 18px;margin-bottom:8px}
 .approw .name{font-family:"Space Grotesk",sans-serif;font-size:15px;font-weight:600;display:flex;align-items:center;gap:10px}
 .approw .meta{color:var(--ink-secondary);font-size:12px;margin-top:2px}
-.approw .rel{color:var(--sage);font-size:12px;text-align:right}
+.approw .rel{color:var(--sage-ink);font-size:12px;text-align:right}
 .spend{font-size:12px;color:var(--ink-secondary)}
 .spend b{color:var(--ink)}
 .pill{display:inline-block;padding:3px 10px;border-radius:6px;font-size:11px;font-weight:600;letter-spacing:.02em}
@@ -67,7 +68,7 @@ h2.sec{font-size:11px;font-weight:600;letter-spacing:.08em;color:var(--ink-secon
 .pill.canary{background:var(--tint-canary);color:var(--azure-deep)}
 .pill.warn{background:var(--tint-warn);color:var(--amber-deep)}
 .pill.fail,.pill.halt{background:var(--tint-fail);color:var(--red-deep)}
-.pill.off{background:var(--cloud);color:var(--sage)}
+.pill.off{background:var(--cloud);color:var(--sage-ink)}
 
 /* ---------- budget protection panel ---------- */
 .panel-dark{background:var(--forest);color:#E9F3E4;border-radius:12px;padding:18px 20px}
@@ -80,14 +81,14 @@ h2.sec{font-size:11px;font-weight:600;letter-spacing:.08em;color:var(--ink-secon
 .panel-dark .note{font-size:11px;color:var(--sage);margin-top:12px;line-height:1.5}
 
 .events .evrow{display:flex;gap:14px;padding:9px 4px;border-bottom:1px solid var(--mist);font-size:12.5px}
-.events .t{color:var(--sage);font-family:"JetBrains Mono",monospace;font-size:11px;padding-top:2px;flex-shrink:0}
+.events .t{color:var(--sage-ink);font-family:"JetBrains Mono",monospace;font-size:11px;padding-top:2px;flex-shrink:0}
 .events .bad{color:var(--red-deep)}
 
 table{width:100%;border-collapse:collapse;font-size:12.5px}
 th{text-align:left;padding:8px 10px;color:var(--ink-secondary);font-weight:600;font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;border-bottom:1px solid var(--mist)}
 td{padding:9px 10px;border-bottom:1px solid var(--cloud)}
 .page{display:none}.page.active{display:block}
-.empty{color:var(--sage);font-size:12.5px;padding:28px;text-align:center;background:#fff;border:1px solid var(--mist);border-radius:12px}
+.empty{color:var(--sage-ink);font-size:12.5px;padding:28px;text-align:center;background:#fff;border:1px solid var(--mist);border-radius:12px}
 .hidden{display:none}
 .alrow{display:grid;grid-template-columns:1.4fr 1.6fr .7fr .8fr 40px;gap:8px;align-items:center;padding:7px 4px;border-bottom:1px solid var(--mist);font-size:12px}
 .alrow .cond{font-family:"JetBrains Mono",monospace;font-size:11px}
@@ -115,7 +116,7 @@ td{padding:9px 10px;border-bottom:1px solid var(--cloud)}
 .btn:disabled{opacity:.45;cursor:not-allowed}
 .relrow{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--cloud);font-size:12.5px}
 .relrow:last-child{border-bottom:0}
-.mono-s{font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--sage)}
+.mono-s{font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--sage-ink)}
 .tokenbox{background:var(--forest);color:var(--mint);border-radius:10px;padding:12px 14px;font-family:"JetBrains Mono",monospace;font-size:11.5px;word-break:break-all;margin-top:10px}
 /* ---------- onboarding / settings / modal ---------- */
 .hero{background:#fff;border:1px solid var(--mist);border-radius:14px;padding:34px 36px;margin-bottom:16px}
@@ -131,11 +132,11 @@ td{padding:9px 10px;border-bottom:1px solid var(--cloud)}
 .checklist{display:flex;gap:18px;flex-wrap:wrap;align-items:center;background:#fff;border:1px solid var(--mist);border-radius:12px;padding:14px 18px;margin-bottom:14px;font-size:12.5px}
 .checklist .ck{display:flex;align-items:center;gap:6px}
 .checklist .ck.done{color:var(--mint-deep)}
-.checklist .ck.todo{color:var(--sage)}
+.checklist .ck.todo{color:var(--sage-ink)}
 .chip{display:inline-block;background:var(--cloud);border:1px solid var(--mist);border-radius:6px;padding:3px 9px;font-family:"JetBrains Mono",monospace;font-size:11px;margin:2px 4px 2px 0}
 /* ---------- deploy wizard (Paper 11b/11c) ---------- */
 .wizsteps{display:flex;align-items:center;gap:10px;margin:2px 0 16px;font-size:12.5px;flex-wrap:wrap}
-.wizsteps .ws{display:flex;align-items:center;gap:7px;color:var(--sage)}
+.wizsteps .ws{display:flex;align-items:center;gap:7px;color:var(--sage-ink)}
 .wizsteps .ws .wn{width:20px;height:20px;border-radius:10px;border:1px solid var(--mist);display:grid;place-items:center;font-family:"JetBrains Mono",monospace;font-size:10px;background:#fff;flex-shrink:0}
 .wizsteps .ws.on{color:var(--ink);font-weight:600}
 .wizsteps .ws.on .wn{background:var(--evergreen);border-color:var(--evergreen);color:#fff}
@@ -159,7 +160,7 @@ td{padding:9px 10px;border-bottom:1px solid var(--cloud)}
 .pf .pf-ok{color:var(--mint-deep);font-weight:700}
 .pf .pf-bad{color:var(--red-deep);font-weight:700}
 .pf .pf-warn{color:var(--amber-deep);font-weight:700}
-.pf .pf-note{font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--sage);text-align:right;flex-shrink:0}
+.pf .pf-note{font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--sage-ink);text-align:right;flex-shrink:0}
 .wizfoot{display:flex;justify-content:space-between;align-items:center;margin-top:16px;gap:10px;flex-wrap:wrap}
 .wizfoot .ghostlink{background:none;border:0;color:var(--ink-secondary);font-size:12.5px;cursor:pointer;padding:0}
 .wizfoot .ghostlink:hover{color:var(--ink)}
@@ -195,12 +196,12 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
 .obs-ops{background:var(--forest);color:#E9F3E4;border-radius:16px;padding:28px 30px;margin-bottom:18px}
 .obs-ops .oh{display:flex;align-items:baseline;gap:16px;margin-bottom:20px;flex-wrap:wrap}
 .obs-ops h1{font-family:"Space Grotesk",sans-serif;font-size:26px;font-weight:600;letter-spacing:-.02em;color:#E9F3E4}
-.obs-ops .osub{font-family:"JetBrains Mono",monospace;font-size:11px;letter-spacing:.06em;color:var(--sage)}
+.obs-ops .osub{font-family:"JetBrains Mono",monospace;font-size:11px;letter-spacing:.06em;color:var(--sage-ink)}
 .obs-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px;margin-bottom:16px}
 .obs-tile{background:var(--pine);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:8px}
-.obs-tile .tl{display:flex;justify-content:space-between;font-family:"JetBrains Mono",monospace;font-size:10px;color:var(--sage)}
+.obs-tile .tl{display:flex;justify-content:space-between;font-family:"JetBrains Mono",monospace;font-size:10px;color:var(--sage-ink)}
 .obs-tile .tv{font-family:"Space Grotesk",sans-serif;font-size:26px;font-weight:600;color:#E9F3E4;line-height:32px}
-.obs-tile .ts{font-family:"Inter",sans-serif;font-size:11px;color:var(--sage);line-height:150%}
+.obs-tile .ts{font-family:"Inter",sans-serif;font-size:11px;color:var(--sage-ink);line-height:150%}
 .obs-tile .td{color:var(--mint);font-family:"JetBrains Mono",monospace;font-size:10px}
 .obs-tile .td.warn{color:var(--amber)} .obs-tile .td.bad{color:#FF6B6B}
 .spark{display:flex;align-items:end;gap:3px;height:34px;flex-shrink:0}
@@ -208,7 +209,7 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
 .spark i.hi{background:var(--mint)}
 .obs-lower{display:grid;grid-template-columns:2fr 1fr;gap:16px;align-items:start}
 .obs-panel{background:var(--pine);border-radius:12px;padding:16px;margin-bottom:16px}
-.obs-panel .pl{font-family:"JetBrains Mono",monospace;font-size:10px;letter-spacing:.09em;color:var(--sage);margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.obs-panel .pl{font-family:"JetBrains Mono",monospace;font-size:10px;letter-spacing:.09em;color:var(--sage-ink);margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px}
 .obs-panel select{background:transparent;color:#C9D8C4;border:1px solid rgba(255,255,255,.2);border-radius:6px;font:11px "JetBrains Mono",monospace;padding:3px 6px}
 .obs-log{font-family:"JetBrains Mono",monospace;font-size:11px;color:#C9D8C4;line-height:175%;white-space:pre-wrap;max-height:260px;overflow:auto}
 .obs-timeline{font-family:"JetBrains Mono",monospace;font-size:11px;color:#C9D8C4;line-height:185%;white-space:pre-wrap}
@@ -216,7 +217,7 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
 .uptime{display:flex;gap:2px;margin-top:12px}
 .uptime i{flex:1;height:18px;border-radius:2px;background:#223028}
 .uptime i.ok{background:var(--mint-deep)} .uptime i.deg{background:var(--amber)}
-.uplabels{display:flex;justify-content:space-between;font-family:"JetBrains Mono",monospace;font-size:9px;color:var(--sage);margin-top:4px}
+.uplabels{display:flex;justify-content:space-between;font-family:"JetBrains Mono",monospace;font-size:9px;color:var(--sage-ink);margin-top:4px}
 .obs-card{background:#2A4538;border-left:3px solid var(--amber);border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:6px;margin-bottom:10px}
 .obs-card.crit{border-left-color:#FF6B6B} .obs-card.info{border-left-color:var(--azure)}
 .obs-card h4{font-size:13px;font-weight:600;color:#E9F3E4;font-family:"Inter",sans-serif}
@@ -224,7 +225,7 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
 .obs-card .acts{display:flex;gap:8px;margin-top:4px;flex-wrap:wrap}
 .obs-card .acts a{background:var(--mint);color:var(--forest);border-radius:6px;padding:6px 12px;font-size:11px;font-weight:600;text-decoration:none;font-family:"Inter",sans-serif}
 .obs-card .acts button{background:transparent;color:#C9D8C4;border:1px solid #4A6B58;border-radius:6px;padding:6px 12px;font-size:11px;cursor:pointer;font-family:"Inter",sans-serif}
-.obs-quiet{color:var(--sage);font-size:12px;padding:14px 4px;font-family:"Inter",sans-serif}
+.obs-quiet{color:var(--sage-ink);font-size:12px;padding:14px 4px;font-family:"Inter",sans-serif}
 /* ---------- alerts & SLOs — light surface (Paper 14b) ---------- */
 .obs-light{margin-top:26px}
 .obs-light h2{font-family:"Space Grotesk",sans-serif;font-size:19px;font-weight:600;margin-bottom:4px}
@@ -238,7 +239,7 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
 .ruletbl .r-name{font-weight:500;color:var(--ink)}
 .ruletbl .r-cond{font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--ink-secondary)}
 .ruletbl .r-state{font-family:"JetBrains Mono",monospace;font-size:11px;text-align:right}
-.ruletbl .r-state.armed{color:var(--mint-deep)} .ruletbl .r-state.firing{color:var(--amber-deep)} .ruletbl .r-state.off{color:var(--sage)}
+.ruletbl .r-state.armed{color:var(--mint-deep)} .ruletbl .r-state.firing{color:var(--amber-deep)} .ruletbl .r-state.off{color:var(--sage-ink)}
 .slo-card{background:#fff;border:1px solid var(--warning,#FFB454);border-radius:10px;padding:20px;margin-bottom:16px}
 .slo-card.plain{border-color:var(--mist)}
 .slo-card .sl{font-family:"JetBrains Mono",monospace;font-size:10px;letter-spacing:.09em;color:var(--ink-secondary);margin-bottom:12px}
@@ -291,7 +292,7 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
 <div id="login">
   <h1>Small<span style="color:var(--mint-deep)">Cloud</span> Console</h1>
   <p class="sub" style="margin:10px 0 0">Paste your <span class="mono">sc_acct_*</span> account token.</p>
-  <input id="token" placeholder="sc_acct_…" autocomplete="off">
+  <input id="token" placeholder="sc_acct_…" autocomplete="off" aria-label="Account token" onkeydown="if(event.key==='Enter')saveToken()">
   <button onclick="saveToken()">Open console</button>
   <div class="err" id="loginerr"></div>
   <div class="mono-s" style="margin-top:14px;text-align:center"><a href="/" style="color:var(--ink-2)">← smallcloud home</a></div>
@@ -314,7 +315,7 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
 <main>
   <div class="topbar">
     <div class="crumbs">Workspace &nbsp;/&nbsp; <b id="crumb">Overview</b></div>
-    <div class="search" onclick="palOpen()">⌕ <input id="q" placeholder="Search apps, nodes…" oninput="render()" onfocus="this.blur();palOpen()"><span class="mono">⌘K</span></div>
+    <div class="search" onclick="palOpen()">⌕ <input id="q" placeholder="Search apps, nodes…" aria-label="Search apps and nodes" oninput="render()" onfocus="this.blur();palOpen()"><span class="mono" aria-hidden="true">⌘K</span></div>
     <div class="avatar">SC</div>
   </div>
 
@@ -344,11 +345,11 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
     <div class="card wiz" id="wiz-s1">
       <div class="lab">Source</div>
       <div class="wizf" style="grid-template-columns:1fr 1fr;margin-top:12px">
-        <div><span class="wizlbl">Organization</span><select id="dep-org"></select></div>
-        <div><span class="wizlbl">App name</span><input id="dep-app" placeholder="app-name" class="mono"></div>
+        <div><span class="wizlbl">Organization</span><select id="dep-org" aria-label="Organization"></select></div>
+        <div><span class="wizlbl">App name</span><input id="dep-app" placeholder="app-name" class="mono" aria-label="App name"></div>
       </div>
       <div style="margin-top:14px"><span class="wizlbl">Source tarball</span>
-        <input type="file" id="dep-src" accept=".tar,.tgz,.tar.gz" style="font-size:12px"></div>
+        <input type="file" id="dep-src" accept=".tar,.tgz,.tar.gz" style="font-size:12px" aria-label="Source archive"></div>
       <div class="mono-s" style="margin-top:10px">Tar of the app dir — Dockerfile or detected runtime. Leave empty to redeploy the app's previously staged source. Git-push deploys go through repo bindings (<span class="mono">smallcloud bind</span>) + webhooks.</div>
       <div class="wizfoot"><span></span><button class="btn" onclick="wizFromSource()">Continue →</button></div>
     </div>
@@ -358,22 +359,22 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
         <div>
           <div class="card" style="margin-bottom:12px"><div class="lab">Routing &amp; health</div>
             <div class="wizf" style="grid-template-columns:1.2fr .55fr 1fr;margin-top:12px">
-              <div><span class="wizlbl">Domain</span><input id="dep-domain" class="mono" placeholder="auto" oninput="wizToml()"></div>
-              <div><span class="wizlbl">Port</span><input id="dep-port" type="number" value="8080" class="mono" oninput="wizToml()"></div>
-              <div><span class="wizlbl">Healthcheck</span><input id="dep-hc" class="mono" value="/healthz" oninput="wizToml()"></div>
+              <div><span class="wizlbl">Domain</span><input id="dep-domain" class="mono" placeholder="auto" oninput="wizToml()" aria-label="Domain"></div>
+              <div><span class="wizlbl">Port</span><input id="dep-port" type="number" value="8080" class="mono" oninput="wizToml()" aria-label="Port"></div>
+              <div><span class="wizlbl">Healthcheck</span><input id="dep-hc" class="mono" value="/healthz" oninput="wizToml()" aria-label="Healthcheck path"></div>
             </div>
             <div class="mono-s" style="margin-top:8px">Caddy terminates TLS and routes HTTPS → container port. Certificate issues automatically on first deploy.</div>
           </div>
           <div class="card" style="margin-bottom:12px"><div class="lab">Resources &amp; budget</div>
             <div class="wizf" style="grid-template-columns:1fr 1fr 1.1fr;margin-top:12px">
-              <div><span class="wizlbl">CPU limit</span><input id="dep-cpu" type="number" value="500" class="mono" oninput="wizToml()"></div>
-              <div><span class="wizlbl">Memory MB</span><input id="dep-mem" type="number" value="256" class="mono" oninput="wizToml()"></div>
-              <div><span class="wizlbl">Monthly cap <span class="req">required · USD/mo</span></span><input id="dep-cap" type="number" step="any" value="5" class="mono" oninput="wizToml()"></div>
+              <div><span class="wizlbl">CPU limit</span><input id="dep-cpu" type="number" value="500" class="mono" oninput="wizToml()" aria-label="CPU limit"></div>
+              <div><span class="wizlbl">Memory MB</span><input id="dep-mem" type="number" value="256" class="mono" oninput="wizToml()" aria-label="Memory MB"></div>
+              <div><span class="wizlbl">Monthly cap <span class="req">required · USD/mo</span></span><input id="dep-cap" type="number" step="any" value="5" class="mono" oninput="wizToml()" aria-label="Monthly budget cap USD"></div>
             </div>
             <div class="mono-s" style="margin-top:8px">Hard cap — traffic halts at the limit. The warn alert fires at 80%. cgroups v2 enforces CPU &amp; memory.</div>
           </div>
-          <div class="card"><div class="lab">Environment <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--sage)">— secrets are never echoed to logs</span></div>
-            <textarea id="dep-env" rows="3" class="mono" placeholder="ENV_KEY=value — one per line (optional)" style="margin-top:12px" oninput="wizToml()"></textarea>
+          <div class="card"><div class="lab">Environment <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--sage-ink)">— secrets are never echoed to logs</span></div>
+            <textarea id="dep-env" rows="3" class="mono" placeholder="ENV_KEY=value — one per line (optional)" style="margin-top:12px" oninput="wizToml()" aria-label="Environment variables"></textarea>
           </div>
         </div>
         <div class="toml"><div class="th"><span>smallcloud.toml</span><span>effective config</span></div>
@@ -424,7 +425,7 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
       <div class="obs-lower">
         <div>
           <div class="obs-panel"><div class="pl">LOG STREAM
-            <select id="obs-app-sel" onchange="loadObsLogs()"><option value="">select app…</option></select></div>
+            <select id="obs-app-sel" onchange="loadObsLogs()" aria-label="App"><option value="">select app…</option></select></div>
             <pre id="obs-logs" class="obs-log"></pre></div>
           <div class="obs-panel"><div class="pl">DEPLOY TIMELINE</div>
             <div class="obs-timeline" id="obs-timeline"></div></div>
@@ -447,12 +448,12 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
         <button class="btn ghost sm" onclick="document.getElementById('alert-form').classList.toggle('hidden')">+ rule</button>
         <div id="alert-form" class="hidden card" style="margin-top:10px;padding:14px">
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
-            <select id="af-org"></select>
-            <input id="af-app" placeholder="app (blank = all apps)" class="mono">
-            <select id="af-metric"><option value="budget_spend_pct">budget_spend_pct</option><option value="budget_spend_usd">budget_spend_usd</option><option value="app_halted">app_halted</option></select>
-            <select id="af-op"><option>gte</option><option>gt</option><option>lte</option><option>lt</option><option>eq</option><option>neq</option></select>
-            <input id="af-threshold" type="number" step="any" placeholder="threshold" class="mono">
-            <select id="af-severity"><option>warning</option><option>info</option><option>critical</option></select>
+            <select id="af-org" aria-label="Organization"></select>
+            <input id="af-app" placeholder="app (blank = all apps)" class="mono" aria-label="App (blank = all apps)">
+            <select id="af-metric" aria-label="Metric"><option value="budget_spend_pct">budget_spend_pct</option><option value="budget_spend_usd">budget_spend_usd</option><option value="app_halted">app_halted</option></select>
+            <select id="af-op" aria-label="Operator"><option>gte</option><option>gt</option><option>lte</option><option>lt</option><option>eq</option><option>neq</option></select>
+            <input id="af-threshold" type="number" step="any" placeholder="threshold" class="mono" aria-label="Threshold">
+            <select id="af-severity" aria-label="Severity"><option>warning</option><option>info</option><option>critical</option></select>
           </div>
           <button class="btn" style="margin-top:8px" onclick="saveAlert()">Save rule</button>
         </div>
@@ -495,11 +496,11 @@ input[type=range]{width:130px;accent-color:var(--mint-deep)}
   <a href="#" data-p="budget" onclick="show('budget');return false"><span class="g">◔</span>Budget<span class="badge" id="budget-badge-m" style="display:none"></span></a>
   <a href="#" data-p="settings" onclick="show('settings');return false"><span class="g">⛭</span>Settings</a>
 </nav></div>
-<div id="palette" onclick="if(event.target===this)palClose()">
+<div id="palette" role="dialog" aria-modal="true" aria-label="Command palette" onclick="if(event.target===this)palClose()">
   <div class="pal">
-    <input id="pal-q" placeholder="Jump to page, open app, run action…" autocomplete="off"
+    <input id="pal-q" placeholder="Jump to page, open app, run action…" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-label="Command palette"
       oninput="palRender()" onkeydown="palKey(event)">
-    <div class="pl" id="pal-list"></div>
+    <div class="pl" id="pal-list" role="listbox" aria-label="Results"></div>
     <div class="pal-foot"><span>↑↓ navigate</span><span>⏎ open</span><span>esc close</span><span style="flex:1"></span><span>⌘K</span></div>
   </div>
 </div>
@@ -590,7 +591,8 @@ async function render(){
 
     document.getElementById('ov-apps').innerHTML = apps.slice(0,8).map(a=>{
       const spendA=(METERS[a.org]||[]).filter(m=>m.app_name===a.app_name).reduce((x,m)=>x+(m.delta_usd||0),0);
-      return `<div class="approw" onclick='openApp(${JSON.stringify(a.org)},${JSON.stringify(a.app_name)})'><div><div class="name">${esc(a.app_name)} ${pill(a.role||'healthy')}</div>
+      const args=`${JSON.stringify(a.org)},${JSON.stringify(a.app_name)}`;
+      return `<div class="approw" role="button" tabindex="0" aria-label="Open app ${esc(a.app_name)}" onclick='openApp(${args})' onkeydown='if(event.key==="Enter"||event.key===" "){event.preventDefault();openApp(${args})}'><div><div class="name">${esc(a.app_name)} ${pill(a.role||'healthy')}</div>
         <div class="meta mono">${esc(a.org)} · ${esc(a.daemon_id||'')}</div></div>
         <div class="spend"><b>${usd(spendA)}</b> metered${bar(Math.min(100,spendA*3))}</div>
         <div class="rel mono">${esc(a.release_id||'—')}</div></div>`;
@@ -657,7 +659,7 @@ async function render(){
     // deployments page
     document.getElementById('dp-list').innerHTML = ORGS.map(o=>{
       const rows=APPS.filter(a=>a.org===o.name);
-      const lines = rows.length ? rows.map(p=>`<div class="mono" style="margin-top:4px;cursor:pointer" onclick='openApp(${JSON.stringify(p.org)},${JSON.stringify(p.app_name)})'>${esc(p.app_name)} · ${esc(p.release_id||'')} · ${esc(p.daemon_id)}${p.role?' · '+esc(p.role):''}</div>`).join('')
+      const lines = rows.length ? rows.map(p=>{const args=`${JSON.stringify(p.org)},${JSON.stringify(p.app_name)}`;return `<div class="mono" role="button" tabindex="0" aria-label="Open app ${esc(p.app_name)}" style="margin-top:4px;cursor:pointer" onclick='openApp(${args})' onkeydown='if(event.key==="Enter"||event.key===" "){event.preventDefault();openApp(${args})}'>${esc(p.app_name)} · ${esc(p.release_id||'')} · ${esc(p.daemon_id)}${p.role?' · '+esc(p.role):''}</div>`}).join('')
         : '<div class="mono" style="color:var(--ink-secondary);margin-top:4px">no deploys yet</div>';
       return `<div class="card" style="margin-bottom:10px"><h3>${esc(o.name)}</h3><div class="mono" style="color:var(--ink-secondary)">${o.compute}</div>${lines}</div>`;
     }).join('') || '<div class="empty">No deployments.</div>';
@@ -688,7 +690,7 @@ async function render(){
           <div class="spend" style="margin-top:6px"><b>${usd(cur)}</b> / ${cap>0?usd(cap):'no cap'} · ${cap>0?bp+'%':'uncapped'}</div>
           ${cap>0?bar(bp,bp>=100?'over':bp>=80?'warn':''):''}
           <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
-            <input id="cap-${esc(o.name)}-${esc(a.app_name)}" type="number" min="0.01" step="0.01"
+            <input id="cap-${esc(o.name)}-${esc(a.app_name)}" type="number" min="0.01" step="0.01" aria-label="Monthly cap USD for ${esc(a.app_name)}"
              style="width:110px;padding:6px 9px;border:1px solid var(--mist);border-radius:8px;font:12px Inter,sans-serif"
              placeholder="cap $/mo" value="${cap||''}">
             <button class="btn" onclick="setCap('${esc(o.name)}','${esc(a.app_name)}',this)">Set cap</button>
@@ -841,8 +843,8 @@ function renderObs(){
     const state=r.firing?`<span class="r-state firing">▲ FIRING${r.firing_since?' '+esc(String(r.firing_since).slice(11,16)):''}</span>`
       :r.enabled?'<span class="r-state armed">● ARMED</span>':'<span class="r-state off">○ OFF</span>';
     return `<tr class="${r.firing?'firingrow':''}">
-      <td class="r-name">${esc(r.app_name||'*')}<div class="mono-s" style="font-size:10px;color:var(--sage)">${esc(r.org)} · ${esc(r.severity||'info')}</div></td>
-      <td class="r-cond">${esc(r.metric)} ${esc(r.op)} ${esc(String(r.threshold))}${r.value!=null?`<div style="color:var(--sage);font-size:10px">now ${esc(String(r.value))}</div>`:''}</td>
+      <td class="r-name">${esc(r.app_name||'*')}<div class="mono-s" style="font-size:10px;color:var(--sage-ink)">${esc(r.org)} · ${esc(r.severity||'info')}</div></td>
+      <td class="r-cond">${esc(r.metric)} ${esc(r.op)} ${esc(String(r.threshold))}${r.value!=null?`<div style="color:var(--sage-ink);font-size:10px">now ${esc(String(r.value))}</div>`:''}</td>
       <td class="r-cond">${chan?'webhook':'—'}</td>
       <td>${state} <button class="del" title="delete rule" onclick="delAlert('${esc(r.id)}','${esc(r.org)}')">×</button></td></tr>`;
   }).join('');
@@ -1252,7 +1254,7 @@ function renderAppDetail(){
   const el=document.getElementById('app-detail');
   if(!CUR)return;
   if(!APPST){
-    el.innerHTML=`<div style="margin-bottom:12px"><a href="#" onclick="show('apps');return false" style="color:var(--sage);font-size:12px">← Applications</a></div>
+    el.innerHTML=`<div style="margin-bottom:12px"><a href="#" onclick="show('apps');return false" style="color:var(--sage-ink);font-size:12px">← Applications</a></div>
       <div class="empty">${esc(CUR.app)} — status unavailable. The org's daemon may be offline or the app was deleted.</div>`;
     return;
   }
@@ -1266,12 +1268,12 @@ function renderAppDetail(){
   const tabs=[['overview','Overview'],['releases','Releases'],['source','Source & GitOps'],['domains','Domains'],['storage','Storage'],['settings','Settings']];
   el.innerHTML=`
    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
-    <div><a href="#" onclick="show('apps');return false" style="color:var(--sage);font-size:12px">← Applications</a>
+    <div><a href="#" onclick="show('apps');return false" style="color:var(--sage-ink);font-size:12px">← Applications</a>
      <h1 class="title" style="margin-top:4px">${esc(CUR.app)} ${pill(statePill)}</h1>
      <div class="sub mono">${esc(CUR.org)} · ${esc(r.domain||'no domain')} · active ${esc(r.active_release_id||'—')}${r.standby_release_id?' · standby '+esc(r.standby_release_id):''}</div></div>
     <button class="btn ghost sm" onclick="appRollback()">Roll back</button>
    </div>
-   <div class="tabs">${tabs.map(t=>`<a class="${APPTAB===t[0]?'on':''}" onclick="appTab('${t[0]}')">${t[1]}</a>`).join('')}</div>
+   <div class="tabs" role="tablist">${tabs.map(t=>`<a class="${APPTAB===t[0]?'on':''}" href="#" role="tab" aria-selected="${APPTAB===t[0]}" onclick="appTab('${t[0]}');return false">${t[1]}</a>`).join('')}</div>
    <div id="app-tab-body"></div>`;
   const body=document.getElementById('app-tab-body');
 
@@ -1283,7 +1285,7 @@ function renderAppDetail(){
         <div class="kv"><span>Active · ${esc(r.active_release_id)}</span><b>${100-(r.canary_weight||0)}%</b></div>
         <div class="kv"><span>Standby · ${esc(r.standby_release_id)}</span><b>${r.canary_weight||0}%</b></div>
         <div style="display:flex;align-items:center;gap:10px;margin-top:12px">
-          <span class="mono-s">0%</span><input type="range" min="0" max="100" value="${r.canary_weight||0}" onchange="setCanary(this.value)"><span class="mono-s">100%</span>
+          <span class="mono-s">0%</span><input type="range" min="0" max="100" value="${r.canary_weight||0}" aria-label="Canary traffic weight percent" onchange="setCanary(this.value)"><span class="mono-s">100%</span>
           <span class="mono-s">canary → ${r.canary_weight||0}%</span></div>
         <div class="mono-s" style="margin-top:8px">POST /v1/canary/reconcile promotes standby when satisfied.</div>`
        :'<div class="kv"><span>Single release</span><b>100%</b></div><div class="mono-s" style="margin-top:8px">Deploy again to create a standby for blue/green + canary.</div>'}
@@ -1300,7 +1302,7 @@ function renderAppDetail(){
        ${b.halted?'<div class="pill fail" style="margin-top:8px">HALTED — budget cap reached</div>':''}
        <div style="display:flex;gap:6px;margin-top:12px;align-items:center">
         <input id="cap-in" type="number" min="0.01" step="0.01" value="${maxB||''}" placeholder="USD/mo"
-         style="width:110px;padding:6px 9px;border:1px solid var(--mist);border-radius:8px;font:12px Inter,sans-serif">
+         style="width:110px;padding:6px 9px;border:1px solid var(--mist);border-radius:8px;font:12px Inter,sans-serif" aria-label="Monthly cap USD">
         <button class="btn ghost sm" onclick="setCap()">Save cap</button></div>
        <div class="mono-s" style="margin-top:6px">Cap is enforced by the daemon budget circuit breaker — app traffic halts at 100% of the monthly cap.</div>
       </div>
@@ -1335,8 +1337,8 @@ function renderAppDetail(){
        <button class="btn ghost sm" onclick="unbindRepo('${esc(b.repo)}')">Unbind</button></div>`).join('')
        :'<div class="empty" style="border:0;padding:12px">No repo bound — deploys are manual (CLI tar upload or console wizard).</div>'}
       <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:6px;margin-top:10px">
-       <input id="bind-repo" placeholder="owner/name" class="mono" style="padding:6px 8px;border:1px solid var(--mist);border-radius:6px;font-size:12px">
-       <input id="bind-branch" placeholder="branch (blank = default)" class="mono" style="padding:6px 8px;border:1px solid var(--mist);border-radius:6px;font-size:12px">
+       <input id="bind-repo" placeholder="owner/name" class="mono" style="padding:6px 8px;border:1px solid var(--mist);border-radius:6px;font-size:12px" aria-label="Repository owner/name">
+       <input id="bind-branch" placeholder="branch (blank = default)" class="mono" style="padding:6px 8px;border:1px solid var(--mist);border-radius:6px;font-size:12px" aria-label="Branch">
        <button class="btn ghost sm" onclick="bindRepo()">Bind</button></div>
       <div class="mono-s" style="margin-top:8px">Webhook URL: <span class="mono">${location.origin}/v1/webhooks/github</span> — the shared webhook secret is configured on the daemon (SMALLCLOUD_GITHUB_WEBHOOK_SECRET).</div>
      </div>
@@ -1349,7 +1351,7 @@ function renderAppDetail(){
       <div class="mono-s" style="margin-bottom:8px">Ephemeral apps on <span class="mono">*.preview.*</span> — TTL'd, budget-capped at 10% of the app cap, auto-expire. PR webhooks create them when a repo is bound.</div>
       ${previews.length?previews.map(p=>`
        <div class="kv"><span><span class="mono-s">${esc(p.preview_id)}</span> · ${esc(p.slug||'')}</span>
-       <span style="display:flex;gap:8px;align-items:center">${p.url?`<a href="${esc(p.url)}" target="_blank" rel="noopener" class="mono-s" style="color:var(--sage)">${esc(p.url)}</a>`:''}
+       <span style="display:flex;gap:8px;align-items:center">${p.url?`<a href="${esc(p.url)}" target="_blank" rel="noopener" class="mono-s" style="color:var(--sage-ink)">${esc(p.url)}</a>`:''}
        <button class="btn ghost sm" onclick="deletePreview('${esc(p.preview_id)}')">Delete</button></span></div>`).join('')
        :'<div class="empty" style="border:0;padding:12px">No live previews.</div>'}
       <div style="margin-top:10px"><button class="btn ghost sm" onclick="createPreview()" ${!r.active_release_id?'disabled':''}>New preview from active release</button>
@@ -1374,7 +1376,7 @@ function renderAppDetail(){
       <div style="display:flex;gap:8px;margin-top:10px">
        <button class="btn sm" onclick="mintShare()">Mint share link</button>
        <button class="btn ghost sm" onclick="revokeShare()">Revoke token…</button></div>
-      ${MINTED?`<div class="tokenbox">${esc(MINTED)}<div style="color:var(--sage);font-family:Inter,sans-serif;font-size:11px;margin-top:6px">Redeem: https://${esc(r.domain||'your-domain')} /?key=${esc(MINTED)} — copy now, it is never stored or shown again.</div></div>`:''}
+      ${MINTED?`<div class="tokenbox">${esc(MINTED)}<div style="color:var(--sage-ink);font-family:Inter,sans-serif;font-size:11px;margin-top:6px">Redeem: https://${esc(r.domain||'your-domain')} /?key=${esc(MINTED)} — copy now, it is never stored or shown again.</div></div>`:''}
      </div></div>
      <div><div class="card"><div class="lab">Endpoint</div>
       ${kv('Route', '<span class="mono-s">'+esc(r.domain||'—')+'</span>')}
@@ -1430,8 +1432,8 @@ function renderAppDetail(){
       <div class="mono-s" style="margin-bottom:8px">Sealed at rest when SMALLCLOUD_STATE_KEY is set; writes restart the app's containers. Reveal is audited.</div>
       <div id="env-list">${envKeysHTML()}</div>
       <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:6px;margin-top:10px">
-       <input id="env-k" placeholder="KEY" class="mono" style="padding:6px 8px;border:1px solid var(--mist);border-radius:6px;font-size:12px">
-       <input id="env-v" placeholder="value" type="password" class="mono" style="padding:6px 8px;border:1px solid var(--mist);border-radius:6px;font-size:12px">
+       <input id="env-k" placeholder="KEY" class="mono" style="padding:6px 8px;border:1px solid var(--mist);border-radius:6px;font-size:12px" aria-label="Variable name">
+       <input id="env-v" placeholder="value" type="password" class="mono" style="padding:6px 8px;border:1px solid var(--mist);border-radius:6px;font-size:12px" aria-label="Variable value">
        <button class="btn ghost sm" onclick="saveEnvVar()">Set</button></div>
       <div style="margin-top:8px"><button class="btn ghost sm" onclick="revealEnv()">${APPENVVALS?'Hide values':'Reveal values'}</button>
        <span class="mono-s">${APPENVVALS?'values shown until next load — reveal is audited':''}</span></div>
@@ -1503,7 +1505,7 @@ function onboardHTML(){
   ${!dismissed?`<div class="checklist"><b>Getting started</b>
     ${steps.map(s=>`<span class="ck ${s[2]==='done'?'done':'todo'}">${s[2]==='done'?'✓':'○'} ${s[0]}</span>`).join('')}
     <span style="flex:1"></span>
-    <a href="#" onclick="localStorage.setItem('sc_onboard_dismissed','1');render();return false" style="color:var(--sage);font-size:12px">dismiss</a></div>`:''}`;
+    <a href="#" onclick="localStorage.setItem('sc_onboard_dismissed','1');render();return false" style="color:var(--sage-ink);font-size:12px">dismiss</a></div>`:''}`;
 }
 
 // ---------- settings & secrets (Paper XJ-0) ----------
@@ -1584,7 +1586,7 @@ async function mintToken(org){
   const j=await r.json().catch(()=>({}));
   if(!r.ok){alert('Mint failed: '+JSON.stringify(j));return}
   const out=document.getElementById('tok-out-'+org);
-  if(out)out.innerHTML=`<div class="tokenbox">${esc(j.token)}<div style="color:var(--sage);font-family:Inter,sans-serif;font-size:11px;margin-top:6px">Shown once — store it now.</div></div>`;
+  if(out)out.innerHTML=`<div class="tokenbox">${esc(j.token)}<div style="color:var(--sage-ink);font-family:Inter,sans-serif;font-size:11px;margin-top:6px">Shown once — store it now.</div></div>`;
   loadSettings();
 }
 async function revokeToken(org,id){
@@ -1610,7 +1612,7 @@ async function setCap(org,app,btn){
 }
 function confirmResume(org,app,msg){
   document.getElementById('modal').innerHTML=`<div class="overlay" onclick="if(event.target===this)closeModal()">
-   <div class="dlg"><h3>Resume ${esc(app)}</h3>
+   <div class="dlg" role="dialog" aria-modal="true"><h3>Resume ${esc(app)}</h3>
     <p>${esc(msg)}</p>
     <ul><li>Metered spend stays — only the cap changes</li><li>Traffic resumes on the next request</li><li>The circuit breaker re-arms at the new cap</li></ul>
     <div style="display:flex;gap:8px;justify-content:flex-end">
@@ -1633,7 +1635,7 @@ async function doResume(org,app){
 function confirmRestore(){
   const sn=APPST&&APPST.last_snapshot;
   document.getElementById('modal').innerHTML=`<div class="overlay" onclick="if(event.target===this)closeModal()">
-   <div class="dlg"><h3>Restore ${esc(CUR.app)} from replica</h3>
+   <div class="dlg" role="dialog" aria-modal="true"><h3>Restore ${esc(CUR.app)} from replica</h3>
     <p>The app's containers stop, the live SQLite file is overwritten with the latest verified replica, and the app restarts.</p>
     <ul><li>Any writes since the last sync are lost</li><li>Generation ${sn?sn.generation:'?'} · ${(sn?(sn.size_bytes/1048576):0).toFixed(2)} MiB · synced ${sn?esc((sn.synced_at||'').slice(0,19).replace('T',' ')):'—'}</li><li>Audited as snapshot_restored</li></ul>
     <div style="display:flex;gap:8px;justify-content:flex-end">
@@ -1652,7 +1654,7 @@ async function doRestore(){
 function delApp(){
   const app=CUR.app;
   document.getElementById('modal').innerHTML=`<div class="overlay" onclick="if(event.target===this)closeModal()">
-   <div class="dlg"><h3>Delete ${esc(app)}</h3>
+   <div class="dlg" role="dialog" aria-modal="true"><h3>Delete ${esc(app)}</h3>
     <p>This stops metering immediately and removes the route at the edge.</p>
     <div style="border:1px solid var(--mist);border-radius:10px;padding:12px 14px;margin-bottom:12px">
      <div class="mono-s" style="margin-bottom:8px">EXPORT FIRST — grab the org bundle before deleting: manifest, audit log, app configs, repo bindings, snapshot manifests + checksums.</div>
@@ -1663,7 +1665,7 @@ function delApp(){
     <div class="mono-s" style="margin-bottom:12px">t+0 route removed, containers stop · snapshots and release history removed · audit log retained 90 days</div>
     <div class="mono-s">Type <b>${esc(app)}</b> to confirm</div>
     <input id="del-confirm" placeholder="${esc(app)}" autocomplete="off"
-     oninput="document.getElementById('del-go').disabled=this.value!==${JSON.stringify(app)}">
+     oninput="document.getElementById('del-go').disabled=this.value!==${JSON.stringify(app)}" aria-label="Type the app name to confirm deletion">
     <div style="display:flex;gap:8px;justify-content:flex-end">
      <button class="btn ghost sm" onclick="closeModal()">Cancel</button>
      <button class="btn danger sm" id="del-go" disabled onclick="confirmDelete()">Delete application</button></div>
@@ -1701,7 +1703,7 @@ function palRender(){
   let html='',lastG='';
   PAL_FLAT.forEach((it,i)=>{
     if(it.g!==lastG){ lastG=it.g; html+=`<div class="pg">${esc(it.g)}</div>`; }
-    html+=`<div class="pi ${i===PAL_SEL?'sel':''}" data-i="${i}"
+    html+=`<div class="pi ${i===PAL_SEL?'sel':''}" role="option" aria-selected="${i===PAL_SEL}" data-i="${i}"
       onmousemove="PAL_SEL=${i};palHighlight()" onclick="palPick(${i})">
       <span>${esc(it.l)}</span><span class="hint">${esc(it.h||'')}</span></div>`;
   });

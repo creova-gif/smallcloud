@@ -9,6 +9,7 @@
   "color": {
     "raw": {
       "white": "#FFFFFF", "cloud": "#EEF4EA", "mist": "#D7E2D3", "sage": "#81978C",
+      "sage-ink": "#576B5D",
       "ink": "#1A2420", "ink-secondary": "#5A6B60",
       "forest": "#12251F", "pine": "#1B332A",
       "mint": "#B7F3AC", "mint-deep": "#3E7C4F", "evergreen": "#26543B",
@@ -19,6 +20,7 @@
     "semantic": {
       "bg-canvas": "cloud", "bg-surface": "white", "bg-dark": "forest",
       "text-primary": "ink", "text-secondary": "ink-secondary", "text-muted": "sage",
+      "text-muted-strong": "sage-ink",
       "text-on-dark": "#E9F3E4",
       "accent": "mint", "accent-deep": "mint-deep", "action": "evergreen",
       "border": "mist",

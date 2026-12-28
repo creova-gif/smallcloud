@@ -34,20 +34,33 @@ Audit date: 2026-12-28. Sources of truth: Paper workspace
   binary, `{{version}}` badge injected at serve time.
 - **Daemon UI** (`daemon/ui.go`): lightweight operator dashboard, auth-gated.
 
-## Gaps found
+## Gaps found (all resolved)
 
-1. **G1 — SEO/social metadata absent** on all site pages: no `og:*`,
-   `twitter:*`, `canonical`, JSON-LD, `sitemap.xml`, or `robots.txt`.
-   Blocks link-preview rendering and crawlability. Fix in progress.
-2. **G2 — No `PRODUCT.md`** at repo root for design tooling (impeccable
-   reports `NO_PRODUCT_MD`). `brand/` docs cover it but aren't in the
-   conventional location agents look.
-3. Minor: email alert digest channel not implemented (console copy is
-   honest about it — see PRODUCT_AUDIT).
+1. **G1 — SEO/social metadata absent** on all site pages — **fixed**
+   (canonical, OG/Twitter, JSON-LD, `/sitemap.xml`, `/robots.txt`; PR #72).
+2. **G2 — No `PRODUCT.md`** at repo root — **fixed** (PR #72).
+3. **G3 — Email alert channel** — **fixed** (`kind=email` + SMTP relay;
+   PR #74).
+4. **A11y contrast defect in the kit itself** — `sage` (#81978C) was
+   mapped to `text-muted` but measures ~2.9:1 on light surfaces (fails
+   WCAG AA for small text). **Fixed at the source**: new `sage-ink`
+   (#576B5D, 5.1:1 on cloud / 5.7:1 on white) raw token +
+   `text-muted-strong` semantic in `SMALLCLOUD_DESIGN_TOKENS.json`,
+   documented in `SMALLCLOUD_COLOR_SYSTEM.md` and
+   `SMALLCLOUD_ACCESSIBILITY.md`; applied to all small-text-on-light
+   usages in `cp/site` and `cp/console`. `sage` remains correct for
+   on-dark surfaces and decorative use.
+5. **Console a11y pass** — form controls gained `aria-label`s (23
+   inputs/selects/textareas), app rows + deploy rows are keyboard
+   operable (`role=button`, Enter/Space), command palette has
+   dialog/listbox/combobox semantics, modals are `role=dialog
+   aria-modal`, app-detail tabs are a `tablist`, global
+   `:focus-visible` ring added, login accepts Enter. Site footer column
+   headings changed from skipped-level `<h5>` to `<p class="fcol-h">`.
 
 ## Verdict
 
 The brand kit is unusually complete for this stage — tokens, assets,
 screen specs, and QA docs all exist and the shipped UI matches Paper
-artboards. No defective or second design language found in code. The kit
-needs no repair; only the site's metadata surface lags the kit.
+artboards. One kit-level defect was found and repaired (sage text-muted
+contrast → `sage-ink` token); no second design language exists in code.
