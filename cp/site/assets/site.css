@@ -5,6 +5,7 @@
   --cloud:#EEF4EA;
   --mist:#D7E2D3;
   --sage:#81978C;
+  --sage-ink:#576B5D;
   --ink:#1A2420;
   --ink-secondary:#5A6B60;
   --forest:#12251F;
@@ -107,16 +108,16 @@ img,svg{display:block}
 .cta-sec{text-align:center;padding:110px 0 96px;border-bottom:1px solid var(--mist)}
 .cta-sec h2{font-family:var(--font-display);font-size:38px;font-weight:600;letter-spacing:-.02em;line-height:1.15}
 .cta-sec .acts{display:flex;gap:12px;justify-content:center;margin-top:34px}
-.cta-sec .note{font-family:var(--font-mono);font-size:11px;letter-spacing:.05em;color:var(--sage);margin-top:22px}
+.cta-sec .note{font-family:var(--font-mono);font-size:11px;letter-spacing:.05em;color:var(--sage-ink);margin-top:22px}
 footer{padding:56px 0 64px}
 .foot-grid{display:grid;grid-template-columns:1.4fr 1fr 1fr 1.4fr 1fr;gap:24px}
 .foot-brand .brand{display:flex;align-items:center;gap:9px;font-family:var(--font-display);font-weight:600;font-size:15px;text-decoration:none;margin-bottom:10px}
 .foot-brand .brand svg{width:22px;height:22px;border-radius:5px}
 .foot-brand p{font-size:12px;color:var(--ink-secondary)}
-.fcol h5{font-family:var(--font-mono);font-size:10px;letter-spacing:.09em;color:var(--sage);font-weight:500;margin-bottom:14px}
+.fcol .fcol-h{font-family:var(--font-mono);font-size:10px;letter-spacing:.09em;color:var(--sage-ink);font-weight:500;margin-bottom:14px}
 .fcol a{display:block;text-decoration:none;font-size:13px;color:var(--ink);margin-bottom:9px}
 .fcol a:hover{color:var(--evergreen)}
-.foot-copy{font-family:var(--font-mono);font-size:10px;letter-spacing:.08em;color:var(--sage);text-align:right;padding-top:6px}
+.foot-copy{font-family:var(--font-mono);font-size:10px;letter-spacing:.08em;color:var(--sage-ink);text-align:right;padding-top:6px}
 
 /* ---------- pricing (15c) ---------- */
 .pricing-wrap{background:var(--cloud);min-height:100vh}
@@ -137,7 +138,7 @@ footer{padding:56px 0 64px}
 .pay .prow:last-of-type{border-bottom:0}
 .pay .prow b{font-weight:500}
 .pay .prow .amt{font-family:var(--font-mono);font-size:11.5px;color:var(--ink-secondary)}
-.pay .footn{font-size:11.5px;color:var(--sage);margin-top:10px}
+.pay .footn{font-size:11.5px;color:var(--sage-ink);margin-top:10px}
 .hosted{border:1.5px dashed var(--mist);border-radius:14px;padding:22px 26px;margin-top:14px}
 .hosted .sl{font-family:var(--font-mono);font-size:10px;letter-spacing:.09em;color:var(--ink-secondary);display:flex;gap:10px;align-items:center;margin-bottom:10px}
 .hosted p{font-size:12.5px;color:var(--ink-secondary);line-height:1.6}
@@ -153,13 +154,13 @@ footer{padding:56px 0 64px}
 .bp-top .lede{font-size:14px;color:var(--ink-secondary);line-height:1.65;max-width:440px}
 .bp-top .acts{display:flex;gap:12px;margin-top:30px}
 .meter{background:var(--white);border:1px solid var(--mist);border-radius:14px;padding:28px 30px;box-shadow:0 1px 2px rgba(18,37,31,.04)}
-.meter .mhead{display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:10px;letter-spacing:.09em;color:var(--sage)}
+.meter .mhead{display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:10px;letter-spacing:.09em;color:var(--sage-ink)}
 .meter .mval{font-family:var(--font-display);font-size:34px;font-weight:600;margin:16px 0 14px}
-.meter .mval small{font-size:15px;color:var(--sage);font-weight:400}
+.meter .mval small{font-size:15px;color:var(--sage-ink);font-weight:400}
 .meter .track{position:relative;height:8px;border-radius:4px;background:var(--cloud)}
 .meter .track i{position:absolute;left:0;top:0;bottom:0;border-radius:4px;background:var(--evergreen)}
 .meter .mark{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--ink-secondary)}
-.meter .marks{display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:9.5px;color:var(--sage);margin-top:8px}
+.meter .marks{display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:9.5px;color:var(--sage-ink);margin-top:8px}
 .meter .marks .w{color:var(--amber-deep)}
 .meter .marks .h{color:var(--red-deep)}
 .meter .mfoot{font-size:11.5px;color:var(--ink-secondary);margin-top:18px;padding-top:16px;border-top:1px solid var(--cloud);line-height:1.55}

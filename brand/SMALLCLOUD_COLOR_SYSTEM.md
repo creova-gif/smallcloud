@@ -9,7 +9,8 @@
 | white | #FFFFFF | surface |
 | cloud | #EEF4EA | canvas |
 | mist | #D7E2D3 | borders |
-| sage | #81978C | muted text, offline |
+| sage | #81978C | muted text on dark surfaces, offline, decorative |
+| sage-ink | #576B5D | muted text on light surfaces (AA-safe) |
 | ink | #1A2420 | primary text |
 | ink-secondary | #5A6B60 | secondary text |
 | forest | #12251F | dark canvas |
