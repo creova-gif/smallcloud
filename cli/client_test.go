@@ -798,7 +798,9 @@ func TestDaemonClientExpSurface(t *testing.T) {
 		t.Fatalf("DeleteAlert failed: %v", err)
 	}
 
-	ch, err := client.PutAlertChannel(ctx, "acme", "https://hooks.example.com/alerts", "whsec")
+	ch, err := client.PutAlertChannel(ctx, "acme", daemon.AlertChannel{
+		Kind: "webhook", URL: "https://hooks.example.com/alerts", Secret: "whsec",
+	})
 	if err != nil {
 		t.Fatalf("PutAlertChannel failed: %v", err)
 	}

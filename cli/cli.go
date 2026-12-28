@@ -1560,9 +1560,9 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 		return writeJSON(stdout, ch)
 
 	case "alert-channel-set":
-		// smallcloud alert-channel-set <dir> <url> [secret]
+		// smallcloud alert-channel-set <dir> <url|email:addr> [secret]
 		if len(args) < 3 {
-			return errors.New("usage: smallcloud alert-channel-set <dir> <url> [secret]")
+			return errors.New("usage: smallcloud alert-channel-set <dir> <url|email:addr> [secret]")
 		}
 		cfg, err := config.LoadFile(filepath.Join(args[1], "smallcloud.toml"))
 		if err != nil {
@@ -1572,14 +1572,18 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 		if len(args) > 3 {
 			secret = args[3]
 		}
+		ch := daemon.AlertChannel{URL: args[2], Secret: secret}
+		if strings.HasPrefix(args[2], "email:") {
+			ch = daemon.AlertChannel{Kind: "email", Email: strings.TrimPrefix(args[2], "email:")}
+		}
 		if client != nil {
-			out, err := client.PutAlertChannel(context.Background(), cfg.App.OrgID, args[2], secret)
+			out, err := client.PutAlertChannel(context.Background(), cfg.App.OrgID, ch)
 			if err != nil {
 				return err
 			}
 			return writeJSON(stdout, out)
 		}
-		if err := d.SetAlertChannel(cfg.App.OrgID, args[2], secret); err != nil {
+		if err := d.SetAlertChannel(cfg.App.OrgID, ch); err != nil {
 			return err
 		}
 		stage("save-state")
@@ -1587,8 +1591,8 @@ func Run(args []string, stateDir string, stdout io.Writer) error {
 			return err
 		}
 		stage("done")
-		ch, _ := d.PublicAlertChannel(cfg.App.OrgID)
-		return writeJSON(stdout, ch)
+		pub, _ := d.PublicAlertChannel(cfg.App.OrgID)
+		return writeJSON(stdout, pub)
 
 	case "alert-channel-del":
 		// smallcloud alert-channel-del <dir>
