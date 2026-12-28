@@ -59,6 +59,59 @@ func TestSiteLinksConsole(t *testing.T) {
 	}
 }
 
+func TestSiteOriginSubstitution(t *testing.T) {
+	store := NewStore(t.TempDir() + "/state.json")
+	h := NewServer(store).Handler()
+
+	req := httptest.NewRequest(http.MethodGet, "/features", nil)
+	req.Host = "cp.example.com"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	body := rec.Body.String()
+	if strings.Contains(body, "{{origin}}") {
+		t.Fatal("origin placeholder not rendered")
+	}
+	for _, want := range []string{
+		`href="https://cp.example.com/features"`,
+		`content="https://cp.example.com/features"`,
+		`content="https://cp.example.com/assets/og-image-1200x630.png"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q", want)
+		}
+	}
+}
+
+func TestSiteSitemapAndRobots(t *testing.T) {
+	store := NewStore(t.TempDir() + "/state.json")
+	h := NewServer(store).Handler()
+
+	rec := get(t, h, "/sitemap.xml")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "xml") {
+		t.Fatalf("sitemap: %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, "{{origin}}") {
+		t.Fatal("sitemap origin placeholder not rendered")
+	}
+	for _, p := range sitePaths {
+		if !strings.Contains(body, ">http://example.com"+p+"<") {
+			t.Fatalf("sitemap missing %s", p)
+		}
+	}
+
+	rec = get(t, h, "/robots.txt")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/plain") {
+		t.Fatalf("robots: %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(rec.Body.String(), "Disallow: /console") ||
+		!strings.Contains(rec.Body.String(), "Sitemap: http://example.com/sitemap.xml") {
+		t.Fatalf("robots.txt body:\n%s", rec.Body.String())
+	}
+}
+
 func TestSiteAssetsAndUnknown(t *testing.T) {
 	store := NewStore(t.TempDir() + "/state.json")
 	h := NewServer(store).Handler()

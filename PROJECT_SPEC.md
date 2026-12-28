@@ -1,6 +1,6 @@
 # SmallCloud: Zero-Ops Cloud for Small Software & Micro-SaaS
 
-- **Model:** Open-Source Self-Hostable PaaS + Hosted $5/app/mo Cloud
+- **Model:** Open-Core Self-Hostable PaaS + Hosted $5/app/mo Cloud
 - **Thesis Alignment:** #11 Cloud for Small Software
 - **Full Google Doc Spec:** [SmallCloud: Zero-Ops Cloud for Small Software & Micro-SaaS](https://docs.google.com/document/d/1iubHHzeGYTd_kYHKyCuLIc_kNsvzs_cD1i2SvL9xT7I/edit?usp=drivesdk&ouid=110227624285917376281)
 - **Portfolio Strategy:** [00 - Startup & Open-Source Cross-Project Strategy](https://docs.google.com/document/d/12Wpg5mMGnjnl2uhMBTOR0QqRzQj8kwfzTLpvLoRuB5Q/edit?usp=drivesdk&ouid=110227624285917376281)

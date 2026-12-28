@@ -2,6 +2,7 @@ package cp
 
 import (
 	"embed"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"strings"
@@ -30,6 +31,24 @@ var sitePages = map[string]string{
 	"/favicon.ico":   "assets/logo-mark.svg",
 }
 
+// sitePaths lists the canonical marketing pages for sitemap.xml.
+var sitePaths = []string{"/", "/features", "/budget", "/docs", "/pricing", "/security"}
+
+// requestOrigin rebuilds the externally-visible origin for canonical,
+// OpenGraph, and sitemap URLs. X-Forwarded-Proto wins when a TLS-terminating
+// proxy fronts the CP; otherwise TLS state decides.
+func requestOrigin(r *http.Request) string {
+	proto := r.Header.Get("X-Forwarded-Proto")
+	if proto == "" {
+		if r.TLS != nil {
+			proto = "https"
+		} else {
+			proto = "http"
+		}
+	}
+	return proto + "://" + r.Host
+}
+
 // siteAssets serves /assets/* out of the embedded tree.
 var siteAssets = http.StripPrefix("/assets/",
 	http.FileServerFS(subFS(siteFS, "site/assets")))
@@ -52,6 +71,26 @@ func (s *Server) handleSite(w http.ResponseWriter, r *http.Request) {
 		siteAssets.ServeHTTP(w, r)
 		return
 	}
+	origin := requestOrigin(r)
+	switch r.URL.Path {
+	case "/robots.txt":
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		_, _ = fmt.Fprintf(w, "User-agent: *\nAllow: /\nDisallow: /console\nDisallow: /v1/\n\nSitemap: %s/sitemap.xml\n", origin)
+		return
+	case "/sitemap.xml":
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		var sb strings.Builder
+		sb.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
+		sb.WriteString(`<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` + "\n")
+		for _, p := range sitePaths {
+			fmt.Fprintf(&sb, "  <url><loc>%s%s</loc></url>\n", origin, p)
+		}
+		sb.WriteString("</urlset>\n")
+		_, _ = w.Write([]byte(sb.String()))
+		return
+	}
 	f, ok := sitePages[r.URL.Path]
 	if !ok {
 		http.NotFound(w, r)
@@ -66,8 +105,11 @@ func (s *Server) handleSite(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(f, ".svg"):
 		w.Header().Set("Content-Type", "image/svg+xml")
 	default:
-		b = []byte(strings.ReplaceAll(string(b), "{{version}}", core.Version))
+		page := strings.ReplaceAll(string(b), "{{version}}", core.Version)
+		page = strings.ReplaceAll(page, "{{origin}}", origin)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(page))
+		return
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 	_, _ = w.Write(b)
