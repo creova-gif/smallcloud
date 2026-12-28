@@ -71,8 +71,8 @@ services:
       # prior daemon on re-register — deliberate single-node invariant).
       SMALLCLOUD_HOSTED_COMPUTE: ${SMALLCLOUD_HOSTED_COMPUTE:-false}
       # Stripe rehearsal — test-mode keys only on staging.
-      # STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
-      # STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
       SMALLCLOUD_STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
     volumes:
       - ../..:/app
