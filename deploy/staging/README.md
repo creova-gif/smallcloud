@@ -133,7 +133,12 @@ Webhook-only path verified live (`stripe listen --forward-to localhost:8088/v1/w
 3. `stripe post /v1/subscriptions -d customer=… -d "items[0][price]=price_…" -d "metadata[org_id]=…"` → new sub `active`, webhook re-recorded, gate reopens.
 4. `GET /v1/invoice?org_id=soak&month=2026-12` returns metered line items ($0.20 soak-app) + subscription block; `GET /v1/metering` shows the delta ledger.
 
-Not yet exercised: `POST /v1/billing/checkout` (501 until `STRIPE_SECRET_KEY`+`STRIPE_PRICE_ID` are set — needs a test-mode `sk_test_` key) and `invoice.payment_failed` → `past_due` (needs a failing sandbox payment method).
+Follow-up runs (2026-12-27, same sandbox):
+
+5. **`invoice.payment_failed` → `past_due`**: signed webhook payload (org resolved by `subscription` id — invoices carry no org metadata) → `GET /v1/subscription` returns `past_due` → mutating relay `POST /v1/relay/<daemon>/…/restart` → **HTTP 402**; `customer.subscription.updated` → `active` reopens the gate.
+6. **Full checkout loop**: `STRIPE_SECRET_KEY` (test-mode `rk_test_`) + `STRIPE_PRICE_ID=price_1Uq1RAJkbOdgWtEbe4jJDbWB` in `.env` → `POST /v1/billing/checkout {"org_id":"rehearsal"}` → real `cs_test_…` Checkout Session → paid with `4242…` card → `customer.subscription.created` webhook → `GET /v1/subscription?org_id=rehearsal` returns `status=active` (`sub_1UrR6vJkbOdgWtEbOfhYfgfb`, `cus_VtDX503eEApJrE`).
+
+Gotcha: `stripe listen --all-thin` forwards **thin events** (id-only payloads) that the webhook rejects with 400 — use `--events customer.subscription.created,customer.subscription.updated,customer.subscription.deleted,invoice.payment_failed,invoice.paid,checkout.session.completed` for snapshot payloads. If the listener is down when checkout completes, Stripe retries deliveries, or any later subscription event re-syncs state.
 
 ## P3a soak: second daemon
 
