@@ -4,7 +4,7 @@ Master tracker for the autonomous product-completion directive. Statuses:
 Not started · Investigating · In progress · Implemented · Testing · PR open ·
 Changes requested · Approved · Merged · Deployed · Verified · Blocked (external).
 
-Last updated: 2026-12-28 · `main` @ `9667eb5`
+Last updated: 2026-12-28 · `main` @ `3a1345f` (post-PR #75)
 
 ## Phase 1 — Discovery & assessment
 
@@ -14,7 +14,7 @@ Last updated: 2026-12-28 · `main` @ `9667eb5`
 | TODO/FIXME/simulated-feature sweep | Verified | 4 hits in non-test Go, all intentional (`501` compute=hosted gate, honest "placeholder credentials" comments); 2 honest "not yet" UI strings; zero fake data paths |
 | Brand kit audit (Paper + `brand/`) | Verified | `DESIGN_SYSTEM_AUDIT.md` — 82 tokens, 21 Paper pages, SVG/PNG/favicon assets committed |
 | Console ↔ CP API coverage | Verified | every console `/v1/*` call maps to a mux route in `cp/server.go` |
-| Marketing site audit | Verified | 6 pages, embedded-served by CP; **gap: no OG/Twitter/canonical/JSON-LD, no sitemap/robots** |
+| Marketing site audit | Verified | 6 pages, embedded-served by CP; SEO/social metadata + sitemap/robots shipped in PR #72 (G1) |
 | Five assessment docs | Implemented | this file + `PRODUCT_AUDIT.md`, `PRODUCT_ARCHITECTURE.md`, `DESIGN_SYSTEM_AUDIT.md`, `RELEASE_READINESS.md` |
 
 ## Gap backlog (prioritized)
@@ -27,8 +27,8 @@ Last updated: 2026-12-28 · `main` @ `9667eb5`
 | G4 | Scale/production items | 2/8 | Blocked (external) | GCP billing closed → SCALE-05/PROC-01 measurement parked; `deploy/prod/measure.sh` ready |
 | G5 | First external GitHub App install | 8 Release | Blocked (external) | NET-06 moat milestone |
 | G6 | First paying org | 8 Release | Blocked (external) | COMP-02 fully rehearsed in Stripe test mode incl. live checkout; needs real customer (M4) |
-| G7 | Boxlet `ContainerRuntime` backend | 2/7 | Not started | §4.2 substrate, Linux-only; Docker backend is correct for dev, adapter is bounded |
-| G8 | CP→Postgres state backend | 2 | Not started | scale item; SQLite+Litestream path is the shipped default |
+| G7 | Boxlet `ContainerRuntime` backend | 2/7 | Designed (ADR-018) | §4.2 substrate, Linux-only; adapter design audited against boxlet source — lifecycle maps cleanly, ingress publishing is serve-only upstream, logs via stdio-inherit redirection, image pipeline needs docker→bundle synthesis. Implementation gated on Linux verification host |
+| G8 | CP→Postgres state backend | 2 | Implemented (PR #11) | `postgresBackend` in `cp/store.go` (`SMALLCLOUD_CP_STORE=postgres://dsn`, pgx, transactional `cp_state` snapshot, `Version()` for read replicas); integration test env-gated on `SMALLCLOUD_CP_TEST_PG_DSN`. Tracker row was stale — code shipped earlier |
 
 ## Moat register cross-reference
 

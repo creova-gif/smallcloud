@@ -49,7 +49,7 @@ Parity status: `cp/console/index.html` was rebuilt to the Paper console page (p-
 
 ## 4. Sibling-repo assessment
 
-- **Boxlet** (`../boxlet`, Rust): OCI-compatible runtime with seccomp→cBPF, cgroup v2 (incl. PSI + blkio), rootless userns, microVM backend, tamper-evident audit — **this is the correct THREAT_MODEL §4.2 hosted-compute substrate.** `ContainerRuntime` is a 4-method interface (`daemon/runtime.go:37`); a `BoxletRuntime` adapter is a bounded, clean addition — gated on Linux hosts (smallcloud dev is macOS-first). Path: keep Docker for dev, add `SMALLCLOUD_RUNTIME=boxlet` for production Linux daemons.
+- **Boxlet** (`../boxlet`, Rust): OCI-compatible runtime with seccomp→cBPF, cgroup v2 (incl. PSI + blkio), rootless userns, microVM backend, tamper-evident audit — **this is the correct THREAT_MODEL §4.2 hosted-compute substrate.** `ContainerRuntime` is a 4-method interface (`daemon/runtime.go:37`); a `BoxletRuntime` adapter is a bounded, clean addition — gated on Linux hosts (smallcloud dev is macOS-first). Integration design audited against boxlet source and recorded in **ADR-018** (`docs/adr/018-boxlet-container-runtime.md`): lifecycle maps cleanly, `host_port→guest_port` ingress is serve-only upstream (phase-2 dependency), logs via stdio-inherit redirection, image pipeline needs docker→OCI-bundle synthesis. Path: keep Docker for dev, add `SMALLCLOUD_RUNTIME=boxlet` for production Linux daemons; implementation lands in phases, each gated on Linux-host verification.
 - **ComputeHarbor** (`../computeharbor`, Go+Python): spot-GPU LoRA orchestration — lease/heartbeat/reaper control-plane patterns mirror our node pool, but workload type (GPU training) doesn't fit smallcloud's HTTP-app model. **Pattern-relevant, not code-relevant**; revisit if GPU apps enter the roadmap.
 - **EdgeGate** (`../edgegate`, Rust v1.1.1): zero-secret L7 egress proxy — workloads hold no upstream keys; EdgeGate injects scoped, TTL-checked credentials on the wire after a fail-closed policy pipeline (SSRF resolve-validate, DLP body scan, JSON-RPC method allowlists, mTLS, HMAC/SigV4 signing, tamper-evident audit). Ships `register_boxlet_sandbox` for direct Boxlet integration. **The correct egress boundary for AI-generated apps** — same integration shape as Boxlet: optional `SMALLCLOUD_EGRESS=edgegate`, no hard dep. Path: app containers get an EdgeGate upstream instead of raw egress; per-app pools map to our existing env-injection seam. **Do not make it a dependency** — self-hosters keep direct egress.
 
@@ -63,11 +63,11 @@ Parity status: `cp/console/index.html` was rebuilt to the Paper console page (p-
 | Billing | ⚠️ code-complete in Stripe test mode; live-mode keys + tax/legal review needed |
 | Data protection | ✅ per-org isolation tested; account-scoped org resolution; audit log ring-buffered |
 | Backup/recovery | ✅ litestream replication + `/v1/drill` RPO receipt + per-app snapshot restore (`POST /v1/apps/{o}/{a}/restore` → stop → checksum-verified replica overwrite → restart; CLI `smallcloud restore`, console confirm dialog); GCS CAS leases **planned** |
-| Docs | ✅ README, DEPLOYMENT.md, openapi.yaml, 13 ADRs, design docs |
-| Design fidelity | ✅ console at Paper fidelity for Overview + App Detail (XI-0); observability/alerts + onboarding screens outstanding |
+| Docs | ✅ README, DEPLOYMENT.md, openapi.yaml, 18 ADRs, design docs |
+| Design fidelity | ✅ console at Paper fidelity: Overview, App Detail (XI-0), Settings & Secrets (XJ-0), Onboarding (XK-0/1NC-0), Budget circuit-breaker, Observability + alert rules/SLOs (14b), Deployments wizard; responsive at 1100/860/640px |
 | Demo walkthrough | ✅ e2e-smoke is the scripted agent-creates-app→deploys→shares demo |
 
-**Verdict: private-beta ready** for trusted-team use. **Not commercial-release-ready** until: live Stripe + dunning (ops/config work — the last hard blocker). Not enterprise-ready until additionally: §4.2 Boxlet substrate (or signed-off Docker hardening), CP→Postgres, edge reads, GCS CAS.
+**Verdict: private-beta ready** for trusted-team use. **Not commercial-release-ready** until: live Stripe + dunning (ops/config work — the last hard blocker). Not enterprise-ready until additionally: §4.2 Boxlet substrate (or signed-off Docker hardening; design in ADR-018), edge reads at scale, GCS CAS. (CP→Postgres state backend shipped in PR #11 — `SMALLCLOUD_CP_STORE=postgres://dsn`.)
 
 ## 6. Deployment-time benchmarks (measured, Apple M5, NoopRuntime)
 
@@ -87,10 +87,10 @@ unmeasured here.
 ## 6. Remaining backlog (prioritized)
 
 1. **Live Stripe config + dunning/tax** (ops, not code — the last commercial blocker)
-2. **Boxlet `ContainerRuntime` backend** (§4.2; Linux host required)
+2. **Boxlet `ContainerRuntime` backend** (§4.2; design in ADR-018; Linux host required for verification)
 3. ~~`SMALLCLOUD_EGRESS=edgegate` adapter~~ — **shipped**: daemon injects `SMALLCLOUD_EGRESS_*` env at container start (runtime-only, user keys win, fail-closed config). Per-app EdgeGate `[[workloads]]`/route provisioning is an ops concern (static TOML; `register_boxlet_sandbox` is a library API, not a network endpoint).
 4. PR comments on previews (needs GitHub App creds — PAT can't thread)
-5. CP→Postgres, edge reads, GCS CAS leases (scale items)
+5. Edge reads at scale, GCS CAS leases (scale items); ~~CP→Postgres~~ shipped PR #11
 6. ~~Template gallery~~ — **shipped**: embedded catalog (`templates` pkg), `smallcloud templates` + `init` scaffolding
 7. ~~Held drift~~ — **shipped**: `brand/*` and ADR-005..009 are committed
 
