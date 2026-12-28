@@ -40,7 +40,7 @@ type Backend interface {
 	PutAlert(ctx context.Context, rule daemon.AlertRule) (*daemon.AlertRule, error)
 	DeleteAlert(ctx context.Context, orgID, id string) error
 	GetAlertChannel(ctx context.Context, orgID string) (*daemon.AlertChannel, error)
-	PutAlertChannel(ctx context.Context, orgID, rawURL, secret string) (*daemon.AlertChannel, error)
+	PutAlertChannel(ctx context.Context, orgID string, ch daemon.AlertChannel) (*daemon.AlertChannel, error)
 	DeleteAlertChannel(ctx context.Context, orgID string) error
 	AppEnvKeys(ctx context.Context, orgID, appName string) ([]string, error)
 	UpdateAppEnv(ctx context.Context, orgID, appName string, set map[string]string, unset []string) ([]string, error)
@@ -506,19 +506,32 @@ func NewServer(b Backend) *mcp.Server {
 			return textResult("channel " + out.URL), map[string]any{"channel": out, "schema": SchemaVersion}, nil
 		})
 
-	mcp.AddTool(srv, &mcp.Tool{Name: "alert_channel_set", Description: "set the org's alert webhook URL + optional HMAC secret (write-only)"},
+	mcp.AddTool(srv, &mcp.Tool{Name: "alert_channel_set", Description: "set the org's alert channel — webhook (url + optional HMAC secret) or email (kind=email + email address, delivered via the daemon's SMTP relay)"},
 		func(ctx context.Context, req *mcp.CallToolRequest, in AlertChannelSetInput) (*mcp.CallToolResult, any, error) {
 			if err := requireSlug("org_id", in.OrgID); err != nil {
 				return nil, nil, err
 			}
-			if !strings.HasPrefix(in.URL, "https://") && !strings.HasPrefix(in.URL, "http://") {
+			kind := in.Kind
+			if kind == "" {
+				kind = "webhook"
+			}
+			ch := daemon.AlertChannel{Kind: kind, URL: in.URL, Email: in.Email, Secret: in.Secret}
+			if kind == "email" {
+				if ch.Email == "" {
+					return nil, nil, errors.New(CodeValidation + ": email required when kind=email")
+				}
+			} else if !strings.HasPrefix(in.URL, "https://") && !strings.HasPrefix(in.URL, "http://") {
 				return nil, nil, errors.New(CodeValidation + ": url must be http(s)")
 			}
-			out, err := b.PutAlertChannel(ctx, in.OrgID, in.URL, in.Secret)
+			out, err := b.PutAlertChannel(ctx, in.OrgID, ch)
 			if err != nil {
 				return nil, nil, toolErr(err)
 			}
-			return textResult("channel set: " + out.URL), map[string]any{"channel": out, "schema": SchemaVersion}, nil
+			target := out.URL
+			if out.IsEmail() {
+				target = out.Email
+			}
+			return textResult("channel set: " + target), map[string]any{"channel": out, "schema": SchemaVersion}, nil
 		})
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "alert_channel_delete", Description: "remove the org's alert webhook channel"},

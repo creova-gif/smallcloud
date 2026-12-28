@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"bufio"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -170,7 +172,7 @@ func TestAlertChannelNotifiesOnFire(t *testing.T) {
 
 func TestAlertChannelPersistsInState(t *testing.T) {
 	d := newTestServerDaemon(t)
-	if err := d.alertChannels.set("acme", "https://hooks.example.com/x", "s3"); err != nil {
+	if err := d.alertChannels.set("acme", AlertChannel{Kind: "webhook", URL: "https://hooks.example.com/x", Secret: "s3"}); err != nil {
 		t.Fatalf("set: %v", err)
 	}
 	path := filepath.Join(t.TempDir(), "state.json")
@@ -219,7 +221,7 @@ func TestAlertChannelBlocksPrivateTargets(t *testing.T) {
 func TestAlertChannelSecretSealedAtRest(t *testing.T) {
 	d := newTestServerDaemon(t)
 	d.SetStateKey("test-passphrase")
-	if err := d.alertChannels.set("acme", "https://hooks.example.com/x", "whsec"); err != nil {
+	if err := d.alertChannels.set("acme", AlertChannel{Kind: "webhook", URL: "https://hooks.example.com/x", Secret: "whsec"}); err != nil {
 		t.Fatalf("set: %v", err)
 	}
 	path := filepath.Join(t.TempDir(), "state.json")
@@ -252,7 +254,9 @@ func TestAlertChannelSecretSealedAtRest(t *testing.T) {
 func TestSetAlertChannelAuditRedactsURL(t *testing.T) {
 	d := newTestServerDaemon(t)
 	secretURL := "https://hooks.example.com/services/T00/B00/SECRETPATH123"
-	if err := d.SetAlertChannel("org-alpha", secretURL, "whsec"); err != nil {
+	if err := d.SetAlertChannel("org-alpha", AlertChannel{
+		Kind: "webhook", URL: secretURL, Secret: "whsec",
+	}); err != nil {
 		t.Fatalf("set channel: %v", err)
 	}
 	found := false
@@ -293,5 +297,187 @@ func TestAuditRestoreRedactsLegacyChannelURL(t *testing.T) {
 		if e.Detail != "url=https://hooks.example.com" {
 			t.Fatalf("restored detail = %q", e.Detail)
 		}
+	}
+}
+
+// --- Email alert channel ----------------------------------------------------
+
+// fakeSMTP is a minimal SMTP server capturing the DATA payload. It
+// advertises no STARTTLS and no AUTH so smtp.SendMail takes the plaintext
+// path — sufficient to verify envelope + message content.
+type fakeSMTP struct {
+	addr    string
+	payload chan string
+}
+
+func startFakeSMTP(t *testing.T) *fakeSMTP {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	f := &fakeSMTP{addr: ln.Addr().String(), payload: make(chan string, 4)}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go f.serve(c)
+		}
+	}()
+	t.Cleanup(func() { _ = ln.Close() })
+	return f
+}
+
+func (f *fakeSMTP) serve(c net.Conn) {
+	defer c.Close()
+	r := bufio.NewReader(c)
+	w := bufio.NewWriter(c)
+	say := func(s string) { _, _ = w.WriteString(s + "\r\n"); _ = w.Flush() }
+	say("220 fake.smtp ESMTP")
+	inData := false
+	var data strings.Builder
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if inData {
+			if line == "." {
+				inData = false
+				select {
+				case f.payload <- data.String():
+				default:
+				}
+				data.Reset()
+				say("250 2.0.0 Ok: queued")
+				continue
+			}
+			data.WriteString(line + "\n")
+			continue
+		}
+		cmd := strings.ToUpper(strings.Fields(line)[0])
+		switch {
+		case strings.HasPrefix(cmd, "EHLO"), strings.HasPrefix(cmd, "HELO"):
+			say("250-fake.smtp")
+			say("250 8BITMIME")
+		case cmd == "MAIL" || cmd == "RCPT":
+			say("250 2.1.0 Ok")
+		case cmd == "DATA":
+			say("354 End data with <CR><LF>.<CR><LF>")
+			inData = true
+		case cmd == "RSET":
+			say("250 2.0.0 Ok")
+		case cmd == "NOOP":
+			say("250 2.0.0 Ok")
+		case cmd == "QUIT":
+			say("221 2.0.0 Bye")
+			return
+		default:
+			say("250 2.0.0 Ok")
+		}
+	}
+}
+
+func TestEmailChannelRequiresSMTP(t *testing.T) {
+	t.Setenv("SMALLCLOUD_SMTP_ADDR", "")
+	t.Setenv("SMALLCLOUD_SMTP_PASSWORD", "")
+	t.Setenv("SMALLCLOUD_SMTP_PASSWORD_FILE", "")
+	d := newTestServerDaemon(t)
+	err := d.SetAlertChannel("org-alpha", AlertChannel{Kind: "email", Email: "ops@example.com"})
+	if err == nil || !strings.Contains(err.Error(), "SMTP") {
+		t.Fatalf("expected SMTP-required error, got %v", err)
+	}
+}
+
+func TestEmailChannelValidation(t *testing.T) {
+	f := startFakeSMTP(t)
+	t.Setenv("SMALLCLOUD_SMTP_ADDR", f.addr)
+	t.Setenv("SMALLCLOUD_SMTP_FROM", "alerts@example.com")
+	t.Setenv("SMALLCLOUD_SMTP_USER", "")
+	t.Setenv("SMALLCLOUD_SMTP_PASSWORD", "")
+	t.Setenv("SMALLCLOUD_SMTP_PASSWORD_FILE", "")
+
+	d := newTestServerDaemon(t)
+	if err := d.SetAlertChannel("org-alpha", AlertChannel{Kind: "email", Email: "not-an-email"}); err == nil {
+		t.Fatal("expected invalid email rejection")
+	}
+	if err := d.SetAlertChannel("org-alpha", AlertChannel{Kind: "carrier-pigeon", Email: "ops@example.com"}); err == nil {
+		t.Fatal("expected invalid kind rejection")
+	}
+	if err := d.SetAlertChannel("org-alpha", AlertChannel{Kind: "email", Email: "Ops <ops@example.com>"}); err != nil {
+		t.Fatalf("display-name email rejected: %v", err)
+	}
+	ch, ok := d.PublicAlertChannel("org-alpha")
+	if !ok || ch.Kind != "email" || ch.Email != "ops@example.com" || ch.Secret != "" {
+		t.Fatalf("public channel = %+v ok=%v", ch, ok)
+	}
+	// Audit must not contain a fake secret path; detail should name kind+email.
+	for _, e := range d.audit.Snapshot() {
+		if e.Type == "alert_channel_set" && !strings.Contains(e.Detail, "email=ops@example.com") {
+			t.Fatalf("audit detail missing email target: %q", e.Detail)
+		}
+	}
+}
+
+func TestNotifyAlertTransitionEmailDelivers(t *testing.T) {
+	f := startFakeSMTP(t)
+	t.Setenv("SMALLCLOUD_SMTP_ADDR", f.addr)
+	t.Setenv("SMALLCLOUD_SMTP_FROM", "alerts@example.com")
+	t.Setenv("SMALLCLOUD_SMTP_USER", "")
+	t.Setenv("SMALLCLOUD_SMTP_PASSWORD", "")
+	t.Setenv("SMALLCLOUD_SMTP_PASSWORD_FILE", "")
+
+	d := newTestServerDaemon(t)
+	if err := d.SetAlertChannel("org-alpha", AlertChannel{Kind: "email", Email: "ops@example.com"}); err != nil {
+		t.Fatalf("set channel: %v", err)
+	}
+	rule := AlertRule{ID: "r1", OrgID: "org-alpha", AppName: "web", Metric: "budget_spend_usd",
+		Op: "gte", Threshold: 50, Severity: "critical"}
+	d.notifyAlertTransition(rule, "web", 87.5, false)
+
+	select {
+	case msg := <-f.payload:
+		for _, want := range []string{
+			"To: ops@example.com",
+			"Subject: [smallcloud] alert_fired: org-alpha/web rule r1",
+			"event:     alert_fired",
+			"value:     87.5000",
+		} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("email missing %q:\n%s", want, msg)
+			}
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no email delivered to fake SMTP within 5s")
+	}
+}
+
+func TestSendAlertEmailStripsHeaderInjection(t *testing.T) {
+	cfg := &smtpConfig{addr: "127.0.0.1:1", from: "a@example.com"}
+	// Connection will fail, but the message must already be sanitized —
+	// verify indirectly via the clean() path by inspecting a crafted call
+	// through a reachable fake server instead.
+	f := startFakeSMTP(t)
+	cfg.addr = f.addr
+	err := sendAlertEmail(cfg, "ops@example.com", "subject\r\nBcc: evil@example.com", "body")
+	if err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	select {
+	case msg := <-f.payload:
+		// CR/LF must be flattened: no injected header may occupy its own line.
+		for _, line := range strings.Split(msg, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "Bcc:") {
+				t.Fatalf("header injection survived:\n%s", msg)
+			}
+		}
+		if !strings.Contains(msg, "Subject: subject") {
+			t.Fatalf("subject mangled:\n%s", msg)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no email delivered")
 	}
 }

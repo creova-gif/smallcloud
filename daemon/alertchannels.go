@@ -2,10 +2,13 @@ package daemon
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/mail"
+	"net/smtp"
 	"net/url"
 	"os"
 	"strings"
@@ -15,14 +18,22 @@ import (
 	"github.com/creova-gif/smallcloud/pkg/config"
 )
 
-// AlertChannel is an org's webhook endpoint for alert-rule transitions.
-// The secret signs payloads (X-SmallCloud-Signature-256, HMAC-SHA256) and
-// is write-only through the API — GET never returns it.
+// AlertChannel is an org's notification endpoint for alert-rule
+// transitions. Kind "" or "webhook" posts a signed JSON payload to URL
+// (the secret signs with X-SmallCloud-Signature-256, HMAC-SHA256, and is
+// write-only through the API — GET never returns it). Kind "email" sends
+// a plain-text alert through the daemon's configured SMTP relay
+// (SMALLCLOUD_SMTP_* env — see smtpConfigFromEnv).
 type AlertChannel struct {
 	OrgID  string `json:"org_id"`
-	URL    string `json:"url"`
+	Kind   string `json:"kind,omitempty"` // "" | "webhook" | "email"
+	URL    string `json:"url,omitempty"`
+	Email  string `json:"email,omitempty"`
 	Secret string `json:"secret,omitempty"`
 }
+
+// IsEmail reports whether the channel delivers via SMTP.
+func (c AlertChannel) IsEmail() bool { return c.Kind == "email" }
 
 // ErrWebhookTargetBlocked rejects channel URLs pointing at loopback,
 // private, or link-local addresses. Tenant-controlled webhook URLs are an
@@ -143,20 +154,37 @@ func newAlertChannelStore() *alertChannelStore {
 	return &alertChannelStore{channels: make(map[string]AlertChannel)}
 }
 
-func (s *alertChannelStore) set(orgID, rawURL, secret string) error {
+func (s *alertChannelStore) set(orgID string, ch AlertChannel) error {
 	if !config.IsValidSlug(orgID) {
 		return errors.New("org_id must be a valid lowercase alphanumeric slug")
 	}
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return ErrInvalidChannel
-	}
-	if err := checkWebhookTarget(u); err != nil {
-		return err
+	ch.OrgID = orgID
+	switch ch.Kind {
+	case "", "webhook":
+		ch.Kind = "webhook"
+		u, err := url.Parse(strings.TrimSpace(ch.URL))
+		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+			return ErrInvalidChannel
+		}
+		if err := checkWebhookTarget(u); err != nil {
+			return err
+		}
+		ch.URL = u.String()
+		ch.Email = ""
+	case "email":
+		addr, err := mail.ParseAddress(strings.TrimSpace(ch.Email))
+		if err != nil || addr.Address == "" {
+			return errors.New("email must be a valid address")
+		}
+		ch.Email = addr.Address
+		ch.URL = ""
+		ch.Secret = ""
+	default:
+		return errors.New("kind must be webhook or email")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.channels[orgID] = AlertChannel{OrgID: orgID, URL: u.String(), Secret: secret}
+	s.channels[orgID] = ch
 	return nil
 }
 
@@ -183,7 +211,7 @@ func (s *alertChannelStore) list() []AlertChannel {
 	defer s.mu.RUnlock()
 	out := make([]AlertChannel, 0, len(s.channels))
 	for _, c := range s.channels {
-		out = append(out, AlertChannel{OrgID: c.OrgID, URL: c.URL})
+		out = append(out, AlertChannel{OrgID: c.OrgID, Kind: c.Kind, URL: c.URL, Email: c.Email})
 	}
 	return out
 }
@@ -219,6 +247,10 @@ func (d *Daemon) notifyAlertTransition(rule AlertRule, appName string, value flo
 	if resolved {
 		event = "alert_resolved"
 	}
+	if ch.IsEmail() {
+		d.notifyAlertEmail(ch, rule, appName, value, event)
+		return
+	}
 	payload := WebhookPayload{
 		Event:     event,
 		OrgID:     rule.OrgID,
@@ -244,6 +276,171 @@ func (d *Daemon) notifyAlertTransition(rule AlertRule, appName string, value flo
 			})
 		}
 	}()
+}
+
+// --- Email channel (SMTP relay) --------------------------------------------
+//
+// Email delivery is deliberately daemon-scoped: SMTP credentials are
+// operator config (env), never tenant data, so a scoped org token cannot
+// aim mail through arbitrary relays. Per-org channels only choose the
+// recipient address.
+//
+// Env:
+//   SMALLCLOUD_SMTP_ADDR           host:port (required, e.g. smtp.example.com:587)
+//   SMALLCLOUD_SMTP_USER           SMTP auth user (optional for open relays)
+//   SMALLCLOUD_SMTP_PASSWORD       auth password (or _FILE variant)
+//   SMALLCLOUD_SMTP_FROM           From address (default: user, else smallcloud@localhost)
+//   SMALLCLOUD_SMTP_TLS            "starttls" (default) or "tls" (implicit TLS, e.g. :465)
+
+type smtpConfig struct {
+	addr     string
+	user     string
+	pass     string
+	from     string
+	implicit bool
+}
+
+func smtpConfigFromEnv() (*smtpConfig, error) {
+	addr := strings.TrimSpace(os.Getenv("SMALLCLOUD_SMTP_ADDR"))
+	if addr == "" {
+		return nil, errors.New("SMALLCLOUD_SMTP_ADDR not set")
+	}
+	pass := os.Getenv("SMALLCLOUD_SMTP_PASSWORD")
+	if pass == "" {
+		if f := strings.TrimSpace(os.Getenv("SMALLCLOUD_SMTP_PASSWORD_FILE")); f != "" {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				return nil, fmt.Errorf("read SMALLCLOUD_SMTP_PASSWORD_FILE: %w", err)
+			}
+			pass = strings.TrimSpace(string(b))
+		}
+	}
+	from := strings.TrimSpace(os.Getenv("SMALLCLOUD_SMTP_FROM"))
+	user := strings.TrimSpace(os.Getenv("SMALLCLOUD_SMTP_USER"))
+	if from == "" {
+		from = user
+	}
+	if from == "" {
+		from = "smallcloud@localhost"
+	}
+	if _, err := mail.ParseAddress(from); err != nil {
+		return nil, fmt.Errorf("SMALLCLOUD_SMTP_FROM is not a valid address: %w", err)
+	}
+	return &smtpConfig{
+		addr:     addr,
+		user:     user,
+		pass:     pass,
+		from:     from,
+		implicit: strings.EqualFold(strings.TrimSpace(os.Getenv("SMALLCLOUD_SMTP_TLS")), "tls"),
+	}, nil
+}
+
+// notifyAlertEmail delivers one alert transition over SMTP in a goroutine;
+// failures are audited exactly like webhook delivery failures.
+func (d *Daemon) notifyAlertEmail(ch AlertChannel, rule AlertRule, appName string, value float64, event string) {
+	cfg, err := smtpConfigFromEnv()
+	if err != nil {
+		d.audit.Record(AuditEvent{
+			Type:    "alert_notify_failed",
+			OrgID:   rule.OrgID,
+			AppName: appName,
+			Detail:  fmt.Sprintf("rule=%s event=%s: %v", rule.ID, event, err),
+		})
+		return
+	}
+	go func() {
+		subject := fmt.Sprintf("[smallcloud] %s: %s/%s rule %s", event, rule.OrgID, appName, rule.ID)
+		body := fmt.Sprintf("smallcloud alert notification\n\n"+
+			"event:     %s\norg:       %s\napp:       %s\nrule:      %s\n"+
+			"metric:    %s\nop:        %s\nthreshold: %.2f\nvalue:     %.4f\nseverity:  %s\ntime:      %s\n",
+			event, rule.OrgID, appName, rule.ID, rule.Metric, rule.Op,
+			rule.Threshold, value, rule.Severity, time.Now().UTC().Format(time.RFC3339))
+		if err := sendAlertEmail(cfg, ch.Email, subject, body); err != nil {
+			d.audit.Record(AuditEvent{
+				Type:    "alert_notify_failed",
+				OrgID:   rule.OrgID,
+				AppName: appName,
+				Detail:  fmt.Sprintf("rule=%s event=%s email: %v", rule.ID, event, err),
+			})
+		}
+	}()
+}
+
+// sendAlertEmail transmits one message. Fields are single-line slugs by
+// contract; CR/LF are stripped defensively against header injection.
+func sendAlertEmail(cfg *smtpConfig, to, subject, body string) error {
+	clean := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if r == '\r' || r == '\n' {
+				return ' '
+			}
+			return r
+		}, s)
+	}
+	msg := "From: " + clean(cfg.from) + "\r\n" +
+		"To: " + clean(to) + "\r\n" +
+		"Subject: " + clean(subject) + "\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n" +
+		"\r\n" + body
+
+	var auth smtp.Auth
+	if cfg.user != "" {
+		host, _, err := net.SplitHostPort(cfg.addr)
+		if err != nil {
+			return err
+		}
+		auth = smtp.PlainAuth("", cfg.user, cfg.pass, host)
+	}
+	if cfg.implicit {
+		return sendAlertEmailTLS(cfg, auth, to, msg)
+	}
+	return smtp.SendMail(cfg.addr, auth, cfg.from, []string{to}, []byte(msg))
+}
+
+// sendAlertEmailTLS is the implicit-TLS path (SMALLCLOUD_SMTP_TLS=tls,
+// typical for port 465) — smtp.SendMail only does STARTTLS.
+func sendAlertEmailTLS(cfg *smtpConfig, auth smtp.Auth, to, msg string) error {
+	host, _, err := net.SplitHostPort(cfg.addr)
+	if err != nil {
+		return err
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	conn, err := tls.DialWithDialer(dialer, "tcp", cfg.addr, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	client, err := smtp.NewClient(conn, host)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	if auth != nil {
+		if ok, _ := client.Extension("AUTH"); ok {
+			if err := client.Auth(auth); err != nil {
+				return err
+			}
+		}
+	}
+	if err := client.Mail(cfg.from); err != nil {
+		return err
+	}
+	if err := client.Rcpt(to); err != nil {
+		return err
+	}
+	w, err := client.Data()
+	if err != nil {
+		return err
+	}
+	if _, err := w.Write([]byte(msg)); err != nil {
+		w.Close()
+		return err
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	return client.Quit()
 }
 
 // --- Daemon API (shared by HTTP handlers and the local CLI) ---------------
@@ -293,23 +490,35 @@ func (d *Daemon) PublicAlertChannel(orgID string) (AlertChannel, bool) {
 	if !ok {
 		return AlertChannel{}, false
 	}
-	return AlertChannel{OrgID: c.OrgID, URL: c.URL}, true
+	return AlertChannel{OrgID: c.OrgID, Kind: c.Kind, URL: c.URL, Email: c.Email}, true
 }
 
-// SetAlertChannel stores the org's webhook channel. An empty secret
-// retains the previously configured one.
-func (d *Daemon) SetAlertChannel(orgID, rawURL, secret string) error {
-	if secret == "" {
-		if prev, ok := d.alertChannels.get(orgID); ok {
-			secret = prev.Secret
+// SetAlertChannel stores the org's alert channel (webhook or email). An
+// empty secret retains the previously configured webhook secret; secrets
+// are meaningless for email channels and are dropped.
+func (d *Daemon) SetAlertChannel(orgID string, in AlertChannel) error {
+	if in.Kind == "email" {
+		if _, err := smtpConfigFromEnv(); err != nil {
+			return fmt.Errorf("email channels require SMTP configuration: %w", err)
 		}
 	}
-	if err := d.alertChannels.set(orgID, rawURL, secret); err != nil {
+	if in.Secret == "" {
+		if prev, ok := d.alertChannels.get(orgID); ok && !prev.IsEmail() {
+			in.Secret = prev.Secret
+		}
+	}
+	if err := d.alertChannels.set(orgID, in); err != nil {
 		return err
 	}
 	d.persistNow()
-	d.audit.Record(AuditEvent{Type: "alert_channel_set", OrgID: orgID,
-		Detail: "url=" + auditSafeURL(rawURL)})
+	stored, _ := d.alertChannels.get(orgID)
+	detail := "kind=" + stored.Kind
+	if stored.IsEmail() {
+		detail += " email=" + stored.Email
+	} else {
+		detail += " url=" + auditSafeURL(stored.URL)
+	}
+	d.audit.Record(AuditEvent{Type: "alert_channel_set", OrgID: orgID, Detail: detail})
 	return nil
 }
 
@@ -354,13 +563,17 @@ func (d *Daemon) handleAlertChannelGet(w http.ResponseWriter, r *http.Request) {
 func (d *Daemon) handleAlertChannelPut(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		OrgID  string `json:"org_id"`
+		Kind   string `json:"kind"`
 		URL    string `json:"url"`
+		Email  string `json:"email"`
 		Secret string `json:"secret"`
 	}
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	if err := d.SetAlertChannel(req.OrgID, req.URL, req.Secret); err != nil {
+	if err := d.SetAlertChannel(req.OrgID, AlertChannel{
+		Kind: req.Kind, URL: req.URL, Email: req.Email, Secret: req.Secret,
+	}); err != nil {
 		writeHTTPErrorCode(w, http.StatusBadRequest, "VALIDATION", err.Error())
 		return
 	}

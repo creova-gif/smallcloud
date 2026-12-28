@@ -624,16 +624,24 @@ components:
 
     AlertChannel:
       type: object
-      required: [org_id, url]
+      required: [org_id]
       properties:
         org_id:
           type: string
+        kind:
+          type: string
+          enum: [webhook, email]
+          description: "webhook (default) posts a signed JSON payload to url; email sends via the daemon's SMTP relay to email."
         url:
           type: string
           format: uri
+          description: Webhook target — required when kind is webhook.
+        email:
+          type: string
+          description: Recipient address — required when kind is email.
         secret:
           type: string
-          description: HMAC-SHA256 signing secret. Write-only — never returned by GET.
+          description: HMAC-SHA256 signing secret (webhook only). Write-only — never returned by GET.
 
     CanaryDecision:
       type: object
@@ -1447,7 +1455,7 @@ paths:
 
   /v1/alert-channels:
     get:
-      summary: Get the org's alert webhook channel (secret never returned)
+      summary: Get the org's alert channel (secret never returned)
       operationId: getAlertChannel
       security:
         - BearerAuth: []
@@ -1473,7 +1481,7 @@ paths:
         "429":
           $ref: "#/components/responses/TooManyRequests"
     put:
-      summary: Set the org's alert webhook channel
+      summary: Set the org's alert channel
       operationId: putAlertChannel
       security:
         - BearerAuth: []
@@ -1497,7 +1505,7 @@ paths:
         "429":
           $ref: "#/components/responses/TooManyRequests"
     delete:
-      summary: Remove the org's alert webhook channel
+      summary: Remove the org's alert channel
       operationId: deleteAlertChannel
       security:
         - BearerAuth: []

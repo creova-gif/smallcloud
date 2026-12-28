@@ -876,13 +876,14 @@ function renderObs(){
     `<div class="sl">CHANNELS</div>`+
     ORGS.map(o=>{
       const c=CHANS[o.name];
+      const target=c?(c.kind==='email'?c.email:c.url):null;
       return `<div class="alrow" style="border-bottom:1px solid var(--cloud)"><span class="mono-s">${esc(o.name)}</span>
-       <span class="cond">${c?'<span class="mono-s" style="word-break:break-all">'+esc(c.url)+'</span>':'<span class="mono-s" style="color:var(--ink-secondary)">no webhook channel</span>'}</span>
+       <span class="cond">${target?'<span class="mono-s" style="word-break:break-all">'+(c.kind==='email'?'email: ':'')+esc(target)+'</span>':'<span class="mono-s" style="color:var(--ink-secondary)">no alert channel</span>'}</span>
        <span style="display:flex;gap:6px">
-        <button class="btn ghost sm" onclick="saveChannel('${esc(o.name)}')">${c?'Update':'Set webhook'}</button>
+        <button class="btn ghost sm" onclick="saveChannel('${esc(o.name)}')">${c?'Update':'Set channel'}</button>
         ${c?`<button class="del" title="remove channel" onclick="clearChannel('${esc(o.name)}')">×</button>`:'<span></span>'}</span></div>`;
     }).join('')+
-    `<div class="mono-s" style="margin-top:8px">Signed POST on every firing/resolved transition. Email digest is not yet available.</div>`;
+    `<div class="mono-s" style="margin-top:8px">Webhooks get a signed POST on every firing/resolved transition. Email alerts go through the daemon's SMTP relay (SMALLCLOUD_SMTP_*).</div>`;
   // per-app spend-vs-cap table (kept from the previous layout)
   document.getElementById('obs-apps').innerHTML = perApp.length ?
     `<div class="card"><table><tr><th>app</th><th>spend</th><th>cap</th><th>state</th></tr>`+
@@ -912,13 +913,26 @@ async function saveAlert(){
   render();
 }
 async function saveChannel(org){
-  const url=prompt('Alert webhook URL (POSTs signed alert_fired/alert_resolved JSON):',(CHANS[org]||{}).url||'');
-  if(url===null)return;
-  if(!/^https?:\/\//.test(url.trim())){ alert('URL must start with http:// or https://'); return; }
-  const secret=prompt('HMAC signing secret (optional — blank keeps the existing one):','');
-  if(secret===null)return;
-  const body={org_id:org,url:url.trim()};
-  if(secret) body.secret=secret;
+  const cur=CHANS[org]||{};
+  const kind=prompt('Channel type — webhook or email:',cur.kind==='email'?'email':'webhook');
+  if(kind===null)return;
+  const k=kind.trim().toLowerCase();
+  const body={org_id:org,kind:k};
+  if(k==='email'){
+    const email=prompt('Alert email address:',cur.email||'');
+    if(email===null)return;
+    if(!/.+@.+\..+/.test(email.trim())){ alert('Enter a valid email address'); return; }
+    body.email=email.trim();
+  }else{
+    const url=prompt('Alert webhook URL (POSTs signed alert_fired/alert_resolved JSON):',cur.url||'');
+    if(url===null)return;
+    if(!/^https?:\/\//.test(url.trim())){ alert('URL must start with http:// or https://'); return; }
+    body.url=url.trim();
+    body.kind='webhook';
+    const secret=prompt('HMAC signing secret (optional — blank keeps the existing one):','');
+    if(secret===null)return;
+    if(secret) body.secret=secret;
+  }
   const r=await fetch('/v1/alert-channels',{method:'PUT',
     headers:{Authorization:'Bearer '+T.get(),'Content-Type':'application/json'},
     body:JSON.stringify(body)});
@@ -927,7 +941,7 @@ async function saveChannel(org){
   render();
 }
 async function clearChannel(org){
-  if(!confirm('Remove the alert webhook channel for '+org+'? Rules keep firing into the audit feed.'))return;
+  if(!confirm('Remove the alert channel for '+org+'? Rules keep firing into the audit feed.'))return;
   const r=await fetch('/v1/alert-channels?org_id='+encodeURIComponent(org),
     {method:'DELETE',headers:{Authorization:'Bearer '+T.get()}});
   if(r.status===401){ logout(); return; }

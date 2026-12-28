@@ -365,11 +365,14 @@ func (c *DaemonClient) GetAlertChannel(ctx context.Context, orgID string) (*daem
 	return &out, nil
 }
 
-func (c *DaemonClient) PutAlertChannel(ctx context.Context, orgID, rawURL, secret string) (*daemon.AlertChannel, error) {
+func (c *DaemonClient) PutAlertChannel(ctx context.Context, orgID string, ch daemon.AlertChannel) (*daemon.AlertChannel, error) {
 	var out daemon.AlertChannel
-	body := map[string]string{"org_id": orgID, "url": rawURL}
-	if secret != "" {
-		body["secret"] = secret
+	body := map[string]string{
+		"org_id": orgID,
+		"kind":   ch.Kind,
+		"url":    ch.URL,
+		"email":  ch.Email,
+		"secret": ch.Secret,
 	}
 	if err := c.doJSON(ctx, http.MethodPut, "/v1/alert-channels", body, &out); err != nil {
 		return nil, err

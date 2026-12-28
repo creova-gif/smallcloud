@@ -199,9 +199,13 @@ type AlertChannelInput struct {
 }
 
 // AlertChannelSetInput is the alert_channel_set tool's argument contract.
-// Secret is write-only — responses never echo it.
+// Secret is write-only — responses never echo it. kind is "webhook"
+// (default, requires url) or "email" (requires email; delivered via the
+// daemon's SMALLCLOUD_SMTP_* relay).
 type AlertChannelSetInput struct {
 	OrgID  string `json:"org_id"`
-	URL    string `json:"url"`
+	Kind   string `json:"kind,omitempty"`
+	URL    string `json:"url,omitempty"`
+	Email  string `json:"email,omitempty"`
 	Secret string `json:"secret,omitempty"`
 }

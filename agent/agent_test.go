@@ -119,9 +119,11 @@ func (f *fakeBackend) GetAlertChannel(_ context.Context, orgID string) (*daemon.
 	f.calls = append(f.calls, "alert_channel_get")
 	return &daemon.AlertChannel{OrgID: orgID, URL: "https://hooks.example.com/x"}, nil
 }
-func (f *fakeBackend) PutAlertChannel(_ context.Context, orgID, rawURL, _ string) (*daemon.AlertChannel, error) {
+func (f *fakeBackend) PutAlertChannel(_ context.Context, orgID string, ch daemon.AlertChannel) (*daemon.AlertChannel, error) {
 	f.calls = append(f.calls, "alert_channel_set")
-	return &daemon.AlertChannel{OrgID: orgID, URL: rawURL}, nil
+	out := ch
+	out.OrgID = orgID
+	return &out, nil
 }
 func (f *fakeBackend) DeleteAlertChannel(_ context.Context, orgID string) error {
 	f.calls = append(f.calls, "alert_channel_delete")
