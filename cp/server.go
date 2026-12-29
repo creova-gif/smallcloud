@@ -249,6 +249,7 @@ func (s *Server) Handler() http.Handler {
 	// EXP-F P2: hosted GitHub App manifest → install → token vending.
 	mux.HandleFunc("GET /v1/github-app/manifest", s.handleGitHubAppManifest)
 	mux.HandleFunc("GET /v1/github-app/callback", s.handleGitHubAppCallback)
+	mux.HandleFunc("GET /v1/github-app/callback/{state}", s.handleGitHubAppCallback)
 	mux.HandleFunc("GET /v1/github-app/install", s.handleGitHubAppInstall)
 	mux.HandleFunc("GET /v1/github-app/install/callback", s.handleGitHubAppInstallCallback)
 	// CP-3: hosted worker provisioning + placement surface.

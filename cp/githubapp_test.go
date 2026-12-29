@@ -114,19 +114,27 @@ func TestGitHubAppManifestAndCallback(t *testing.T) {
 	}
 	redirect := m["redirect_url"].(string)
 	u, err := url.Parse(redirect)
-	if err != nil || !strings.HasPrefix(u.Path, "/v1/github-app/callback") {
+	if err != nil || !strings.HasPrefix(u.Path, "/v1/github-app/callback/") {
 		t.Fatalf("redirect_url=%s", redirect)
 	}
-	state := u.Query().Get("state")
+	// GitHub rejects manifest redirect_urls carrying a query string —
+	// the nonce must live in the path, not ?state=.
+	if u.RawQuery != "" {
+		t.Fatalf("redirect_url must not carry a query: %s", redirect)
+	}
+	state := strings.TrimPrefix(u.Path, "/v1/github-app/callback/")
 	if state == "" {
-		t.Fatal("no state nonce in redirect_url")
+		t.Fatal("no state nonce in redirect_url path")
+	}
+	if m["setup_url"] != "https://cp.example.com/v1/github-app/install/callback" {
+		t.Fatalf("setup_url=%v", m["setup_url"])
 	}
 
 	// Callback with a bogus state fails closed.
-	if rec := getAuth(t, h, "/v1/github-app/callback?code=x&state=bogus", ""); rec.Code != http.StatusBadRequest {
+	if rec := getAuth(t, h, "/v1/github-app/callback/bogus?code=x", ""); rec.Code != http.StatusBadRequest {
 		t.Fatalf("bogus state: %d", rec.Code)
 	}
-	rec = getAuth(t, h, "/v1/github-app/callback?code=one-time-code&state="+state, "")
+	rec = getAuth(t, h, "/v1/github-app/callback/"+state+"?code=one-time-code", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("callback: %d %s", rec.Code, rec.Body)
 	}
