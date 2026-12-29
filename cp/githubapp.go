@@ -324,7 +324,10 @@ func (s *Server) handleGitHubAppManifest(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	nonce := s.issuePendingFlow(acct.ID, org.ID, "manifest")
-	callback := s.githubPublicURL() + "/v1/github-app/callback?state=" + url.QueryEscape(nonce)
+	// GitHub rejects manifest redirect_urls that carry a query string —
+	// it appends ?code=…&state=… itself. The nonce therefore rides in
+	// the path; the callback route is /v1/github-app/callback/{state}.
+	callback := s.githubPublicURL() + "/v1/github-app/callback/" + url.PathEscape(nonce)
 	name := appManifestName(org.Name)
 	manifest := map[string]any{
 		"name": name,
@@ -334,7 +337,11 @@ func (s *Server) handleGitHubAppManifest(w http.ResponseWriter, r *http.Request)
 			"active": true,
 		},
 		"redirect_url": callback,
-		"public":       false,
+		// Post-install redirect: GitHub appends ?installation_id=&state=
+		// (state echoes the /installations/new?state= nonce). Without
+		// setup_url the install callback endpoint is unreachable.
+		"setup_url": s.githubPublicURL() + "/v1/github-app/install/callback",
+		"public":    false,
 		// Least-privilege set (EXP-F tail audit): tarball fetches need
 		// contents:read only — smallcloud never pushes to customer
 		// repos. Commit statuses need statuses:write. PR preview
@@ -357,7 +364,13 @@ func (s *Server) handleGitHubAppManifest(w http.ResponseWriter, r *http.Request)
 // necessity — the state nonce is the binding.
 func (s *Server) handleGitHubAppCallback(w http.ResponseWriter, r *http.Request) {
 	code := strings.TrimSpace(r.URL.Query().Get("code"))
-	state := strings.TrimSpace(r.URL.Query().Get("state"))
+	// The nonce rides in the path — GitHub forbids query strings in
+	// manifest redirect_url. Query ?state= is still accepted so older
+	// manifests (pre-fix) keep working during rollout.
+	state := strings.TrimSpace(r.PathValue("state"))
+	if state == "" {
+		state = strings.TrimSpace(r.URL.Query().Get("state"))
+	}
 	if code == "" || state == "" {
 		writeErr(w, http.StatusBadRequest, "code and state required")
 		return

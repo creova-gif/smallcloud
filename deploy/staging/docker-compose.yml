@@ -54,7 +54,12 @@ services:
       # (cloud link + tunnel) uses http://localhost:$CP_HTTP_PORT —
       # plaintext is acceptable because it never leaves loopback, and
       # cloud-link rejects http for non-literal-loopback hostnames.
-      SMALLCLOUD_CP_PUBLIC_URL: http://localhost:${CP_HTTP_PORT:-8088}
+      SMALLCLOUD_CP_PUBLIC_URL: ${CP_PUBLIC_URL:-http://localhost:${CP_HTTP_PORT:-8088}}
+      # GitHub App manifest flow (EXP-F P2): CP's own OAuth app creds
+      # authenticate /app-manifests/{code}/conversions; PUBLIC_URL is
+      # the externally reachable base GitHub redirects/webhooks to.
+      SMALLCLOUD_GITHUB_OAUTH_CLIENT_ID: ${GITHUB_OAUTH_CLIENT_ID:-}
+      SMALLCLOUD_GITHUB_OAUTH_CLIENT_SECRET: ${GITHUB_OAUTH_CLIENT_SECRET:-}
       SMALLCLOUD_EXPORT_DIR: /data/exports
       # Managed replica buckets (P3a soak): CP hands bucket-wide S3
       # creds to linked daemons. SHARED_CREDS=1 is staging-only — it
@@ -77,6 +82,10 @@ services:
     volumes:
       - ../..:/app
       - cp_state:/data
+      # `go run` recompiles on every recreate — persist the module and
+      # build caches or each CP restart costs ~5min of downloads.
+      - cp_gomod:/go/pkg/mod
+      - cp_gocache:/root/.cache/go-build
     restart: unless-stopped
 
   # S3-compatible object storage for managed replica buckets. RustFS —
@@ -239,6 +248,8 @@ services:
 
 volumes:
   cp_state:
+  cp_gomod:
+  cp_gocache:
   rustfs_data:
   caddy_cp_data:
   caddy_cp_config:
