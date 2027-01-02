@@ -48,6 +48,20 @@ func waitAudit(t *testing.T, d *Daemon, eventType string, timeout time.Duration)
 	return false
 }
 
+// drainGitops blocks until every in-flight webhook build goroutine has
+// released its slot, then frees the drain. waitAudit/waitPosts observe an
+// event inside the goroutine — they are not a completion barrier — so a
+// test can return while a worker still writes under t.TempDir, which
+// flakes as "TempDir RemoveAll cleanup: directory not empty" (seen in CI).
+func drainGitops(d *Daemon) {
+	for i := 0; i < cap(d.gitopsSem); i++ {
+		d.gitopsSem <- struct{}{}
+	}
+	for i := 0; i < cap(d.gitopsSem); i++ {
+		<-d.gitopsSem
+	}
+}
+
 type postedStatus struct {
 	repo, sha string
 	s         CommitStatus
@@ -122,6 +136,7 @@ func TestPushWrongBranchRejected(t *testing.T) {
 
 func TestPushBoundRepoDeploys(t *testing.T) {
 	d, f := boundDaemon(t)
+	defer drainGitops(d)
 	out := d.handlePush(pushEv("acme/micro-crm", "main", "0123456789abcdef"), "d3", "main")
 	if !out.Deploy {
 		t.Fatalf("expected deploy, got %+v", out)
@@ -163,6 +178,7 @@ func TestPushRedeployPreservesReadReplicas(t *testing.T) {
 
 func TestPushDuplicateDeliveryDeduped(t *testing.T) {
 	d, _ := boundDaemon(t)
+	defer drainGitops(d)
 	d.handlePush(pushEv("acme/micro-crm", "main", "0123456789abcdef"), "dup-1", "main")
 	// Wait for the async deploy so its source writes finish before TempDir cleanup.
 	waitAudit(t, d, "gitops_deploy", 3*time.Second)
@@ -185,6 +201,7 @@ func TestPushBoundAppNeverDeployed(t *testing.T) {
 
 func TestPullRequestOpensPreview(t *testing.T) {
 	d, _ := boundDaemon(t)
+	defer drainGitops(d)
 	out := d.handlePREvent(githubPREvent{
 		Action: "opened", Number: 42, HeadSHA: "0123456789abcdef", Repo: "acme/micro-crm",
 	}, "pr-1")
@@ -222,6 +239,7 @@ const testSHA = "0123456789abcdef0123456789abcdef01234567"
 
 func TestCommitStatusPostedOnPreview(t *testing.T) {
 	d, _ := boundDaemon(t)
+	defer drainGitops(d)
 	p := &fakePoster{}
 	d.SetStatusPoster(p)
 	out := d.handlePREvent(githubPREvent{
@@ -248,6 +266,7 @@ func TestCommitStatusPostedOnPreview(t *testing.T) {
 
 func TestCommitStatusFailureOnFetchError(t *testing.T) {
 	d, f := boundDaemon(t)
+	defer drainGitops(d)
 	f.err = errors.New("codeload down")
 	p := &fakePoster{}
 	d.SetStatusPoster(p)
